@@ -1,0 +1,38 @@
+// Single-draw-call shader for the thumbnail grid: renders solid colored cards/borders/scrollbar
+// (when uv1.y < 0.5) and sRGB-accurate SAMPLER_2D_ARRAY thumbnails (when uv1.y >= 0.5).
+material {
+    name : thumb_grid,
+    shadingModel : unlit,
+    blending : opaque,
+    culling : none,
+    depthWrite : false,
+    depthCulling : false,
+    flipUV : false,
+    requires : [ color, uv0, uv1 ],
+    parameters : [
+        { type : sampler2dArray, name : thumbs },
+        { type : float3, name : background }
+    ]
+}
+
+fragment {
+    vec3 linearToSrgb(vec3 linearColor) {
+        vec3 clamped = clamp(linearColor, 0.0, 1.0);
+        vec3 low = clamped * 12.92;
+        vec3 high = 1.055 * pow(clamped, vec3(1.0 / 2.4)) - 0.055;
+        return mix(low, high, step(vec3(0.0031308), clamped));
+    }
+
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        vec2 meta = getUV1();
+        if (meta.y < 0.5) {
+            material.baseColor = vec4(getColor().rgb, 1.0);
+        } else {
+            float layer = floor(meta.x + 0.5);
+            vec4 texel = texture(materialParams_thumbs, vec3(getUV0(), layer));
+            vec3 composited = mix(materialParams.background, texel.rgb, texel.a);
+            material.baseColor = vec4(linearToSrgb(composited), 1.0);
+        }
+    }
+}

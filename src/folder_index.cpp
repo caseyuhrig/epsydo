@@ -1,0 +1,300 @@
+#include "folder_index.h"
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <string>
+#include <string_view>
+
+namespace {
+
+unsigned char toLowerAscii(const unsigned char ch) {
+    if (ch >= 'A' && ch <= 'Z') return static_cast<unsigned char>(ch + ('a' - 'A'));
+    return ch;
+}
+
+bool isDigitAscii(const unsigned char ch) {
+    return ch >= '0' && ch <= '9';
+}
+
+std::string pathToUtf8(const std::filesystem::path& path) {
+    const std::u8string u8 = path.u8string();
+    return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
+}
+
+std::string lowerAsciiString(std::string_view text) {
+    std::string result(text.size(), '\0');
+    for (size_t i = 0; i < text.size(); i++) {
+        result[i] = static_cast<char>(toLowerAscii(static_cast<unsigned char>(text[i])));
+    }
+    return result;
+}
+
+// Strict-weak-ordering natural comparator (case-insensitive, numeric digit runs).
+bool naturalLessUtf8(const std::string_view a, const std::string_view b) {
+    size_t i = 0;
+    size_t j = 0;
+    while (i < a.size() && j < b.size()) {
+        const auto ca = static_cast<unsigned char>(a[i]);
+        const auto cb = static_cast<unsigned char>(b[j]);
+        if (isDigitAscii(ca) && isDigitAscii(cb)) {
+            const size_t aStart = i;
+            const size_t bStart = j;
+            while (i < a.size() && isDigitAscii(static_cast<unsigned char>(a[i]))) i++;
+            while (j < b.size() && isDigitAscii(static_cast<unsigned char>(b[j]))) j++;
+
+            size_t aSig = aStart;
+            while (aSig < i && a[aSig] == '0') aSig++;
+            size_t bSig = bStart;
+            while (bSig < j && b[bSig] == '0') bSig++;
+
+            const size_t aLen = i - aSig;
+            const size_t bLen = j - bSig;
+            if (aLen != bLen) return aLen < bLen;
+            for (size_t k = 0; k < aLen; k++) {
+                if (a[aSig + k] != b[bSig + k]) return a[aSig + k] < b[bSig + k];
+            }
+            continue;
+        }
+        const unsigned char la = toLowerAscii(ca);
+        const unsigned char lb = toLowerAscii(cb);
+        if (la != lb) return la < lb;
+        i++;
+        j++;
+    }
+    if (i != a.size() || j != b.size()) return i == a.size();
+    return a < b;
+}
+
+std::filesystem::path normalizePath(const std::filesystem::path& filePath) {
+    std::error_code ec;
+    std::filesystem::path normalized = std::filesystem::weakly_canonical(filePath, ec);
+    if (!ec && !normalized.empty()) return normalized;
+    ec.clear();
+    normalized = std::filesystem::absolute(filePath, ec);
+    if (!ec && !normalized.empty()) return normalized.lexically_normal();
+    return filePath.lexically_normal();
+}
+
+std::filesystem::path normalizeDirectoryPath(const std::filesystem::path& dirPath) {
+    std::filesystem::path normalized = normalizePath(dirPath);
+    // Strip trailing empty filename component caused by a trailing slash (e.g. "../contrib/").
+    if (normalized.filename().empty() && normalized.has_parent_path() && normalized.parent_path() != normalized) {
+        normalized = normalized.parent_path();
+    }
+    return normalized;
+}
+
+bool sameFilename(const std::filesystem::path& a, const std::filesystem::path& b) {
+#ifdef _WIN32
+    return lowerAsciiString(pathToUtf8(a.filename())) == lowerAsciiString(pathToUtf8(b.filename()));
+#else
+    return a.filename() == b.filename();
+#endif
+}
+
+bool sameDirectory(const std::filesystem::path& a, const std::filesystem::path& b) {
+#ifdef _WIN32
+    return lowerAsciiString(pathToUtf8(a)) == lowerAsciiString(pathToUtf8(b));
+#else
+    return a == b;
+#endif
+}
+
+}  // namespace
+
+FolderIndex::~FolderIndex() {
+    stop();
+}
+
+void FolderIndex::stop() {
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        stopping_ = true;
+    }
+    readyCv_.notify_all();
+    cancelAndJoinWorker();
+}
+
+void FolderIndex::cancelAndJoinWorker() {
+    cancelRequested_.store(true, std::memory_order_relaxed);
+    if (worker_.joinable()) {
+        worker_.join();
+    }
+    cancelRequested_.store(false, std::memory_order_relaxed);
+}
+
+bool FolderIndex::isSupportedImageExtension(const std::filesystem::path& filePath) {
+    const std::string ext = lowerAsciiString(pathToUtf8(filePath.extension()));
+    static constexpr std::array<std::string_view, 12> SUPPORTED = {
+            ".png", ".jpg", ".jpeg", ".bmp", ".tga", ".gif",
+            ".psd", ".hdr", ".pic", ".pnm", ".pgm", ".ppm",
+    };
+    return std::find(SUPPORTED.begin(), SUPPORTED.end(), ext) != SUPPORTED.end();
+}
+
+void FolderIndex::setCurrentFile(const std::filesystem::path& filePath) {
+    const std::filesystem::path normalized = normalizePath(filePath);
+    const std::filesystem::path dir = normalizeDirectoryPath(normalized.parent_path());
+
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        if (ready_ && !directory_.empty() && sameDirectory(directory_, dir)) {
+            for (size_t idx = 0; idx < files_.size(); idx++) {
+                if (sameFilename(files_[idx], normalized)) {
+                    currentIndex_ = idx;
+                    return;
+                }
+            }
+        }
+    }
+
+    startScan(dir, normalized);
+}
+
+void FolderIndex::setDirectory(const std::filesystem::path& dirPath) {
+    const std::filesystem::path dir = normalizeDirectoryPath(dirPath);
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        if (ready_ && !directory_.empty() && sameDirectory(directory_, dir)) {
+            currentIndex_ = 0;
+            return;
+        }
+    }
+    startScan(dir, std::nullopt);
+}
+
+void FolderIndex::startScan(
+        const std::filesystem::path& dir, const std::optional<std::filesystem::path>& focusFile) {
+    cancelAndJoinWorker();
+
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        directory_ = dir;
+        files_.clear();
+        currentIndex_ = 0;
+        ready_ = false;
+    }
+
+    worker_ = std::thread([this, dir, focusFile]() {
+        struct Entry {
+            std::filesystem::path path;
+            std::string filenameUtf8;
+        };
+        std::vector<Entry> found;
+
+        std::error_code ec;
+        std::filesystem::directory_iterator it(
+                dir, std::filesystem::directory_options::skip_permission_denied, ec);
+        const std::filesystem::directory_iterator end;
+
+        while (!ec && it != end) {
+            if (cancelRequested_.load(std::memory_order_relaxed)) {
+                return;
+            }
+            const std::filesystem::directory_entry& entry = *it;
+            const std::filesystem::path entryPath = entry.path();
+            if (isSupportedImageExtension(entryPath)) {
+                std::error_code typeEc;
+                if (entry.is_regular_file(typeEc) && !typeEc) {
+                    found.push_back({entryPath, pathToUtf8(entryPath.filename())});
+                }
+            }
+            it.increment(ec);
+        }
+
+        if (cancelRequested_.load(std::memory_order_relaxed)) {
+            return;
+        }
+
+        if (focusFile.has_value() && !focusFile->empty()) {
+            // Ensure the currently opened image is present even if its extension was non-standard.
+            const bool hasCurrent = std::any_of(found.begin(), found.end(), [&](const Entry& item) {
+                return sameFilename(item.path, *focusFile);
+            });
+            if (!hasCurrent) {
+                found.push_back({*focusFile, pathToUtf8(focusFile->filename())});
+            }
+        }
+
+        std::sort(found.begin(), found.end(), [](const Entry& a, const Entry& b) {
+            return naturalLessUtf8(a.filenameUtf8, b.filenameUtf8);
+        });
+
+        std::vector<std::filesystem::path> sortedPaths;
+        sortedPaths.reserve(found.size());
+        size_t activeIndex = 0;
+        for (size_t i = 0; i < found.size(); i++) {
+            if (focusFile.has_value() && sameFilename(found[i].path, *focusFile)) {
+                activeIndex = i;
+            }
+            sortedPaths.push_back(std::move(found[i].path));
+        }
+
+        {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            files_ = std::move(sortedPaths);
+            currentIndex_ = activeIndex;
+            ready_ = true;
+        }
+        readyCv_.notify_all();
+    });
+}
+
+std::optional<std::filesystem::path> FolderIndex::step(const int delta) {
+    std::unique_lock<std::mutex> lock(mutex_);
+    readyCv_.wait(lock, [this]() { return ready_ || stopping_; });
+    if (stopping_ || files_.size() <= 1 || delta == 0) {
+        return std::nullopt;
+    }
+    const auto count = static_cast<std::ptrdiff_t>(files_.size());
+    std::ptrdiff_t next = (static_cast<std::ptrdiff_t>(currentIndex_) + delta) % count;
+    if (next < 0) next += count;
+    currentIndex_ = static_cast<size_t>(next);
+    return files_[currentIndex_];
+}
+
+size_t FolderIndex::imageCount() {
+    std::unique_lock<std::mutex> lock(mutex_);
+    readyCv_.wait(lock, [this]() { return ready_ || stopping_; });
+    return stopping_ ? 0 : files_.size();
+}
+
+std::vector<std::filesystem::path> FolderIndex::allFiles() {
+    std::unique_lock<std::mutex> lock(mutex_);
+    readyCv_.wait(lock, [this]() { return ready_ || stopping_; });
+    if (stopping_) return {};
+    return files_;
+}
+
+size_t FolderIndex::currentIndex() {
+    std::unique_lock<std::mutex> lock(mutex_);
+    readyCv_.wait(lock, [this]() { return ready_ || stopping_; });
+    if (stopping_ || files_.empty()) return 0;
+    return currentIndex_;
+}
+
+std::optional<std::filesystem::path> FolderIndex::selectIndex(const size_t index) {
+    std::unique_lock<std::mutex> lock(mutex_);
+    readyCv_.wait(lock, [this]() { return ready_ || stopping_; });
+    if (stopping_ || index >= files_.size()) return std::nullopt;
+    currentIndex_ = index;
+    return files_[currentIndex_];
+}
+
+std::vector<std::filesystem::path> FolderIndex::neighborFiles() {
+    std::unique_lock<std::mutex> lock(mutex_);
+    readyCv_.wait(lock, [this]() { return ready_ || stopping_; });
+    if (stopping_ || files_.size() <= 1) {
+        return {};
+    }
+    const size_t count = files_.size();
+    const size_t nextIdx = (currentIndex_ + 1) % count;
+    const size_t prevIdx = (currentIndex_ + count - 1) % count;
+    std::vector<std::filesystem::path> result;
+    result.push_back(files_[nextIdx]);
+    if (prevIdx != nextIdx) {
+        result.push_back(files_[prevIdx]);
+    }
+    return result;
+}

@@ -1,0 +1,131 @@
+<p align="center">
+  <img src="assets/epsydo.png" alt="epsydo icon" width="128" height="128" />
+</p>
+
+<h1 align="center">epsydo</h1>
+
+<p align="center">
+  A fast, minimal, borderless C++20 Vulkan image viewer for Windows built on <a href="https://github.com/google/filament">Google Filament</a> and <a href="https://www.glfw.org/">GLFW</a>.
+</p>
+
+---
+
+## Features
+
+- **Hardware-accelerated Vulkan rendering** via Filament with mipmaps and accurate linear-to-sRGB output (no tone-mapping distortion).
+- **Borderless, flicker-free window** — auto-sizes to the image's exact pixel dimensions (or fits to 80% of the monitor maintaining aspect ratio if larger), centered on the active monitor. Double-buffered window swaps and DWM VBlank sync eliminate resize stretch and taskbar button flicker.
+- **Instant folder browsing** — indexes folders asynchronously on a background thread using portable C++20 STL with natural sorting (`img2.png` before `img10.png`) and pre-decodes adjacent images in the background.
+- **Fullscreen'ish mode** — monitor-sized borderless window with transparent margins outside the image's aspect ratio (never triggers OS-level exclusive fullscreen).
+- **Multi-threaded Thumbnail View** — single-draw-call Vulkan `SAMPLER_2D_ARRAY` grid with 1 px black grid lines, 1 px selection highlight, `Cover` (fill-square) scaling, snug auto-sized window for small folders, and a multi-threaded SIMD (`stb_image_resize2`) disk cache stored under `~/.epsydo/thumbs/<path>/<filename>.thumb.png`.
+- **Single standalone executable** — includes built-in `install` and `uninstall` commands with no external installer required.
+
+---
+
+## Download & Install
+
+Grab the precompiled Windows binary (`epsydo.exe`) from the [Releases](https://github.com/caseyuhrig/epsydo/releases/latest) page.
+
+Run it directly from anywhere, or install it to `~/.epsydo/bin` with PATH and Windows Explorer integration:
+
+```powershell
+# Install to %USERPROFILE%\.epsydo\bin, add to user PATH, and register image associations
+.\epsydo.exe install
+
+# Remove PATH entry, registry associations, and the entire %USERPROFILE%\.epsydo folder
+epsydo uninstall
+```
+
+> **Note:** On Windows 10/11, `install` registers `epsydo` for all supported image formats, adds **Open with epsydo** to Explorer's right-click menu, and opens Windows Default Apps directly to `epsydo` if Windows hasn't yet set it as your default image viewer. Re-running `install` from any folder safely updates or repairs an existing installation.
+
+---
+
+## Commands
+
+```powershell
+# Open a single image
+epsydo path\to\image.png
+
+# Open a folder directly in Thumbnail View (with or without trailing slash)
+epsydo path\to\folder
+epsydo path\to\folder\
+
+# Install / update epsydo on Windows
+epsydo install
+
+# Completely uninstall epsydo and remove %USERPROFILE%\.epsydo
+epsydo uninstall
+```
+
+You can also **drag and drop** an image file or folder directly onto the window.
+
+---
+
+## Controls
+
+### Window & Mouse
+
+| Action | Behavior |
+| --- | --- |
+| **LMB Drag** (window background / tile) | Move window |
+| **Drag window edges or corners** | Resize window |
+| **Right-Click** | Open context menu |
+| **Mouse Wheel** (Thumbnail View) | Scroll thumbnail grid |
+| **Single-Click** (Thumbnail View) | Select thumbnail |
+| **Double-Click** (Thumbnail View) | Open selected thumbnail in Image View |
+
+### Keyboard
+
+| Key | Image View | Thumbnail View |
+| --- | --- | --- |
+| `Right` / `Left` | Next / previous image in folder | Move selection right / left |
+| `Up` / `Down` | — | Move selection up / down a row |
+| `PgUp` / `PgDn` | — | Jump up / down a page |
+| `Home` / `End` | — | Jump to first / last thumbnail |
+| `T` | Switch to Thumbnail View | Open selected image in Image View |
+| `Enter` / `Space` | — | Open selected image in Image View |
+| `Alt+Enter` / `F11` | Toggle fullscreen'ish mode (transparent margins) | Open selected image in fullscreen'ish mode |
+| `Esc` | Exit fullscreen'ish mode back to normal window | Return to Image View |
+| `Q` / `Alt+F4` | Quit | Quit |
+
+### Right-Click Context Menu
+
+1. **Copy Filename** — copies the image filename to the clipboard.
+2. **Copy Path** — copies the full resolved file path to the clipboard.
+3. **Copy Image** — copies the image pixels to the clipboard (`CF_DIB`).
+4. **Open Folder** — opens Windows Explorer with the image selected.
+5. **Thumbnails** — toggles between Image View and Thumbnail View.
+
+---
+
+## Supported Formats
+
+`PNG`, `JPG` / `JPEG`, `BMP`, `TGA`, `GIF`, `PSD`, `HDR`, `PIC`, `PNM`, `PGM`, `PPM` (via `stb_image`).
+
+---
+
+## Building from Source
+
+### Prerequisites (Windows x64)
+
+- **Visual Studio** (2022 or newer with Desktop development with C++)
+- **CMake 3.24+**
+- **[vcpkg](https://github.com/microsoft/vcpkg)** with the `VCPKG_ROOT` environment variable set to your vcpkg directory (`glfw3` and `stb` are installed automatically via `vcpkg.json`)
+
+Google Filament (`v1.81.1`) is downloaded automatically by CMake via `FetchContent` on the first configure (or set `FILAMENT_ROOT` to reuse an existing Filament Windows SDK).
+
+### Build on Windows (PowerShell / cmd)
+
+```powershell
+cmake --preset windows-x64
+cmake --build --preset release
+```
+
+The compiled executable is written to `build\Release\epsydo.exe`.
+
+### Build from WSL2
+
+```bash
+./build.sh
+```
+
+`build.sh` stages the source to `%LOCALAPPDATA%\epsydo-build`, reads `VCPKG_ROOT` from your WSL2 or Windows environment, builds with Windows `cmake.exe`, and copies `epsydo.exe` to the repository root.

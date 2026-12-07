@@ -1,0 +1,67 @@
+#pragma once
+
+#include <condition_variable>
+#include <cstdint>
+#include <deque>
+#include <filesystem>
+#include <mutex>
+#include <thread>
+#include <unordered_set>
+#include <vector>
+
+struct CompletedThumb {
+    uint64_t folderGeneration = 0;
+    size_t fileIndex = 0;
+    int width = 0;
+    int height = 0;
+    std::vector<uint8_t> rgba;
+    bool failed = false;
+};
+
+// Multi-threaded SIMD-accelerated thumbnail loader and disk cache.
+// Stores generated PNG thumbnails under ~/.epsydo/thumbs/<path>/<filename>.thumb.png.
+class ThumbCache {
+public:
+    static constexpr int MAX_THUMB_DIM = 256;
+
+    ThumbCache() = default;
+    ~ThumbCache();
+
+    ThumbCache(const ThumbCache&) = delete;
+    ThumbCache& operator=(const ThumbCache&) = delete;
+
+    void start();
+    void stop();
+
+    // Resets the active folder list and discards pending/completed work from prior folders.
+    void setFolder(uint64_t folderGeneration, std::vector<std::filesystem::path> files);
+
+    // Replaces the pending work queue with prioritized file indices (visible cells first).
+    void setPriorityQueue(uint64_t folderGeneration, const std::vector<size_t>& indices);
+
+    // Drains up to maxCount completed thumbnails for GPU upload (non-blocking).
+    size_t pollCompleted(std::vector<CompletedThumb>& out, size_t maxCount);
+
+    // Returns true if worker threads still have pending or in-flight thumbnails.
+    bool hasPendingWork() const;
+
+    // Computes ~/.epsydo/thumbs/<path>/<filename>.thumb.png for a resolved source path.
+    static std::filesystem::path cachePathFor(const std::filesystem::path& sourcePath);
+
+private:
+    void workerLoop();
+    static CompletedThumb loadOrGenerate(
+            uint64_t folderGeneration, size_t fileIndex, const std::filesystem::path& sourcePath);
+
+    mutable std::mutex mutex_;
+    std::condition_variable cv_;
+    bool running_ = false;
+    bool stopping_ = false;
+
+    uint64_t folderGeneration_ = 0;
+    std::vector<std::filesystem::path> files_;
+    std::deque<size_t> pending_;
+    std::unordered_set<size_t> inFlight_;
+    std::deque<CompletedThumb> completed_;
+    std::vector<std::thread> workers_;
+};

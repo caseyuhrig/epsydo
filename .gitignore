@@ -1,0 +1,11 @@
+build/
+BUILD/
+CMakeUserPresets.json
+.vscode/
+.idea/
+*.sw?
+.*.sw?
+/epsydo.exe
+/epsydo.log
+/epsydo_stderr.log
+*:Zone.Identifier
