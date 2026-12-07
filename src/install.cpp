@@ -235,6 +235,24 @@ bool removeFromUserPath(const std::filesystem::path& binDir, bool& removedAny) {
     return true;
 }
 
+void refreshShellIconCache() {
+    wchar_t sysDir[MAX_PATH] = {};
+    const UINT len = GetSystemDirectoryW(sysDir, MAX_PATH);
+    std::wstring cmd = (len > 0 && len < MAX_PATH)
+            ? (L"\"" + std::wstring(sysDir, len) + L"\\ie4uinit.exe\" -show")
+            : L"ie4uinit.exe -show";
+
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE,
+            CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        WaitForSingleObject(pi.hProcess, 3000);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+}
+
 bool registerImageAssociations(const std::filesystem::path& installedExe) {
     const std::wstring exeStr = installedExe.wstring();
     const std::wstring openCmd = L"\"" + exeStr + L"\" \"%1\"";
@@ -262,6 +280,7 @@ bool registerImageAssociations(const std::filesystem::path& installedExe) {
     ok &= regSetString(HKEY_CURRENT_USER, CAPABILITIES_SUBKEY, L"ApplicationName", L"epsydo");
     ok &= regSetString(HKEY_CURRENT_USER, CAPABILITIES_SUBKEY, L"ApplicationDescription",
             L"Minimal Vulkan image viewer");
+    ok &= regSetString(HKEY_CURRENT_USER, CAPABILITIES_SUBKEY, L"ApplicationIcon", iconVal);
     ok &= regSetString(HKEY_CURRENT_USER, L"Software\\RegisteredApplications", APP_KEY_NAME, CAPABILITIES_SUBKEY);
 
     const std::wstring fileAssocKey = std::wstring(CAPABILITIES_SUBKEY) + L"\\FileAssociations";
@@ -284,6 +303,7 @@ bool registerImageAssociations(const std::filesystem::path& installedExe) {
     ok &= regSetString(HKEY_CURRENT_USER, sysImgVerb + L"\\command", nullptr, openCmd);
 
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
+    refreshShellIconCache();
     return ok;
 }
 
@@ -306,6 +326,7 @@ void unregisterImageAssociations() {
     }
 
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
+    refreshShellIconCache();
 }
 
 bool isDefaultForCommonImages() {
