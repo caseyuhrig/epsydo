@@ -331,14 +331,18 @@ void unregisterImageAssociations() {
 
 bool isDefaultForCommonImages() {
     static constexpr std::array<const wchar_t*, 3> COMMON = {L".png", L".jpg", L".jpeg"};
+    const std::wstring expected = toLowerWide(PROG_ID);
     for (const wchar_t* ext : COMMON) {
-        const std::wstring key = std::wstring(L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\")
-                + ext + L"\\UserChoice";
+        const std::wstring base = std::wstring(L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\")
+                + ext;
         std::wstring progId;
-        if (!regReadString(HKEY_CURRENT_USER, key, L"ProgId", progId)) {
-            return false;
+        // Windows 11 24H2+ stores the active default under UserChoiceLatest\ProgId,
+        // leaving the legacy UserChoice key stale; check UserChoiceLatest first.
+        bool found = regReadString(HKEY_CURRENT_USER, base + L"\\UserChoiceLatest\\ProgId", L"ProgId", progId);
+        if (!found || progId.empty()) {
+            found = regReadString(HKEY_CURRENT_USER, base + L"\\UserChoice", L"ProgId", progId);
         }
-        if (toLowerWide(progId) != toLowerWide(PROG_ID)) {
+        if (!found || toLowerWide(progId) != expected) {
             return false;
         }
     }
