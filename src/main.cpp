@@ -96,8 +96,8 @@ constexpr uint8_t THUMB_GRID_MATERIAL[] = {
 #include "thumb_grid_material.inc"
 };
 
-constexpr char LOG_FILE[] = "epsydo.log";
-constexpr char STDERR_LOG_FILE[] = "epsydo_stderr.log";
+constexpr wchar_t LOG_FILENAME[] = L"epsydo.log";
+constexpr wchar_t STDERR_LOG_FILENAME[] = L"epsydo_stderr.log";
 
 constexpr int DEFAULT_WINDOW_WIDTH = 800;
 constexpr int DEFAULT_WINDOW_HEIGHT = 600;
@@ -148,10 +148,40 @@ bool hasInheritedStderr = false;
 std::mutex logMutex;
 std::atomic_flag fatalReported = ATOMIC_FLAG_INIT;
 
+std::filesystem::path epsydoLogDir() {
+    std::filesystem::path home;
+    if (const wchar_t* profile = _wgetenv(L"USERPROFILE"); profile != nullptr && *profile != L'\0') {
+        home = std::filesystem::path(profile);
+    } else {
+        const wchar_t* drive = _wgetenv(L"HOMEDRIVE");
+        const wchar_t* path = _wgetenv(L"HOMEPATH");
+        if (drive != nullptr && path != nullptr) {
+            home = std::filesystem::path(std::wstring(drive) + std::wstring(path));
+        } else {
+            std::error_code ec;
+            home = std::filesystem::temp_directory_path(ec);
+        }
+    }
+    const std::filesystem::path dir = home / L".epsydo" / L"log";
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    return dir;
+}
+
+std::filesystem::path epsydoLogPath() {
+    return epsydoLogDir() / LOG_FILENAME;
+}
+
+std::filesystem::path epsydoStderrLogPath() {
+    return epsydoLogDir() / STDERR_LOG_FILENAME;
+}
+
 void log(const std::string& line) {
     const std::lock_guard<std::mutex> lock(logMutex);
-    static std::ofstream file(LOG_FILE, std::ios::trunc);
-    file << line << std::endl;
+    static std::ofstream file(epsydoLogPath(), std::ios::trunc);
+    if (file) {
+        file << line << std::endl;
+    }
 }
 
 std::string normalizeToCrlf(const std::string& text) {
@@ -198,7 +228,7 @@ bool writeToConsole(const std::string& text) {
 std::string readCapturedStderr() {
     if (hasInheritedStderr) return "";
     std::fflush(stderr);
-    std::ifstream in(STDERR_LOG_FILE);
+    std::ifstream in(epsydoStderrLogPath());
     if (!in) return "";
     std::ostringstream buffer;
     buffer << in.rdbuf();
@@ -2590,7 +2620,8 @@ int main(int, char**) {
     }
 
     if (!hasInheritedStderr) {
-        std::freopen(STDERR_LOG_FILE, "w", stderr);
+        const std::filesystem::path stderrPath = epsydoStderrLogPath();
+        _wfreopen(stderrPath.c_str(), L"w", stderr);
     }
     std::setvbuf(stderr, nullptr, _IONBF, 0);
     _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);

@@ -39,6 +39,10 @@ foreach(name image thumb_grid)
     list(APPEND MATERIAL_INCLUDES "${material_out}")
 endforeach()
 
+set_source_files_properties(assets/epsydo.rc PROPERTIES
+    OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/assets/epsydo.ico"
+)
+
 add_executable(epsydo
     src/main.cpp
     src/folder_index.cpp
