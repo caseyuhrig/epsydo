@@ -8,10 +8,11 @@
 // Controls:
 //   Drag window background with LMB  Move window (normal & thumbnail modes)
 //   Drag window edges/corners        Resize window (normal & thumbnail modes)
-//   Right-click                      Context menu (Copy Filename/Path/Image, Open Folder, Favorite, Move Favorites, Thumbnails, Sort)
+//   Right-click                      Context menu (Copy Filename/Path/Image, Open Folder, Image Info, Favorite, Move Favorites, Thumbnails, Sort)
 //   Drag-and-drop image file         Load image (auto-sizes & centers window)
 //   Right / Left arrow               Next / previous image (or move selection in Thumbnail View)
 //   Up / Down / PgUp / PgDn / Wheel  Navigate & scroll in Thumbnail View
+//   I                                Toggle Image Metadata window
 //   Space                            Toggle favorite on active/selected image (~/.epsydo/favorites.txt)
 //   M                                Move all favorites to a chosen folder
 //   T                                Toggle between Image View and Thumbnail View
@@ -25,6 +26,7 @@
 #include "folder_index.h"
 #include "image_io.h"
 #include "install.h"
+#include "metadata.h"
 #include "thumb_cache.h"
 
 #include <filament/Box.h>
@@ -153,9 +155,12 @@ constexpr UINT CMD_SORT_LAST_MODIFIED = 1006;
 constexpr UINT CMD_SORT_NAME = 1007;
 constexpr UINT CMD_TOGGLE_FAVORITE = 1008;
 constexpr UINT CMD_MOVE_FAVORITES = 1009;
+constexpr UINT CMD_IMAGE_INFO = 1010;
 
 constexpr wchar_t OWNER_WINDOW_CLASS[] = L"epsydo_owner_window";
+constexpr wchar_t METADATA_WINDOW_CLASS[] = L"epsydo_metadata_window";
 constexpr WORD IDI_APP_ICON = 101;
+constexpr auto CURSOR_HIDE_DELAY = std::chrono::seconds(3);
 
 bool hasInheritedStderr = false;
 std::mutex logMutex;
@@ -931,6 +936,21 @@ struct ViewerApp {
     bool cycleSortRequested = false;
     bool toggleFavoriteRequested = false;
     bool moveFavoritesRequested = false;
+    bool toggleInfoRequested = false;
+
+    // Modeless system metadata window state.
+    HWND infoHwnd = nullptr;
+    HWND infoEditHwnd = nullptr;
+    WNDPROC originalInfoEditProc = nullptr;
+    HFONT infoFont = nullptr;
+    RECT infoSavedRect{};
+    bool hasInfoSavedRect = false;
+
+    // Auto-hide cursor after 3s of stillness over the image.
+    POINT lastCursorPos{};
+    std::chrono::steady_clock::time_point lastCursorMoveTime{};
+    bool cursorHidden = false;
+    bool contextMenuOpen = false;
     bool thumbGridDirty = false;
     bool thumbQueueDirty = false;
     uint64_t thumbFolderGen = 0;
@@ -1003,6 +1023,79 @@ struct ViewerApp {
             if (slot.hwnd != nullptr) {
                 SetWindowTextW(slot.hwnd, currentTitle.c_str());
             }
+        }
+        if (infoHwnd != nullptr) {
+            refreshMetadataWindow();
+        }
+    }
+
+    void resetCursorIdle(const bool unhide = true) {
+        GetCursorPos(&lastCursorPos);
+        lastCursorMoveTime = std::chrono::steady_clock::now();
+        if (unhide && cursorHidden) {
+            cursorHidden = false;
+            SetCursor(LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_ARROW)));
+            if (active().hwnd != nullptr) {
+                PostMessageW(active().hwnd, WM_SETCURSOR,
+                        reinterpret_cast<WPARAM>(active().hwnd), MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
+            }
+        }
+    }
+
+    bool isPointOverImageBody(HWND hwnd, const POINT screenPt) const {
+        if (hwnd == nullptr || WindowFromPoint(screenPt) != hwnd) return false;
+        if (fullscreen) return true;
+        RECT rc{};
+        if (!GetWindowRect(hwnd, &rc)) return false;
+        return screenPt.x >= rc.left + RESIZE_BORDER_PX &&
+               screenPt.x < rc.right - RESIZE_BORDER_PX &&
+               screenPt.y >= rc.top + RESIZE_BORDER_PX &&
+               screenPt.y < rc.bottom - RESIZE_BORDER_PX;
+    }
+
+    void updateCursorAutoHide() {
+        if (!shown || thumbnailMode || contextMenuOpen || active().hwnd == nullptr) {
+            if (cursorHidden) {
+                resetCursorIdle(true);
+            }
+            return;
+        }
+        POINT pt{};
+        GetCursorPos(&pt);
+        const auto now = std::chrono::steady_clock::now();
+        if (pt.x != lastCursorPos.x || pt.y != lastCursorPos.y) {
+            lastCursorPos = pt;
+            lastCursorMoveTime = now;
+            if (cursorHidden) {
+                cursorHidden = false;
+                PostMessageW(active().hwnd, WM_SETCURSOR,
+                        reinterpret_cast<WPARAM>(active().hwnd), MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
+            }
+            return;
+        }
+        if (!isPointOverImageBody(active().hwnd, pt)) {
+            if (cursorHidden) {
+                cursorHidden = false;
+            }
+            lastCursorMoveTime = now;
+            return;
+        }
+        if (!cursorHidden && (now - lastCursorMoveTime) >= CURSOR_HIDE_DELAY) {
+            cursorHidden = true;
+            SetCursor(nullptr);
+            PostMessageW(active().hwnd, WM_SETCURSOR,
+                    reinterpret_cast<WPARAM>(active().hwnd), MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
+        }
+    }
+
+    void refreshMetadataWindow();
+    void openMetadataWindow();
+    void closeMetadataWindow();
+    void toggleMetadataWindow() {
+        if (infoHwnd != nullptr) {
+            closeMetadataWindow();
+        } else {
+            openMetadataWindow();
         }
     }
 
@@ -2089,7 +2182,11 @@ struct ViewerApp {
             return;
         }
 
+        contextMenuOpen = true;
+        resetCursorIdle(true);
         const std::optional<std::filesystem::path> destOpt = pickDestinationFolderDialog(active().hwnd);
+        contextMenuOpen = false;
+        resetCursorIdle(true);
         if (!destOpt.has_value() || destOpt->empty()) return;
 
         const std::filesystem::path destDir = resolveFullPath(stripTrailingSeparators(*destOpt));
@@ -2434,6 +2531,8 @@ struct ViewerApp {
         const std::filesystem::path targetPath = activeContextFilePath();
         const bool hasFile = !targetPath.empty();
         const UINT fileFlags = MF_STRING | (hasFile ? MF_ENABLED : MF_GRAYED);
+        const UINT infoFlags = MF_STRING | (hasFile ? MF_ENABLED : MF_GRAYED) |
+                (infoHwnd != nullptr ? MF_CHECKED : MF_UNCHECKED);
         const bool isFav = hasFile && favorites.contains(targetPath);
         const UINT favFlags = MF_STRING | (hasFile ? MF_ENABLED : MF_GRAYED) | (isFav ? MF_CHECKED : MF_UNCHECKED);
         const UINT moveFavFlags = MF_STRING | (!favorites.empty() ? MF_ENABLED : MF_GRAYED);
@@ -2449,6 +2548,7 @@ struct ViewerApp {
         AppendMenuW(menu, fileFlags, CMD_COPY_PATH, L"Copy Path");
         AppendMenuW(menu, fileFlags, CMD_COPY_IMAGE, L"Copy Image");
         AppendMenuW(menu, fileFlags, CMD_OPEN_FOLDER, L"Open Folder");
+        AppendMenuW(menu, infoFlags, CMD_IMAGE_INFO, L"Image Info\tI");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu, favFlags, CMD_TOGGLE_FAVORITE, L"Favorite\tSpace");
         AppendMenuW(menu, moveFavFlags, CMD_MOVE_FAVORITES, L"Move Favorites\tM");
@@ -2463,11 +2563,15 @@ struct ViewerApp {
             }
         }
 
+        contextMenuOpen = true;
+        resetCursorIdle(true);
         SetForegroundWindow(hwnd);
         const UINT chosen = static_cast<UINT>(TrackPopupMenu(
                 menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_LEFTALIGN | TPM_TOPALIGN,
                 screenPos.x, screenPos.y, 0, hwnd, nullptr));
         DestroyMenu(menu);
+        contextMenuOpen = false;
+        resetCursorIdle(true);
 
         switch (chosen) {
             case CMD_COPY_FILENAME:
@@ -2489,6 +2593,9 @@ struct ViewerApp {
                 if (hasFile) {
                     openFolderSelectingFile(targetPath);
                 }
+                break;
+            case CMD_IMAGE_INFO:
+                toggleMetadataWindow();
                 break;
             case CMD_TOGGLE_FAVORITE:
                 toggleFavorite();
@@ -2515,6 +2622,12 @@ struct ViewerApp {
     }
 
     void destroy() {
+        closeMetadataWindow();
+        if (infoFont != nullptr) {
+            DeleteObject(infoFont);
+            infoFont = nullptr;
+        }
+        UnregisterClassW(METADATA_WINDOW_CLASS, GetModuleHandleW(nullptr));
         folderIndex.stop();
         prefetcher.stop();
         thumbCache.stop();
@@ -2664,6 +2777,194 @@ struct ViewerApp {
 
 ViewerApp* activeApp = nullptr;
 
+LRESULT CALLBACK metadataEditProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_CHAR && wParam == 1) {
+        return 0;  // Suppress beep on Ctrl+A in read-only EDIT control.
+    }
+    if (msg == WM_KEYDOWN) {
+        const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+        const bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+        if (ctrl && !alt && wParam == 'A') {
+            SendMessageW(hwnd, EM_SETSEL, 0, -1);
+            return 0;
+        }
+        if ((!ctrl && !alt && wParam == 'I') || wParam == VK_ESCAPE) {
+            if (activeApp != nullptr) {
+                activeApp->closeMetadataWindow();
+            }
+            return 0;
+        }
+    }
+    if (activeApp != nullptr && activeApp->originalInfoEditProc != nullptr) {
+        return CallWindowProcW(activeApp->originalInfoEditProc, hwnd, msg, wParam, lParam);
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+LRESULT CALLBACK metadataWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_SIZE && activeApp != nullptr && activeApp->infoEditHwnd != nullptr) {
+        RECT client{};
+        GetClientRect(hwnd, &client);
+        MoveWindow(activeApp->infoEditHwnd, 0, 0,
+                client.right - client.left, client.bottom - client.top, TRUE);
+        return 0;
+    }
+    if (msg == WM_SETFOCUS && activeApp != nullptr && activeApp->infoEditHwnd != nullptr) {
+        SetFocus(activeApp->infoEditHwnd);
+        return 0;
+    }
+    if (msg == WM_KEYDOWN) {
+        const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+        const bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+        if ((!ctrl && !alt && wParam == 'I') || wParam == VK_ESCAPE) {
+            if (activeApp != nullptr) {
+                activeApp->closeMetadataWindow();
+            }
+            return 0;
+        }
+    }
+    if (msg == WM_CLOSE) {
+        if (activeApp != nullptr) {
+            activeApp->closeMetadataWindow();
+        }
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+void ViewerApp::refreshMetadataWindow() {
+    if (infoHwnd == nullptr || infoEditHwnd == nullptr) return;
+    const std::filesystem::path targetPath = activeContextFilePath();
+    const int knownW = (!thumbnailMode && hasLoadedImage && pathsEqual(targetPath, currentFilePath)) ? imageWidth : 0;
+    const int knownH = (!thumbnailMode && hasLoadedImage && pathsEqual(targetPath, currentFilePath)) ? imageHeight : 0;
+    const std::wstring text = formatImageMetadataReport(targetPath, knownW, knownH);
+    std::wstring title = L"Image Info";
+    if (!targetPath.empty()) {
+        const std::wstring fname = resolveFullPath(targetPath).filename().wstring();
+        if (!fname.empty()) title = fname + L" - Metadata";
+    }
+    SetWindowTextW(infoHwnd, title.c_str());
+    SetWindowTextW(infoEditHwnd, text.c_str());
+    SendMessageW(infoEditHwnd, EM_SETSEL, 0, 0);
+}
+
+void ViewerApp::openMetadataWindow() {
+    if (infoHwnd != nullptr) {
+        refreshMetadataWindow();
+        SetForegroundWindow(infoHwnd);
+        SetFocus(infoEditHwnd != nullptr ? infoEditHwnd : infoHwnd);
+        return;
+    }
+
+    HINSTANCE instance = GetModuleHandleW(nullptr);
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = metadataWindowProc;
+    wc.hInstance = instance;
+    wc.hIcon = appIconBig;
+    wc.hIconSm = appIconSmall;
+    wc.hCursor = LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_ARROW));
+    wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
+    wc.lpszClassName = METADATA_WINDOW_CLASS;
+    RegisterClassExW(&wc);
+
+    int winX = CW_USEDEFAULT;
+    int winY = CW_USEDEFAULT;
+    int winW = 580;
+    int winH = 520;
+    if (hasInfoSavedRect) {
+        winX = infoSavedRect.left;
+        winY = infoSavedRect.top;
+        winW = std::max(320, static_cast<int>(infoSavedRect.right - infoSavedRect.left));
+        winH = std::max(240, static_cast<int>(infoSavedRect.bottom - infoSavedRect.top));
+    } else {
+        const MonitorBounds mon = monitorForWindow(activeWindow());
+        winX = mon.x + (mon.width - winW) / 2;
+        winY = mon.y + (mon.height - winH) / 2;
+    }
+
+    infoHwnd = CreateWindowExW(
+            0,
+            METADATA_WINDOW_CLASS,
+            L"Image Info",
+            WS_OVERLAPPEDWINDOW,
+            winX, winY, winW, winH,
+            ownerHwnd,
+            nullptr,
+            instance,
+            nullptr);
+    if (infoHwnd == nullptr) return;
+
+    if (appIconBig != nullptr) {
+        SendMessageW(infoHwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(appIconBig));
+    }
+    if (appIconSmall != nullptr) {
+        SendMessageW(infoHwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(appIconSmall));
+    }
+
+    RECT client{};
+    GetClientRect(infoHwnd, &client);
+    infoEditHwnd = CreateWindowExW(
+            0,
+            L"EDIT",
+            L"",
+            WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_HSCROLL |
+                    ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | ES_AUTOHSCROLL,
+            0, 0, client.right - client.left, client.bottom - client.top,
+            infoHwnd,
+            nullptr,
+            instance,
+            nullptr);
+
+    if (infoEditHwnd != nullptr) {
+        if (infoFont == nullptr) {
+            HDC hdc = GetDC(infoHwnd);
+            const int dpi = hdc != nullptr ? GetDeviceCaps(hdc, LOGPIXELSY) : 96;
+            if (hdc != nullptr) ReleaseDC(infoHwnd, hdc);
+            infoFont = CreateFontW(
+                    -MulDiv(10, dpi, 72), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                    DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                    CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN, L"Consolas");
+        }
+        if (infoFont != nullptr) {
+            SendMessageW(infoEditHwnd, WM_SETFONT, reinterpret_cast<WPARAM>(infoFont), TRUE);
+        }
+        // Remove default 30KB Win32 EDIT cap so large XMP/JSON workflows fit completely.
+        SendMessageW(infoEditHwnd, EM_SETLIMITTEXT, 0, 0);
+        SendMessageW(infoEditHwnd, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(10, 10));
+        originalInfoEditProc = reinterpret_cast<WNDPROC>(
+                SetWindowLongPtrW(infoEditHwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(metadataEditProc)));
+    }
+
+    refreshMetadataWindow();
+    resetCursorIdle(true);
+    ShowWindow(infoHwnd, SW_SHOWNORMAL);
+    UpdateWindow(infoHwnd);
+    if (infoEditHwnd != nullptr) {
+        SetFocus(infoEditHwnd);
+    }
+}
+
+void ViewerApp::closeMetadataWindow() {
+    if (infoHwnd == nullptr) return;
+    if (GetWindowRect(infoHwnd, &infoSavedRect)) {
+        hasInfoSavedRect = true;
+    }
+    if (infoEditHwnd != nullptr && originalInfoEditProc != nullptr) {
+        SetWindowLongPtrW(infoEditHwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(originalInfoEditProc));
+        originalInfoEditProc = nullptr;
+    }
+    HWND toDestroy = infoHwnd;
+    infoHwnd = nullptr;
+    infoEditHwnd = nullptr;
+    DestroyWindow(toDestroy);
+
+    if (shown && active().hwnd != nullptr && IsWindow(active().hwnd)) {
+        SetForegroundWindow(active().hwnd);
+        SetFocus(active().hwnd);
+    }
+}
+
 LRESULT CALLBACK ownerWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     if (msg == WM_CLOSE) {
         if (activeApp != nullptr) {
@@ -2757,6 +3058,27 @@ LRESULT CALLBACK borderlessWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         }
         return HTCAPTION;
     }
+    if ((msg == WM_MOUSEMOVE || msg == WM_NCMOUSEMOVE) && activeApp != nullptr) {
+        POINT pt{};
+        GetCursorPos(&pt);
+        if (pt.x != activeApp->lastCursorPos.x || pt.y != activeApp->lastCursorPos.y) {
+            activeApp->lastCursorPos = pt;
+            activeApp->lastCursorMoveTime = std::chrono::steady_clock::now();
+            activeApp->cursorHidden = false;
+        }
+    }
+    if ((msg == WM_LBUTTONDOWN || msg == WM_NCLBUTTONDOWN ||
+         msg == WM_RBUTTONDOWN || msg == WM_NCRBUTTONDOWN) && activeApp != nullptr) {
+        activeApp->resetCursorIdle(true);
+    }
+    if (msg == WM_SETCURSOR && activeApp != nullptr &&
+        activeApp->cursorHidden && !activeApp->thumbnailMode && !activeApp->contextMenuOpen) {
+        const WORD hit = LOWORD(lParam);
+        if (hit == HTCLIENT || hit == HTCAPTION) {
+            SetCursor(nullptr);
+            return TRUE;
+        }
+    }
     if (msg == WM_LBUTTONDOWN && activeApp != nullptr && activeApp->thumbnailMode) {
         activeApp->thumbDragTracking = true;
         activeApp->thumbDragStart = {
@@ -2845,6 +3167,10 @@ void onKey(GLFWwindow* window, const int key, int, const int action, const int m
         }
         if (key == GLFW_KEY_M && (mods & (GLFW_MOD_CONTROL | GLFW_MOD_ALT | GLFW_MOD_SUPER)) == 0) {
             app->moveFavoritesRequested = true;
+            return;
+        }
+        if (key == GLFW_KEY_I && (mods & (GLFW_MOD_CONTROL | GLFW_MOD_ALT | GLFW_MOD_SUPER)) == 0) {
+            app->toggleInfoRequested = true;
             return;
         }
         if (key == GLFW_KEY_F11 ||
@@ -3118,6 +3444,8 @@ void run(StartupTarget target) {
             app.renderSlot(app.active(), /*waitForPresent=*/true, /*revealIfFirst=*/true);
         }
 
+        app.resetCursorIdle(false);
+
         while (!app.closeRequested &&
                !glfwWindowShouldClose(app.slots[0].window) &&
                !glfwWindowShouldClose(app.slots[1].window)) {
@@ -3139,6 +3467,9 @@ void run(StartupTarget target) {
             }
             if (std::exchange(app.moveFavoritesRequested, false)) {
                 app.moveFavorites();
+            }
+            if (std::exchange(app.toggleInfoRequested, false)) {
+                app.toggleMetadataWindow();
             }
             if (std::exchange(app.openSelectedThumbRequested, false)) {
                 app.exitThumbnailModeAndOpenSelected();
@@ -3166,6 +3497,7 @@ void run(StartupTarget target) {
             } else if (const int step = std::exchange(app.pendingStep, 0); step != 0) {
                 app.navigateFolder(step);
             }
+            app.updateCursorAutoHide();
             if (app.needsRender) {
                 app.renderSlot(app.active());
             }

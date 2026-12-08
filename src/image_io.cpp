@@ -9,6 +9,7 @@
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include <stb_image_write.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <string_view>
@@ -146,4 +147,31 @@ bool writePngFileAtomic(const std::filesystem::path& targetPath, const uint8_t* 
         }
     }
     return true;
+}
+
+bool probeImageDimensions(const std::filesystem::path& filePath, int& width, int& height, int& channels) {
+    width = 0;
+    height = 0;
+    channels = 0;
+    if (filePath.empty()) return false;
+    FILE* file = openFilePortable(filePath, "rb");
+    if (file == nullptr) return false;
+    const int ok = stbi_info_from_file(file, &width, &height, &channels);
+    std::fclose(file);
+    return ok != 0 && width > 0 && height > 0;
+}
+
+std::optional<std::string> inflateZlibBytes(const uint8_t* data, const size_t size) {
+    if (data == nullptr || size == 0 || size > 16u * 1024u * 1024u) return std::nullopt;
+    int outLen = 0;
+    const int guess = static_cast<int>(std::min<size_t>(size * 4u + 256u, 4u * 1024u * 1024u));
+    char* inflated = stbi_zlib_decode_malloc_guesssize_headerflag(
+            reinterpret_cast<const char*>(data), static_cast<int>(size), guess, &outLen, 1);
+    if (inflated == nullptr || outLen < 0) {
+        if (inflated != nullptr) stbi_image_free(inflated);
+        return std::nullopt;
+    }
+    std::string result(inflated, static_cast<size_t>(outLen));
+    stbi_image_free(inflated);
+    return result;
 }

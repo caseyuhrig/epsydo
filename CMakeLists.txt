@@ -49,6 +49,7 @@ add_executable(epsydo
     src/folder_index.cpp
     src/image_io.cpp
     src/install.cpp
+    src/metadata.cpp
     src/thumb_cache.cpp
     assets/epsydo.rc
     ${MATERIAL_INCLUDES}
