@@ -14,9 +14,10 @@
 
 - **Hardware-accelerated Vulkan rendering** via Filament with mipmaps and accurate linear-to-sRGB output (no tone-mapping distortion).
 - **Borderless, flicker-free window** — auto-sizes to the image's exact pixel dimensions (or fits to 80% of the monitor maintaining aspect ratio if larger), centered on the active monitor. Double-buffered window swaps and DWM VBlank sync eliminate resize stretch and taskbar button flicker.
-- **Instant folder browsing** — indexes folders asynchronously on a background thread using portable C++20 STL with natural sorting (`img2.png` before `img10.png`) and pre-decodes adjacent images in the background.
+- **Instant folder browsing** — indexes folders asynchronously on a background thread using portable C++20 STL, sorted by **Last Modified** (newest first, default) or **Name** (natural sort, `img2.png` before `img10.png`), and pre-decodes adjacent images in the background.
 - **Fullscreen'ish mode** — monitor-sized borderless window with transparent margins outside the image's aspect ratio (never triggers OS-level exclusive fullscreen).
 - **Multi-threaded Thumbnail View** — single-draw-call Vulkan `SAMPLER_2D_ARRAY` grid with 1 px black grid lines, 1 px selection highlight, `Cover` (fill-square) scaling, snug auto-sized window for small folders, and a multi-threaded SIMD (`stb_image_resize2`) disk cache stored under `~/.epsydo/thumbs/<path>/<filename>.thumb.png`.
+- **Favorites & batch move** — press `Space` to flag/unflag images as favorites (stored in insertion order in `~/.epsydo/favorites.txt`, shown with a top-right yellow star in both Image View and Thumbnail View), and press `M` (or **Move Favorites**) to move them in order to a chosen folder while preserving original modification timestamps.
 - **Single standalone executable** — includes built-in `install` and `uninstall` commands with no external installer required.
 
 ---
@@ -82,7 +83,10 @@ You can also **drag and drop** an image file or folder directly onto the window.
 | `PgUp` / `PgDn` | — | Jump up / down a page |
 | `Home` / `End` | — | Jump to first / last thumbnail |
 | `T` | Switch to Thumbnail View | Open selected image in Image View |
-| `Enter` / `Space` | — | Open selected image in Image View |
+| `S` | Cycle sort order (`Last Modified` / `Name`) | Cycle sort order (`Last Modified` / `Name`) |
+| `Space` | Toggle favorite (star indicator, `~/.epsydo/favorites.txt`) | Toggle favorite on selected thumbnail |
+| `M` | Move favorites to a chosen folder | Move favorites to a chosen folder |
+| `Enter` | — | Open selected image in Image View |
 | `Alt+Enter` / `F11` | Toggle fullscreen'ish mode (transparent margins) | Open selected image in fullscreen'ish mode |
 | `Esc` | Exit fullscreen'ish mode back to normal window | Return to Image View |
 | `Q` / `Alt+F4` | Quit | Quit |
@@ -93,7 +97,10 @@ You can also **drag and drop** an image file or folder directly onto the window.
 2. **Copy Path** — copies the full resolved file path to the clipboard.
 3. **Copy Image** — copies the image pixels to the clipboard (`CF_DIB`).
 4. **Open Folder** — opens Windows Explorer with the image selected.
-5. **Thumbnails** — toggles between Image View and Thumbnail View.
+5. **Favorite** (`Space`) — toggles favorite status for the active/selected image (persisted in `~/.epsydo/favorites.txt`).
+6. **Move Favorites** (`M`) — opens the system folder picker to move all favorited files in insertion order while preserving their original timestamps, removing each entry as it moves and updating the open view live.
+7. **Thumbnails** (`T`) — toggles between Image View and Thumbnail View.
+8. **Sort** (`S`) — choose **Last Modified** (default, newest first) or **Name** (natural order).
 
 ---
 

@@ -1,0 +1,52 @@
+// Anti-aliased 5-pointed star overlay (black border, 50% transparent yellow fill).
+material {
+    name : star,
+    shadingModel : unlit,
+    blending : transparent,
+    culling : none,
+    depthWrite : false,
+    depthCulling : false,
+    flipUV : false,
+    requires : [ uv0 ]
+}
+
+fragment {
+    // Upright 5-pointed star SDF in [-1, 1]^2 (+Y up).
+    float sdStar5(vec2 p, float r, float rf) {
+        const vec2 k1 = vec2(0.809016994375, -0.587785252292);
+        const vec2 k2 = vec2(-k1.x, k1.y);
+        p.x = abs(p.x);
+        p -= 2.0 * max(dot(k1, p), 0.0) * k1;
+        p -= 2.0 * max(dot(k2, p), 0.0) * k2;
+        p.x = abs(p.x);
+        p.y -= r;
+        vec2 ba = rf * vec2(-k1.y, k1.x) - vec2(0.0, 1.0);
+        float h = clamp(dot(p, ba) / dot(ba, ba), 0.0, r);
+        return length(p - ba * h) * sign(p.y * ba.x - p.x * ba.y);
+    }
+
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        vec2 p = getUV0();
+        float d = sdStar5(p, 0.86, 0.42);
+        float aa = max(fwidth(d), 0.02);
+        float border = 0.13;
+
+        float outerMask = 1.0 - smoothstep(-aa, aa, d);
+        if (outerMask <= 0.001) {
+            discard;
+        }
+        float fillMask = 1.0 - smoothstep(-border - aa, -border + aa, d);
+        float borderMask = clamp(outerMask - fillMask, 0.0, 1.0);
+
+        // Premultiplied alpha for Filament transparent blending:
+        // 50% transparent yellow interior + crisp opaque black border.
+        vec3 yellowSrgb = vec3(1.0, 0.88, 0.0);
+        float fillAlpha = 0.50;
+        float borderAlpha = 1.0;
+
+        vec3 premulRgb = yellowSrgb * (fillAlpha * fillMask);
+        float alpha = fillAlpha * fillMask + borderAlpha * borderMask;
+        material.baseColor = vec4(premulRgb, alpha);
+    }
+}

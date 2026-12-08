@@ -5,12 +5,18 @@
 #include <filesystem>
 #include <mutex>
 #include <optional>
+#include <string>
 #include <thread>
 #include <vector>
 
 // Pure C++ STL background folder indexer for image navigation.
 // Scans directory entries off the UI thread so opening an image never stalls,
-// and sorts filenames using a portable natural-order comparator.
+// and sorts files by Last Modified (newest first) or Name (portable natural order).
+enum class FolderSortOrder {
+    LastModified,
+    Name,
+};
+
 class FolderIndex {
 public:
     FolderIndex() = default;
@@ -25,6 +31,13 @@ public:
     // Scans a directory directly (selecting the first image once indexed).
     void setDirectory(const std::filesystem::path& dirPath);
 
+    // Returns the active sort order (defaults to LastModified).
+    FolderSortOrder sortOrder() const;
+
+    // Updates the sort order and re-sorts the indexed files in place, keeping focusFile
+    // (or the current image if focusFile is omitted) selected.
+    void setSortOrder(FolderSortOrder order, const std::optional<std::filesystem::path>& focusFile = std::nullopt);
+
     // Advances the active index by delta (e.g. +1 next, -1 previous) with wrap-around.
     // Waits only if a background scan for the active directory is still in progress.
     // Returns std::nullopt when no other image is available in the folder.
@@ -33,7 +46,7 @@ public:
     // Total indexed images in the current folder (waits if scan is still running).
     size_t imageCount();
 
-    // Snapshot of all indexed images in natural order (waits if scan is still running).
+    // Snapshot of all indexed images in the active sort order (waits if scan is still running).
     std::vector<std::filesystem::path> allFiles();
 
     // Current selected index in the folder (waits if scan is still running).
@@ -46,6 +59,16 @@ public:
     // Returns empty if stopped or if the folder has fewer than 2 images.
     std::vector<std::filesystem::path> neighborFiles();
 
+    // Returns the currently indexed directory path.
+    std::filesystem::path directory() const;
+
+    // Removes a file from the active folder index (e.g. after moving it out), adjusting
+    // currentIndex_ cleanly. Returns true if the file was present and removed.
+    bool removeFile(const std::filesystem::path& filePath);
+
+    // Re-scans the active directory on a background thread (e.g. after files moved in).
+    void refresh(const std::optional<std::filesystem::path>& focusFile = std::nullopt);
+
     // Wakes any waiters and stops background scanning cleanly before shutdown.
     void stop();
 
@@ -53,13 +76,22 @@ public:
     static bool isSupportedImageExtension(const std::filesystem::path& filePath);
 
 private:
+    struct Entry {
+        std::filesystem::path path;
+        std::string filenameUtf8;
+        std::filesystem::file_time_type lastWriteTime{};
+        bool hasWriteTime = false;
+    };
+
     void cancelAndJoinWorker();
     void startScan(const std::filesystem::path& dir, const std::optional<std::filesystem::path>& focusFile);
+    static void sortEntries(std::vector<Entry>& entries, FolderSortOrder order);
 
-    std::mutex mutex_;
+    mutable std::mutex mutex_;
     std::condition_variable readyCv_;
     std::filesystem::path directory_;
-    std::vector<std::filesystem::path> files_;
+    std::vector<Entry> entries_;
+    FolderSortOrder sortOrder_ = FolderSortOrder::LastModified;
     size_t currentIndex_ = 0;
     bool ready_ = true;
     bool stopping_ = false;

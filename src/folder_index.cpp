@@ -133,6 +133,63 @@ bool FolderIndex::isSupportedImageExtension(const std::filesystem::path& filePat
     return std::find(SUPPORTED.begin(), SUPPORTED.end(), ext) != SUPPORTED.end();
 }
 
+void FolderIndex::sortEntries(std::vector<Entry>& entries, const FolderSortOrder order) {
+    if (order == FolderSortOrder::LastModified) {
+        std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) {
+            if (a.hasWriteTime != b.hasWriteTime) {
+                return a.hasWriteTime;
+            }
+            if (a.hasWriteTime && a.lastWriteTime != b.lastWriteTime) {
+                return a.lastWriteTime > b.lastWriteTime;
+            }
+            return naturalLessUtf8(a.filenameUtf8, b.filenameUtf8);
+        });
+    } else {
+        std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) {
+            return naturalLessUtf8(a.filenameUtf8, b.filenameUtf8);
+        });
+    }
+}
+
+FolderSortOrder FolderIndex::sortOrder() const {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return sortOrder_;
+}
+
+void FolderIndex::setSortOrder(
+        const FolderSortOrder order, const std::optional<std::filesystem::path>& focusFile) {
+    std::unique_lock<std::mutex> lock(mutex_);
+    readyCv_.wait(lock, [this]() { return ready_ || stopping_; });
+    if (stopping_) return;
+    if (sortOrder_ == order) return;
+
+    std::optional<std::filesystem::path> targetFile;
+    if (focusFile.has_value() && !focusFile->empty()) {
+        targetFile = *focusFile;
+    } else if (!entries_.empty() && currentIndex_ < entries_.size()) {
+        targetFile = entries_[currentIndex_].path;
+    }
+
+    sortOrder_ = order;
+    if (entries_.empty()) {
+        currentIndex_ = 0;
+        return;
+    }
+
+    sortEntries(entries_, sortOrder_);
+
+    size_t activeIndex = 0;
+    if (targetFile.has_value()) {
+        for (size_t i = 0; i < entries_.size(); i++) {
+            if (sameFilename(entries_[i].path, *targetFile)) {
+                activeIndex = i;
+                break;
+            }
+        }
+    }
+    currentIndex_ = activeIndex;
+}
+
 void FolderIndex::setCurrentFile(const std::filesystem::path& filePath) {
     const std::filesystem::path normalized = normalizePath(filePath);
     const std::filesystem::path dir = normalizeDirectoryPath(normalized.parent_path());
@@ -140,8 +197,8 @@ void FolderIndex::setCurrentFile(const std::filesystem::path& filePath) {
     {
         const std::lock_guard<std::mutex> lock(mutex_);
         if (ready_ && !directory_.empty() && sameDirectory(directory_, dir)) {
-            for (size_t idx = 0; idx < files_.size(); idx++) {
-                if (sameFilename(files_[idx], normalized)) {
+            for (size_t idx = 0; idx < entries_.size(); idx++) {
+                if (sameFilename(entries_[idx].path, normalized)) {
                     currentIndex_ = idx;
                     return;
                 }
@@ -168,19 +225,17 @@ void FolderIndex::startScan(
         const std::filesystem::path& dir, const std::optional<std::filesystem::path>& focusFile) {
     cancelAndJoinWorker();
 
+    FolderSortOrder initialOrder = FolderSortOrder::LastModified;
     {
         const std::lock_guard<std::mutex> lock(mutex_);
         directory_ = dir;
-        files_.clear();
+        entries_.clear();
         currentIndex_ = 0;
         ready_ = false;
+        initialOrder = sortOrder_;
     }
 
-    worker_ = std::thread([this, dir, focusFile]() {
-        struct Entry {
-            std::filesystem::path path;
-            std::string filenameUtf8;
-        };
+    worker_ = std::thread([this, dir, focusFile, initialOrder]() {
         std::vector<Entry> found;
 
         std::error_code ec;
@@ -197,7 +252,9 @@ void FolderIndex::startScan(
             if (isSupportedImageExtension(entryPath)) {
                 std::error_code typeEc;
                 if (entry.is_regular_file(typeEc) && !typeEc) {
-                    found.push_back({entryPath, pathToUtf8(entryPath.filename())});
+                    std::error_code timeEc;
+                    const auto writeTime = entry.last_write_time(timeEc);
+                    found.push_back({entryPath, pathToUtf8(entryPath.filename()), writeTime, !timeEc});
                 }
             }
             it.increment(ec);
@@ -213,27 +270,29 @@ void FolderIndex::startScan(
                 return sameFilename(item.path, *focusFile);
             });
             if (!hasCurrent) {
-                found.push_back({*focusFile, pathToUtf8(focusFile->filename())});
+                std::error_code timeEc;
+                const auto writeTime = std::filesystem::last_write_time(*focusFile, timeEc);
+                found.push_back({*focusFile, pathToUtf8(focusFile->filename()), writeTime, !timeEc});
             }
         }
 
-        std::sort(found.begin(), found.end(), [](const Entry& a, const Entry& b) {
-            return naturalLessUtf8(a.filenameUtf8, b.filenameUtf8);
-        });
-
-        std::vector<std::filesystem::path> sortedPaths;
-        sortedPaths.reserve(found.size());
-        size_t activeIndex = 0;
-        for (size_t i = 0; i < found.size(); i++) {
-            if (focusFile.has_value() && sameFilename(found[i].path, *focusFile)) {
-                activeIndex = i;
-            }
-            sortedPaths.push_back(std::move(found[i].path));
-        }
+        sortEntries(found, initialOrder);
 
         {
             const std::lock_guard<std::mutex> lock(mutex_);
-            files_ = std::move(sortedPaths);
+            if (sortOrder_ != initialOrder) {
+                sortEntries(found, sortOrder_);
+            }
+            size_t activeIndex = 0;
+            if (focusFile.has_value()) {
+                for (size_t i = 0; i < found.size(); i++) {
+                    if (sameFilename(found[i].path, *focusFile)) {
+                        activeIndex = i;
+                        break;
+                    }
+                }
+            }
+            entries_ = std::move(found);
             currentIndex_ = activeIndex;
             ready_ = true;
         }
@@ -244,57 +303,102 @@ void FolderIndex::startScan(
 std::optional<std::filesystem::path> FolderIndex::step(const int delta) {
     std::unique_lock<std::mutex> lock(mutex_);
     readyCv_.wait(lock, [this]() { return ready_ || stopping_; });
-    if (stopping_ || files_.size() <= 1 || delta == 0) {
+    if (stopping_ || entries_.size() <= 1 || delta == 0) {
         return std::nullopt;
     }
-    const auto count = static_cast<std::ptrdiff_t>(files_.size());
+    const auto count = static_cast<std::ptrdiff_t>(entries_.size());
     std::ptrdiff_t next = (static_cast<std::ptrdiff_t>(currentIndex_) + delta) % count;
     if (next < 0) next += count;
     currentIndex_ = static_cast<size_t>(next);
-    return files_[currentIndex_];
+    return entries_[currentIndex_].path;
 }
 
 size_t FolderIndex::imageCount() {
     std::unique_lock<std::mutex> lock(mutex_);
     readyCv_.wait(lock, [this]() { return ready_ || stopping_; });
-    return stopping_ ? 0 : files_.size();
+    return stopping_ ? 0 : entries_.size();
 }
 
 std::vector<std::filesystem::path> FolderIndex::allFiles() {
     std::unique_lock<std::mutex> lock(mutex_);
     readyCv_.wait(lock, [this]() { return ready_ || stopping_; });
     if (stopping_) return {};
-    return files_;
+    std::vector<std::filesystem::path> paths;
+    paths.reserve(entries_.size());
+    for (const Entry& entry : entries_) {
+        paths.push_back(entry.path);
+    }
+    return paths;
 }
 
 size_t FolderIndex::currentIndex() {
     std::unique_lock<std::mutex> lock(mutex_);
     readyCv_.wait(lock, [this]() { return ready_ || stopping_; });
-    if (stopping_ || files_.empty()) return 0;
+    if (stopping_ || entries_.empty()) return 0;
     return currentIndex_;
 }
 
 std::optional<std::filesystem::path> FolderIndex::selectIndex(const size_t index) {
     std::unique_lock<std::mutex> lock(mutex_);
     readyCv_.wait(lock, [this]() { return ready_ || stopping_; });
-    if (stopping_ || index >= files_.size()) return std::nullopt;
+    if (stopping_ || index >= entries_.size()) return std::nullopt;
     currentIndex_ = index;
-    return files_[currentIndex_];
+    return entries_[currentIndex_].path;
+}
+
+std::filesystem::path FolderIndex::directory() const {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return directory_;
+}
+
+bool FolderIndex::removeFile(const std::filesystem::path& filePath) {
+    std::unique_lock<std::mutex> lock(mutex_);
+    readyCv_.wait(lock, [this]() { return ready_ || stopping_; });
+    if (stopping_ || entries_.empty() || directory_.empty()) return false;
+
+    const std::filesystem::path normalized = normalizePath(filePath);
+    const std::filesystem::path fileDir = normalizeDirectoryPath(normalized.parent_path());
+    if (!sameDirectory(directory_, fileDir)) return false;
+
+    for (size_t i = 0; i < entries_.size(); i++) {
+        if (sameFilename(entries_[i].path, normalized)) {
+            entries_.erase(entries_.begin() + static_cast<std::ptrdiff_t>(i));
+            if (entries_.empty()) {
+                currentIndex_ = 0;
+            } else if (i < currentIndex_) {
+                currentIndex_--;
+            } else if (currentIndex_ >= entries_.size()) {
+                currentIndex_ = entries_.size() - 1;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+void FolderIndex::refresh(const std::optional<std::filesystem::path>& focusFile) {
+    std::filesystem::path dir;
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        dir = directory_;
+    }
+    if (dir.empty()) return;
+    startScan(dir, focusFile);
 }
 
 std::vector<std::filesystem::path> FolderIndex::neighborFiles() {
     std::unique_lock<std::mutex> lock(mutex_);
     readyCv_.wait(lock, [this]() { return ready_ || stopping_; });
-    if (stopping_ || files_.size() <= 1) {
+    if (stopping_ || entries_.size() <= 1) {
         return {};
     }
-    const size_t count = files_.size();
+    const size_t count = entries_.size();
     const size_t nextIdx = (currentIndex_ + 1) % count;
     const size_t prevIdx = (currentIndex_ + count - 1) % count;
     std::vector<std::filesystem::path> result;
-    result.push_back(files_[nextIdx]);
+    result.push_back(entries_[nextIdx].path);
     if (prevIdx != nextIdx) {
-        result.push_back(files_[prevIdx]);
+        result.push_back(entries_[prevIdx].path);
     }
     return result;
 }

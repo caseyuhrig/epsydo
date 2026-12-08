@@ -27,7 +27,7 @@ find_path(STB_INCLUDE stb_image.h REQUIRED)
 find_program(MATC matc HINTS "${FILAMENT_ROOT}/bin" REQUIRED)
 
 set(MATERIAL_INCLUDES "")
-foreach(name image thumb_grid)
+foreach(name image thumb_grid star)
     set(material_out "${CMAKE_CURRENT_BINARY_DIR}/${name}_material.inc")
     add_custom_command(
         OUTPUT "${material_out}"
@@ -45,6 +45,7 @@ set_source_files_properties(assets/epsydo.rc PROPERTIES
 
 add_executable(epsydo
     src/main.cpp
+    src/favorites.cpp
     src/folder_index.cpp
     src/image_io.cpp
     src/install.cpp
@@ -76,6 +77,7 @@ target_link_libraries(epsydo PRIVATE
     gdi32
     user32
     shell32
+    ole32
     advapi32
     dwmapi
     winmm

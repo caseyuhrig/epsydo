@@ -8,16 +8,20 @@
 // Controls:
 //   Drag window background with LMB  Move window (normal & thumbnail modes)
 //   Drag window edges/corners        Resize window (normal & thumbnail modes)
-//   Right-click                      Context menu (Copy Filename/Path/Image, Open Folder, Thumbnails)
+//   Right-click                      Context menu (Copy Filename/Path/Image, Open Folder, Favorite, Move Favorites, Thumbnails, Sort)
 //   Drag-and-drop image file         Load image (auto-sizes & centers window)
 //   Right / Left arrow               Next / previous image (or move selection in Thumbnail View)
 //   Up / Down / PgUp / PgDn / Wheel  Navigate & scroll in Thumbnail View
+//   Space                            Toggle favorite on active/selected image (~/.epsydo/favorites.txt)
+//   M                                Move all favorites to a chosen folder
 //   T                                Toggle between Image View and Thumbnail View
+//   S                                Cycle sort order (Last Modified / Name)
 //   Enter / Double-click             Open selected thumbnail in Image View
 //   Alt+Enter / F11                  Toggle fullscreen'ish mode (transparent margins)
 //   Esc                              Return to normal Image View
 //   Q                                Close
 
+#include "favorites.h"
 #include "folder_index.h"
 #include "image_io.h"
 #include "install.h"
@@ -55,6 +59,7 @@
 #include <windows.h>
 #include <dwmapi.h>
 #include <shellapi.h>
+#include <shobjidl.h>
 #include <timeapi.h>
 
 #include <algorithm>
@@ -94,6 +99,10 @@ constexpr uint8_t IMAGE_MATERIAL[] = {
 
 constexpr uint8_t THUMB_GRID_MATERIAL[] = {
 #include "thumb_grid_material.inc"
+};
+
+constexpr uint8_t STAR_MATERIAL[] = {
+#include "star_material.inc"
 };
 
 constexpr wchar_t LOG_FILENAME[] = L"epsydo.log";
@@ -140,6 +149,10 @@ constexpr UINT CMD_COPY_PATH = 1002;
 constexpr UINT CMD_COPY_IMAGE = 1003;
 constexpr UINT CMD_OPEN_FOLDER = 1004;
 constexpr UINT CMD_THUMBNAILS = 1005;
+constexpr UINT CMD_SORT_LAST_MODIFIED = 1006;
+constexpr UINT CMD_SORT_NAME = 1007;
+constexpr UINT CMD_TOGGLE_FAVORITE = 1008;
+constexpr UINT CMD_MOVE_FAVORITES = 1009;
 
 constexpr wchar_t OWNER_WINDOW_CLASS[] = L"epsydo_owner_window";
 constexpr WORD IDI_APP_ICON = 101;
@@ -427,6 +440,115 @@ void openFolderSelectingFile(const std::filesystem::path& filePath) {
     const std::filesystem::path full = resolveFullPath(filePath);
     const std::wstring args = L"/select,\"" + full.wstring() + L"\"";
     ShellExecuteW(nullptr, L"open", L"explorer.exe", args.c_str(), nullptr, SW_SHOWNORMAL);
+}
+
+std::optional<std::filesystem::path> pickDestinationFolderDialog(HWND ownerHwnd) {
+    const HRESULT comHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    const bool shouldUninit = SUCCEEDED(comHr);
+    if (FAILED(comHr) && comHr != RPC_E_CHANGED_MODE) {
+        return std::nullopt;
+    }
+
+    std::optional<std::filesystem::path> selected;
+    IFileOpenDialog* dialog = nullptr;
+    const HRESULT hr = CoCreateInstance(
+            CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+            IID_IFileOpenDialog, reinterpret_cast<void**>(&dialog));
+    if (SUCCEEDED(hr) && dialog != nullptr) {
+        DWORD options = 0;
+        if (SUCCEEDED(dialog->GetOptions(&options))) {
+            dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+        }
+        dialog->SetTitle(L"Move Favorites");
+        dialog->SetOkButtonLabel(L"Move");
+
+        if (SUCCEEDED(dialog->Show(ownerHwnd))) {
+            IShellItem* item = nullptr;
+            if (SUCCEEDED(dialog->GetResult(&item)) && item != nullptr) {
+                PWSTR folderPath = nullptr;
+                if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &folderPath)) && folderPath != nullptr) {
+                    selected = std::filesystem::path(folderPath);
+                    CoTaskMemFree(folderPath);
+                }
+                item->Release();
+            }
+        }
+        dialog->Release();
+    }
+
+    if (shouldUninit) {
+        CoUninitialize();
+    }
+    return selected;
+}
+
+enum class MoveFileOutcome {
+    Moved,
+    Missing,
+    Failed,
+};
+
+MoveFileOutcome moveFilePreservingTimestamps(
+        const std::filesystem::path& src,
+        const std::filesystem::path& destDir,
+        std::filesystem::path& finalDest,
+        std::string& errorOut) {
+    std::error_code ec;
+    if (!std::filesystem::exists(src, ec) || ec) {
+        return MoveFileOutcome::Missing;
+    }
+
+    WIN32_FILE_ATTRIBUTE_DATA attr{};
+    const bool hasTimes = GetFileAttributesExW(src.c_str(), GetFileExInfoStandard, &attr) != 0;
+
+    std::filesystem::path candidate = destDir / src.filename();
+    if (std::filesystem::exists(candidate, ec) && !ec) {
+        std::error_code eqEc;
+        if (std::filesystem::equivalent(src, candidate, eqEc) && !eqEc) {
+            finalDest = src;
+            return MoveFileOutcome::Moved;
+        }
+        const std::wstring stem = src.stem().wstring();
+        const std::wstring ext = src.extension().wstring();
+        for (int suffix = 1; suffix < 100000; suffix++) {
+            std::filesystem::path next = destDir / (stem + L" (" + std::to_wstring(suffix) + L")" + ext);
+            std::error_code nextEc;
+            if (!std::filesystem::exists(next, nextEc) && !nextEc) {
+                candidate = std::move(next);
+                break;
+            }
+        }
+    }
+
+    if (!MoveFileExW(src.c_str(), candidate.c_str(), MOVEFILE_COPY_ALLOWED | MOVEFILE_WRITE_THROUGH)) {
+        const DWORD err = GetLastError();
+        errorOut = "MoveFileExW failed (" + std::to_string(err) + ") for " + utf8FromPath(src);
+        return MoveFileOutcome::Failed;
+    }
+
+    // Explicitly restore original timestamps so cross-volume moves preserve Last Modified identically.
+    if (hasTimes) {
+        HANDLE hFile = CreateFileW(
+                candidate.c_str(),
+                FILE_WRITE_ATTRIBUTES,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                nullptr,
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                nullptr);
+        if (hFile != INVALID_HANDLE_VALUE) {
+            SetFileTime(hFile, &attr.ftCreationTime, &attr.ftLastAccessTime, &attr.ftLastWriteTime);
+            CloseHandle(hFile);
+        }
+    }
+
+    finalDest = std::move(candidate);
+    return MoveFileOutcome::Moved;
+}
+
+bool pathsEqual(const std::filesystem::path& a, const std::filesystem::path& b) {
+    if (a.empty() || b.empty()) return false;
+    return FavoritesStore::normalizeKey(a) == FavoritesStore::normalizeKey(b);
 }
 
 struct MonitorBounds {
@@ -787,6 +909,18 @@ struct ViewerApp {
     bool thumbGridInScene = false;
     bool thumbGridBuilt = false;
 
+    // Favorite star overlay rendering resources (transparent SDF star rendered on top).
+    filament::Material* starMaterial = nullptr;
+    filament::MaterialInstance* starMaterialInstance = nullptr;
+    filament::VertexBuffer* starVertexBuffer = nullptr;
+    filament::IndexBuffer* starIndexBuffer = nullptr;
+    uint32_t starVertexCapacity = 0;
+    uint32_t starIndexCapacity = 0;
+    utils::Entity starEntity;
+    bool starBuilt = false;
+    bool starInScene = false;
+    bool starDirty = true;
+
     // Thumbnail mode state.
     ThumbLayout thumbLayout;
     bool thumbnailMode = false;
@@ -794,6 +928,9 @@ struct ViewerApp {
     POINT thumbDragStart{};
     bool toggleThumbnailModeRequested = false;
     bool openSelectedThumbRequested = false;
+    bool cycleSortRequested = false;
+    bool toggleFavoriteRequested = false;
+    bool moveFavoritesRequested = false;
     bool thumbGridDirty = false;
     bool thumbQueueDirty = false;
     uint64_t thumbFolderGen = 0;
@@ -830,6 +967,7 @@ struct ViewerApp {
     FolderIndex folderIndex;
     ImagePrefetcher prefetcher;
     ThumbCache thumbCache;
+    FavoritesStore favorites;
 
     WindowSlot& active() { return slots[activeSlot]; }
     const WindowSlot& active() const { return slots[activeSlot]; }
@@ -1402,6 +1540,185 @@ struct ViewerApp {
         }
 
         thumbGridDirty = false;
+        starDirty = true;
+    }
+
+    void rebuildStarOverlayMesh(const int fbWidth, const int fbHeight) {
+        if (starMaterialInstance == nullptr || engine == nullptr || scene == nullptr) {
+            starDirty = false;
+            return;
+        }
+
+        std::vector<QuadVertex> vertices;
+        std::vector<uint32_t> indices;
+
+        const auto appendStar = [&](const float x0, const float y0, const float x1, const float y1,
+                                    const float vpW, const float vpH) {
+            const float ndcX0 = (x0 / vpW) * 2.0f - 1.0f;
+            const float ndcX1 = (x1 / vpW) * 2.0f - 1.0f;
+            const float ndcY0 = 1.0f - (y0 / vpH) * 2.0f;
+            const float ndcY1 = 1.0f - (y1 / vpH) * 2.0f;
+
+            const auto base = static_cast<uint32_t>(vertices.size());
+            // UV0 spans [-1, 1]^2 with +Y up so sdStar5 points upright.
+            vertices.push_back({ndcX0, ndcY0, 0.0f, -1.0f,  1.0f});
+            vertices.push_back({ndcX1, ndcY0, 0.0f,  1.0f,  1.0f});
+            vertices.push_back({ndcX1, ndcY1, 0.0f,  1.0f, -1.0f});
+            vertices.push_back({ndcX0, ndcY1, 0.0f, -1.0f, -1.0f});
+            indices.push_back(base + 0);
+            indices.push_back(base + 1);
+            indices.push_back(base + 2);
+            indices.push_back(base + 0);
+            indices.push_back(base + 2);
+            indices.push_back(base + 3);
+        };
+
+        if (thumbnailMode) {
+            if (!thumbFiles.empty() && !favorites.empty() && fbWidth > 0 && fbHeight > 0) {
+                const ThumbGridMetrics m = computeThumbMetrics(fbWidth, fbHeight);
+                const int firstRow = std::clamp(
+                        static_cast<int>((thumbScrollY - thumbLayout.pageMargin) / m.stepY), 0, std::max(0, m.rows - 1));
+                const int lastRow = std::clamp(
+                        static_cast<int>((thumbScrollY + m.fbHeight - thumbLayout.pageMargin) / m.stepY), 0, std::max(0, m.rows - 1));
+                const float starSize = std::clamp(static_cast<float>(thumbLayout.cellSize) * 0.14f, 18.0f, 30.0f);
+                const float margin = 6.0f;
+                const float vpW = static_cast<float>(m.fbWidth);
+                const float vpH = static_cast<float>(m.fbHeight);
+
+                for (int row = firstRow; row <= lastRow; row++) {
+                    const float cellY = static_cast<float>(thumbLayout.pageMargin + row * m.stepY - thumbScrollY);
+                    const size_t rowStart = static_cast<size_t>(row) * static_cast<size_t>(m.cols);
+                    const size_t rowEnd = std::min(thumbFiles.size(), rowStart + static_cast<size_t>(m.cols));
+                    for (size_t idx = rowStart; idx < rowEnd; idx++) {
+                        if (!favorites.contains(thumbFiles[idx])) continue;
+                        const int col = static_cast<int>(idx - rowStart);
+                        const float cellX = static_cast<float>(m.gridLeft + col * m.stepX);
+                        const float x1 = cellX + static_cast<float>(thumbLayout.cellSize) - margin;
+                        const float x0 = x1 - starSize;
+                        const float y0 = cellY + margin;
+                        const float y1 = y0 + starSize;
+                        appendStar(x0, y0, x1, y1, vpW, vpH);
+                    }
+                }
+            }
+        } else if (hasLoadedImage && !currentFilePath.empty() && favorites.contains(currentFilePath) &&
+                   fbWidth > 0 && fbHeight > 0) {
+            float vpW = static_cast<float>(fbWidth);
+            float vpH = static_cast<float>(fbHeight);
+            float imgW = vpW;
+            float imgH = vpH;
+            float imgRight = vpW;
+            float imgTop = 0.0f;
+
+            if (fullscreen) {
+                const PixelRect fit = fittedFullscreenRect();
+                vpW = static_cast<float>(std::max(1, fit.width()));
+                vpH = static_cast<float>(std::max(1, fit.height()));
+                imgW = vpW;
+                imgH = vpH;
+                imgRight = vpW;
+                imgTop = 0.0f;
+            } else if (imageWidth > 0 && imageHeight > 0) {
+                const double windowAspect = static_cast<double>(fbWidth) / static_cast<double>(fbHeight);
+                const double imageAspect = static_cast<double>(imageWidth) / static_cast<double>(imageHeight);
+                float scaleX = 1.0f;
+                float scaleY = 1.0f;
+                if (windowAspect > imageAspect) {
+                    scaleX = static_cast<float>(imageAspect / windowAspect);
+                } else if (windowAspect < imageAspect) {
+                    scaleY = static_cast<float>(windowAspect / imageAspect);
+                }
+                imgW = vpW * scaleX;
+                imgH = vpH * scaleY;
+                imgRight = (vpW + imgW) * 0.5f;
+                imgTop = (vpH - imgH) * 0.5f;
+            }
+
+            const float starSize = std::clamp(std::min(imgW, imgH) * 0.07f, 20.0f, 40.0f);
+            const float margin = std::clamp(starSize * 0.30f, 6.0f, 14.0f);
+            const float x1 = imgRight - margin;
+            const float x0 = x1 - starSize;
+            const float y0 = imgTop + margin;
+            const float y1 = y0 + starSize;
+            appendStar(x0, y0, x1, y1, vpW, vpH);
+        }
+
+        if (vertices.empty()) {
+            if (starInScene) {
+                scene->remove(starEntity);
+                starInScene = false;
+            }
+            starDirty = false;
+            return;
+        }
+
+        const auto vertCount = static_cast<uint32_t>(vertices.size());
+        const auto idxCount = static_cast<uint32_t>(indices.size());
+        vertices.push_back({});
+
+        filament::VertexBuffer* oldVb = nullptr;
+        filament::IndexBuffer* oldIb = nullptr;
+        bool buffersRecreated = false;
+
+        if (starVertexBuffer == nullptr || vertCount > starVertexCapacity) {
+            oldVb = starVertexBuffer;
+            starVertexCapacity = std::max(std::bit_ceil(vertCount), 16u);
+            starVertexBuffer = filament::VertexBuffer::Builder()
+                    .vertexCount(starVertexCapacity + 1)
+                    .bufferCount(1)
+                    .attribute(filament::VertexAttribute::POSITION, 0, filament::VertexBuffer::AttributeType::FLOAT3,
+                            offsetof(QuadVertex, x), sizeof(QuadVertex))
+                    .attribute(filament::VertexAttribute::UV0, 0, filament::VertexBuffer::AttributeType::FLOAT2,
+                            offsetof(QuadVertex, u), sizeof(QuadVertex))
+                    .build(*engine);
+            buffersRecreated = true;
+        }
+        if (starIndexBuffer == nullptr || idxCount > starIndexCapacity) {
+            oldIb = starIndexBuffer;
+            starIndexCapacity = std::max(std::bit_ceil(idxCount), 24u);
+            starIndexBuffer = filament::IndexBuffer::Builder()
+                    .indexCount(starIndexCapacity)
+                    .bufferType(filament::IndexBuffer::IndexType::UINT)
+                    .build(*engine);
+            buffersRecreated = true;
+        }
+
+        starVertexBuffer->setBufferAt(*engine, 0, handedOver(std::move(vertices)));
+        starIndexBuffer->setBuffer(*engine, handedOver(std::move(indices)));
+
+        auto& rm = engine->getRenderableManager();
+        if (!starBuilt) {
+            filament::Box bounds;
+            bounds.set({-1.0f, -1.0f, -0.01f}, {1.0f, 1.0f, 0.01f});
+            filament::RenderableManager::Builder(1)
+                    .boundingBox(bounds)
+                    .material(0, starMaterialInstance)
+                    .geometry(0, filament::RenderableManager::PrimitiveType::TRIANGLES,
+                            starVertexBuffer, starIndexBuffer, 0, idxCount)
+                    .priority(7)
+                    .culling(false)
+                    .receiveShadows(false)
+                    .castShadows(false)
+                    .build(*engine, starEntity);
+            starBuilt = true;
+        } else {
+            const auto instance = rm.getInstance(starEntity);
+            rm.setGeometryAt(instance, 0, filament::RenderableManager::PrimitiveType::TRIANGLES,
+                    starVertexBuffer, starIndexBuffer, 0, idxCount);
+        }
+
+        if (!starInScene) {
+            scene->addEntity(starEntity);
+            starInScene = true;
+        }
+
+        if (buffersRecreated && (oldVb != nullptr || oldIb != nullptr)) {
+            engine->flushAndWait();
+            if (oldVb != nullptr) engine->destroy(oldVb);
+            if (oldIb != nullptr) engine->destroy(oldIb);
+        }
+
+        starDirty = false;
     }
 
     void updateSlotLayout(WindowSlot& slot, const int explicitWidth = 0, const int explicitHeight = 0) {
@@ -1429,6 +1746,7 @@ struct ViewerApp {
             slot.view->setViewport({0, 0, static_cast<uint32_t>(fbWidth), static_cast<uint32_t>(fbHeight)});
             scheduleVisibleThumbnails(fbWidth, fbHeight);
             rebuildThumbGridMesh(fbWidth, fbHeight);
+            rebuildStarOverlayMesh(fbWidth, fbHeight);
             return;
         }
 
@@ -1442,6 +1760,7 @@ struct ViewerApp {
                 const auto instance = transforms.getInstance(quadEntity);
                 transforms.setTransform(instance, mat4f::scaling(float3{1.0f, 1.0f, 1.0f}));
             }
+            rebuildStarOverlayMesh(fbWidth, fbHeight);
             return;
         }
 
@@ -1461,6 +1780,7 @@ struct ViewerApp {
             const auto instance = transforms.getInstance(quadEntity);
             transforms.setTransform(instance, mat4f::scaling(float3{scaleX, scaleY, 1.0f}));
         }
+        rebuildStarOverlayMesh(fbWidth, fbHeight);
     }
 
     bool renderSlot(WindowSlot& slot, const bool waitForPresent = false, const bool revealIfFirst = false) {
@@ -1482,9 +1802,14 @@ struct ViewerApp {
 
         if (fbWidth != slot.viewportWidth || fbHeight != slot.viewportHeight) {
             updateSlotLayout(slot, fbWidth, fbHeight);
-        } else if (thumbnailMode && (thumbGridDirty || thumbQueueDirty)) {
-            if (thumbQueueDirty) scheduleVisibleThumbnails(fbWidth, fbHeight);
-            if (thumbGridDirty) rebuildThumbGridMesh(fbWidth, fbHeight);
+        } else {
+            if (thumbnailMode && (thumbGridDirty || thumbQueueDirty)) {
+                if (thumbQueueDirty) scheduleVisibleThumbnails(fbWidth, fbHeight);
+                if (thumbGridDirty) rebuildThumbGridMesh(fbWidth, fbHeight);
+            }
+            if (starDirty) {
+                rebuildStarOverlayMesh(fbWidth, fbHeight);
+            }
         }
 
         bool presented = false;
@@ -1677,6 +2002,229 @@ struct ViewerApp {
         }
     }
 
+    void syncThumbFilesFromFolderIndex(const size_t newSelectedIndex) {
+        std::vector<std::filesystem::path> files = folderIndex.allFiles();
+        if (files != thumbFiles) {
+            // Preserve already-uploaded GPU thumbnail layers across re-sorts so cycling
+            // sort order in Thumbnail View is instant with zero flicker or re-decode.
+            std::unordered_map<std::wstring, uint32_t> pathToSlot;
+            pathToSlot.reserve(thumbFileToSlot.size());
+            for (const auto& [oldIdx, slotIdx] : thumbFileToSlot) {
+                if (oldIdx < thumbFiles.size() && thumbGpuSlots[slotIdx].occupied) {
+                    pathToSlot[thumbFiles[oldIdx].wstring()] = slotIdx;
+                }
+            }
+            std::unordered_set<std::wstring> failedPaths;
+            failedPaths.reserve(thumbFailedIndices.size());
+            for (const size_t oldIdx : thumbFailedIndices) {
+                if (oldIdx < thumbFiles.size()) {
+                    failedPaths.insert(thumbFiles[oldIdx].wstring());
+                }
+            }
+
+            thumbFolderGen++;
+            thumbFiles = std::move(files);
+            thumbFileToSlot.clear();
+            thumbFailedIndices.clear();
+
+            std::array<bool, THUMB_GPU_SLOTS> slotKept{};
+            for (size_t newIdx = 0; newIdx < thumbFiles.size(); newIdx++) {
+                const std::wstring key = thumbFiles[newIdx].wstring();
+                if (const auto it = pathToSlot.find(key); it != pathToSlot.end()) {
+                    const uint32_t slotIdx = it->second;
+                    slotKept[slotIdx] = true;
+                    thumbGpuSlots[slotIdx].folderGeneration = thumbFolderGen;
+                    thumbGpuSlots[slotIdx].fileIndex = newIdx;
+                    thumbFileToSlot[newIdx] = slotIdx;
+                }
+                if (failedPaths.find(key) != failedPaths.end()) {
+                    thumbFailedIndices.insert(newIdx);
+                }
+            }
+            for (uint32_t i = 0; i < THUMB_GPU_SLOTS; i++) {
+                if (!slotKept[i]) {
+                    thumbGpuSlots[i].occupied = false;
+                }
+            }
+            thumbCache.setFolder(thumbFolderGen, thumbFiles);
+        }
+
+        thumbSelected = thumbFiles.empty() ? 0 : std::min(newSelectedIndex, thumbFiles.size() - 1);
+        if (thumbSelected < thumbFiles.size()) {
+            updateWindowTitle(thumbFiles[thumbSelected]);
+        }
+    }
+
+    void applySortOrder(const FolderSortOrder order) {
+        if (folderIndex.sortOrder() == order) return;
+        const std::filesystem::path focusPath = activeContextFilePath();
+        const std::optional<std::filesystem::path> focus =
+                focusPath.empty() ? std::nullopt : std::optional<std::filesystem::path>(focusPath);
+        folderIndex.setSortOrder(order, focus);
+        prefetcher.requestNeighbors();
+        if (thumbnailMode) {
+            syncThumbFilesFromFolderIndex(folderIndex.currentIndex());
+            ensureSelectedThumbVisible(active().viewportWidth, active().viewportHeight);
+            thumbQueueDirty = true;
+            thumbGridDirty = true;
+            needsRender = true;
+        }
+        log(std::string("Sort order: ") + (order == FolderSortOrder::LastModified ? "Last Modified" : "Name"));
+    }
+
+    void toggleFavorite() {
+        const std::filesystem::path target = activeContextFilePath();
+        if (target.empty()) return;
+        const bool isNowFav = favorites.toggle(target);
+        starDirty = true;
+        needsRender = true;
+        log(std::string(isNowFav ? "Favorited: " : "Unfavorited: ") + utf8FromPath(target));
+    }
+
+    void moveFavorites() {
+        favorites.reloadIfChanged();
+        const std::vector<std::filesystem::path> list = favorites.entries();
+        if (list.empty()) {
+            log("Move Favorites: no favorites queued");
+            return;
+        }
+
+        const std::optional<std::filesystem::path> destOpt = pickDestinationFolderDialog(active().hwnd);
+        if (!destOpt.has_value() || destOpt->empty()) return;
+
+        const std::filesystem::path destDir = resolveFullPath(stripTrailingSeparators(*destOpt));
+        const std::filesystem::path activeDir = folderIndex.directory();
+        const bool destIsCurrentDir = !activeDir.empty() && pathsEqual(activeDir, destDir);
+
+        if (thumbnailMode && thumbSelected < thumbFiles.size()) {
+            folderIndex.selectIndex(thumbSelected);
+        }
+
+        bool currentImageMoved = false;
+        std::filesystem::path currentImageNewDest;
+        bool anyMovedIntoCurrentDir = false;
+        int movedCount = 0;
+        int failedCount = 0;
+
+        for (const std::filesystem::path& src : list) {
+            std::filesystem::path finalDest;
+            std::string moveError;
+            const MoveFileOutcome outcome = moveFilePreservingTimestamps(src, destDir, finalDest, moveError);
+
+            if (outcome == MoveFileOutcome::Missing) {
+                favorites.remove(src);
+                const bool removedFromFolder = folderIndex.removeFile(src);
+                if (thumbnailMode && removedFromFolder) {
+                    syncThumbFilesFromFolderIndex(folderIndex.currentIndex());
+                    ensureSelectedThumbVisible(active().viewportWidth, active().viewportHeight);
+                    thumbQueueDirty = true;
+                    thumbGridDirty = true;
+                    starDirty = true;
+                    renderSlot(active());
+                    glfwPollEvents();
+                }
+                continue;
+            }
+            if (outcome == MoveFileOutcome::Failed) {
+                failedCount++;
+                log(moveError);
+                continue;
+            }
+
+            movedCount++;
+            favorites.remove(src);
+
+            const bool actuallyRelocated = !pathsEqual(src, finalDest);
+            if (actuallyRelocated) {
+                const bool removedFromFolder = folderIndex.removeFile(src);
+                if (!thumbnailMode && !currentFilePath.empty() && pathsEqual(src, currentFilePath)) {
+                    currentImageMoved = true;
+                    currentImageNewDest = finalDest;
+                }
+                if (destIsCurrentDir) {
+                    anyMovedIntoCurrentDir = true;
+                }
+                if (thumbnailMode && removedFromFolder) {
+                    syncThumbFilesFromFolderIndex(folderIndex.currentIndex());
+                    if (thumbFiles.empty()) {
+                        updateWindowTitle({});
+                    }
+                    ensureSelectedThumbVisible(active().viewportWidth, active().viewportHeight);
+                    thumbQueueDirty = true;
+                    thumbGridDirty = true;
+                    starDirty = true;
+                    renderSlot(active());
+                    glfwPollEvents();
+                }
+            } else if (thumbnailMode) {
+                starDirty = true;
+                renderSlot(active());
+                glfwPollEvents();
+            }
+        }
+
+        if (anyMovedIntoCurrentDir) {
+            const std::optional<std::filesystem::path> focus = thumbnailMode
+                    ? (thumbSelected < thumbFiles.size() ? std::optional<std::filesystem::path>(thumbFiles[thumbSelected]) : std::nullopt)
+                    : (currentFilePath.empty() ? std::nullopt : std::optional<std::filesystem::path>(currentFilePath));
+            folderIndex.refresh(focus);
+            if (thumbnailMode) {
+                syncThumbFilesFromFolderIndex(folderIndex.currentIndex());
+                ensureSelectedThumbVisible(active().viewportWidth, active().viewportHeight);
+                thumbQueueDirty = true;
+                thumbGridDirty = true;
+            }
+        }
+
+        if (!thumbnailMode) {
+            if (currentImageMoved) {
+                bool loadedNext = false;
+                const size_t remaining = folderIndex.imageCount();
+                if (remaining > 0) {
+                    size_t idx = folderIndex.currentIndex();
+                    for (size_t attempt = 0; attempt < remaining; attempt++) {
+                        const std::optional<std::filesystem::path> nextPath = folderIndex.selectIndex(idx % remaining);
+                        if (nextPath.has_value() && loadImage(*nextPath, !fullscreen, false)) {
+                            loadedNext = true;
+                            break;
+                        }
+                        idx++;
+                    }
+                }
+                if (!loadedNext && !currentImageNewDest.empty()) {
+                    currentFilePath = resolveFullPath(currentImageNewDest);
+                    updateWindowTitle(currentFilePath);
+                    folderIndex.setCurrentFile(currentFilePath);
+                    prefetcher.requestNeighbors();
+                    starDirty = true;
+                    needsRender = true;
+                }
+            } else {
+                prefetcher.requestNeighbors();
+                starDirty = true;
+                needsRender = true;
+            }
+        } else {
+            if (thumbFiles.empty()) {
+                updateWindowTitle({});
+            }
+            thumbQueueDirty = true;
+            thumbGridDirty = true;
+            starDirty = true;
+            needsRender = true;
+        }
+
+        log("Moved " + std::to_string(movedCount) + " favorite(s) to " + utf8FromPath(destDir)
+                + (failedCount > 0 ? (" (" + std::to_string(failedCount) + " failed)") : ""));
+    }
+
+    void cycleSortOrder() {
+        const FolderSortOrder next = (folderIndex.sortOrder() == FolderSortOrder::LastModified)
+                ? FolderSortOrder::Name
+                : FolderSortOrder::LastModified;
+        applySortOrder(next);
+    }
+
     void enterThumbnailMode() {
         if (thumbnailMode || activeWindow() == nullptr) return;
         ensureThumbResourcesInitialized();
@@ -1685,23 +2233,7 @@ struct ViewerApp {
         fullscreen = false;
         thumbnailMode = true;
 
-        std::vector<std::filesystem::path> files = folderIndex.allFiles();
-        const size_t currentIdx = folderIndex.currentIndex();
-        if (files != thumbFiles) {
-            thumbFolderGen++;
-            thumbFiles = std::move(files);
-            thumbFileToSlot.clear();
-            thumbFailedIndices.clear();
-            for (ThumbGpuSlot& gpuSlot : thumbGpuSlots) {
-                gpuSlot.occupied = false;
-            }
-            thumbCache.setFolder(thumbFolderGen, thumbFiles);
-        }
-
-        thumbSelected = thumbFiles.empty() ? 0 : std::min(currentIdx, thumbFiles.size() - 1);
-        if (thumbSelected < thumbFiles.size()) {
-            updateWindowTitle(thumbFiles[thumbSelected]);
-        }
+        syncThumbFilesFromFolderIndex(folderIndex.currentIndex());
 
         const WindowRect targetRect = centeredThumbWindowRect(thumbFiles.size(), monitor, thumbLayout);
         thumbScrollY = 0.0;
@@ -1809,6 +2341,7 @@ struct ViewerApp {
     void openDirectoryInThumbnails(const std::filesystem::path& dirPath) {
         const std::filesystem::path cleanDir = stripTrailingSeparators(dirPath);
         FolderIndex probe;
+        probe.setSortOrder(folderIndex.sortOrder());
         probe.setDirectory(cleanDir);
         std::vector<std::filesystem::path> files = probe.allFiles();
         if (files.empty()) {
@@ -1897,10 +2430,18 @@ struct ViewerApp {
             }
         }
 
+        favorites.reloadIfChanged();
         const std::filesystem::path targetPath = activeContextFilePath();
         const bool hasFile = !targetPath.empty();
         const UINT fileFlags = MF_STRING | (hasFile ? MF_ENABLED : MF_GRAYED);
+        const bool isFav = hasFile && favorites.contains(targetPath);
+        const UINT favFlags = MF_STRING | (hasFile ? MF_ENABLED : MF_GRAYED) | (isFav ? MF_CHECKED : MF_UNCHECKED);
+        const UINT moveFavFlags = MF_STRING | (!favorites.empty() ? MF_ENABLED : MF_GRAYED);
         const UINT thumbFlags = MF_STRING | (thumbnailMode ? MF_CHECKED : MF_UNCHECKED);
+        const FolderSortOrder activeSort = folderIndex.sortOrder();
+        const UINT activeSortCmd = (activeSort == FolderSortOrder::LastModified)
+                ? CMD_SORT_LAST_MODIFIED
+                : CMD_SORT_NAME;
 
         HMENU menu = CreatePopupMenu();
         if (menu == nullptr) return;
@@ -1909,7 +2450,18 @@ struct ViewerApp {
         AppendMenuW(menu, fileFlags, CMD_COPY_IMAGE, L"Copy Image");
         AppendMenuW(menu, fileFlags, CMD_OPEN_FOLDER, L"Open Folder");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(menu, thumbFlags, CMD_THUMBNAILS, L"Thumbnails");
+        AppendMenuW(menu, favFlags, CMD_TOGGLE_FAVORITE, L"Favorite\tSpace");
+        AppendMenuW(menu, moveFavFlags, CMD_MOVE_FAVORITES, L"Move Favorites\tM");
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(menu, thumbFlags, CMD_THUMBNAILS, L"Thumbnails\tT");
+        if (HMENU sortMenu = CreatePopupMenu()) {
+            AppendMenuW(sortMenu, MF_STRING, CMD_SORT_LAST_MODIFIED, L"Last Modified");
+            AppendMenuW(sortMenu, MF_STRING, CMD_SORT_NAME, L"Name");
+            CheckMenuRadioItem(sortMenu, CMD_SORT_LAST_MODIFIED, CMD_SORT_NAME, activeSortCmd, MF_BYCOMMAND);
+            if (!AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(sortMenu), L"Sort\tS")) {
+                DestroyMenu(sortMenu);
+            }
+        }
 
         SetForegroundWindow(hwnd);
         const UINT chosen = static_cast<UINT>(TrackPopupMenu(
@@ -1938,12 +2490,24 @@ struct ViewerApp {
                     openFolderSelectingFile(targetPath);
                 }
                 break;
+            case CMD_TOGGLE_FAVORITE:
+                toggleFavorite();
+                break;
+            case CMD_MOVE_FAVORITES:
+                moveFavorites();
+                break;
             case CMD_THUMBNAILS:
                 if (thumbnailMode) {
                     exitThumbnailModeAndOpenSelected();
                 } else {
                     enterThumbnailMode();
                 }
+                break;
+            case CMD_SORT_LAST_MODIFIED:
+                applySortOrder(FolderSortOrder::LastModified);
+                break;
+            case CMD_SORT_NAME:
+                applySortOrder(FolderSortOrder::Name);
                 break;
             default:
                 break;
@@ -1956,6 +2520,35 @@ struct ViewerApp {
         thumbCache.stop();
         if (engine != nullptr) {
             engine->flushAndWait();
+            if (starInScene) {
+                scene->remove(starEntity);
+                starInScene = false;
+            }
+            if (starBuilt) {
+                engine->destroy(starEntity);
+                utils::EntityManager::get().destroy(starEntity);
+                starEntity = {};
+                starBuilt = false;
+            } else if (starEntity) {
+                utils::EntityManager::get().destroy(starEntity);
+                starEntity = {};
+            }
+            if (starVertexBuffer != nullptr) {
+                engine->destroy(starVertexBuffer);
+                starVertexBuffer = nullptr;
+            }
+            if (starIndexBuffer != nullptr) {
+                engine->destroy(starIndexBuffer);
+                starIndexBuffer = nullptr;
+            }
+            if (starMaterialInstance != nullptr) {
+                engine->destroy(starMaterialInstance);
+                starMaterialInstance = nullptr;
+            }
+            if (starMaterial != nullptr) {
+                engine->destroy(starMaterial);
+                starMaterial = nullptr;
+            }
             if (thumbGridInScene) {
                 scene->remove(thumbGridEntity);
                 thumbGridInScene = false;
@@ -2242,6 +2835,18 @@ void onKey(GLFWwindow* window, const int key, int, const int action, const int m
             app->toggleThumbnailModeRequested = true;
             return;
         }
+        if (key == GLFW_KEY_S && (mods & (GLFW_MOD_CONTROL | GLFW_MOD_ALT | GLFW_MOD_SUPER)) == 0) {
+            app->cycleSortRequested = true;
+            return;
+        }
+        if (key == GLFW_KEY_SPACE && (mods & (GLFW_MOD_CONTROL | GLFW_MOD_ALT | GLFW_MOD_SUPER)) == 0) {
+            app->toggleFavoriteRequested = true;
+            return;
+        }
+        if (key == GLFW_KEY_M && (mods & (GLFW_MOD_CONTROL | GLFW_MOD_ALT | GLFW_MOD_SUPER)) == 0) {
+            app->moveFavoritesRequested = true;
+            return;
+        }
         if (key == GLFW_KEY_F11 ||
             ((key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER) && (mods & GLFW_MOD_ALT))) {
             app->toggleFullscreenRequested = true;
@@ -2255,7 +2860,7 @@ void onKey(GLFWwindow* window, const int key, int, const int action, const int m
             }
             return;
         }
-        if (app->thumbnailMode && (key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER || key == GLFW_KEY_SPACE)) {
+        if (app->thumbnailMode && (key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER)) {
             app->openSelectedThumbRequested = true;
             return;
         }
@@ -2479,6 +3084,13 @@ void run(StartupTarget target) {
                 .build(*app.engine, app.quadEntity);
         app.engine->getTransformManager().create(app.quadEntity);
 
+        app.starMaterial = filament::Material::Builder()
+                .package(STAR_MATERIAL, sizeof(STAR_MATERIAL))
+                .build(*app.engine);
+        app.starMaterialInstance = app.starMaterial->createInstance();
+        app.starEntity = utils::EntityManager::get().create();
+        app.favorites.load();
+
         app.prefetcher.start(app.folderIndex);
 
         if (target.isDirectory) {
@@ -2518,6 +3130,15 @@ void run(StartupTarget target) {
                 } else {
                     app.enterThumbnailMode();
                 }
+            }
+            if (std::exchange(app.cycleSortRequested, false)) {
+                app.cycleSortOrder();
+            }
+            if (std::exchange(app.toggleFavoriteRequested, false)) {
+                app.toggleFavorite();
+            }
+            if (std::exchange(app.moveFavoritesRequested, false)) {
+                app.moveFavorites();
             }
             if (std::exchange(app.openSelectedThumbRequested, false)) {
                 app.exitThumbnailModeAndOpenSelected();
