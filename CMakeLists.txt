@@ -79,6 +79,7 @@ target_link_libraries(epsydo PRIVATE
     user32
     shell32
     ole32
+    comctl32
     advapi32
     dwmapi
     winmm

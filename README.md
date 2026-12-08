@@ -102,7 +102,7 @@ You can also **drag and drop** an image file or folder directly onto the window.
 4. **Open Folder** — opens Windows Explorer with the image selected.
 5. **Image Info** (`I`) — toggles a resizable system window with copyable file and embedded metadata (EXIF, XMP, PNG text chunks).
 6. **Favorite** (`Space`) — toggles favorite status for the active/selected image (persisted in `~/.epsydo/favorites.txt`).
-7. **Move Favorites** (`M`) — opens the system folder picker to move the current folder's favorited files in insertion order while preserving their original timestamps, removing each entry as it moves and updating the open view live (favorites in other folders remain untouched).
+7. **Move Favorites** (`M`) — opens the system folder picker and a progress dialog (with **Cancel** and exit protection) to move the current folder's favorited files in insertion order while preserving original timestamps, removing each entry as it moves and updating the open view live (jumping to the next non-favorite image or displaying a "No images in this folder" screen if emptied).
 8. **Thumbnails** (`T`) — toggles between Image View and Thumbnail View.
 9. **Sort** (`S`) — choose **Last Modified** (default, newest first) or **Name** (natural order).
 
