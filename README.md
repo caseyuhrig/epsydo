@@ -88,6 +88,7 @@ You can also **drag and drop** an image file or folder directly onto the window.
 | `T` | Switch to Thumbnail View | Open selected image in Image View |
 | `S` | Cycle sort order (`Last Modified` / `Name`) | Cycle sort order (`Last Modified` / `Name`) |
 | `Space` | Toggle favorite (star indicator, `~/.epsydo/favorites.txt`) | Toggle favorite on selected thumbnail |
+| `[` / `]` | Previous / next favorite in current folder | Jump selection to previous / next favorite |
 | `M` | Move favorites to a chosen folder | Move favorites to a chosen folder |
 | `Enter` | — | Open selected image in Image View |
 | `Alt+Enter` / `F11` | Toggle fullscreen'ish mode (transparent margins) | Open selected image in fullscreen'ish mode |

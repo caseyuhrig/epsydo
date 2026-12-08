@@ -14,7 +14,8 @@
 //   Up / Down / PgUp / PgDn / Wheel  Navigate & scroll in Thumbnail View
 //   I                                Toggle Image Metadata window
 //   Space                            Toggle favorite on active/selected image (~/.epsydo/favorites.txt)
-//   M                                Move all favorites to a chosen folder
+//   [ / ]                            Previous / next favorite in current folder
+//   M                                Move all favorites in current folder to a chosen folder
 //   T                                Toggle between Image View and Thumbnail View
 //   S                                Cycle sort order (Last Modified / Name)
 //   Enter / Double-click             Open selected thumbnail in Image View
@@ -1118,6 +1119,7 @@ struct ViewerApp {
     bool exitFullscreenRequested = false;
     bool suppressResizeRender = false;
     int pendingStep = 0;
+    int pendingFavStep = 0;
     int pendingThumbMoveX = 0;
     int pendingThumbMoveY = 0;
     int pendingThumbPage = 0;
@@ -2224,6 +2226,64 @@ struct ViewerApp {
         }
         prefetcher.requestNeighbors();
         return true;
+    }
+
+    void navigateFavorite(const int delta) {
+        if (delta == 0 || showingEmptyMessage) return;
+        favorites.reloadIfChanged();
+        const std::vector<std::filesystem::path> files = folderIndex.allFiles();
+        if (files.empty() || favorites.empty()) return;
+
+        const size_t total = files.size();
+        const int direction = delta > 0 ? 1 : -1;
+        const int steps = std::abs(delta);
+        size_t cur = thumbnailMode
+                ? std::min(thumbSelected, total - 1)
+                : std::min(folderIndex.currentIndex(), total - 1);
+
+        size_t targetIdx = cur;
+        bool foundAny = false;
+        for (int s = 0; s < steps; s++) {
+            bool stepFound = false;
+            for (size_t offset = 1; offset <= total; offset++) {
+                const auto idx = static_cast<size_t>(
+                        (static_cast<std::ptrdiff_t>(cur) + direction * static_cast<std::ptrdiff_t>(offset) +
+                         static_cast<std::ptrdiff_t>(total)) % static_cast<std::ptrdiff_t>(total));
+                if (favorites.contains(files[idx])) {
+                    cur = idx;
+                    targetIdx = idx;
+                    stepFound = true;
+                    foundAny = true;
+                    break;
+                }
+            }
+            if (!stepFound) return;
+        }
+
+        if (!foundAny) return;
+
+        if (thumbnailMode) {
+            selectThumbnailIndex(targetIdx, true);
+            return;
+        }
+
+        if (hasLoadedImage && !currentFilePath.empty() && pathsEqual(files[targetIdx], currentFilePath)) {
+            return;
+        }
+        // Try targetIdx first, and if it fails to decode, continue scanning favorites in direction.
+        for (size_t offset = 0; offset < total; offset++) {
+            const auto idx = static_cast<size_t>(
+                    (static_cast<std::ptrdiff_t>(targetIdx) + direction * static_cast<std::ptrdiff_t>(offset) +
+                     static_cast<std::ptrdiff_t>(total)) % static_cast<std::ptrdiff_t>(total));
+            if (!favorites.contains(files[idx])) continue;
+            if (hasLoadedImage && !currentFilePath.empty() && pathsEqual(files[idx], currentFilePath)) {
+                return;
+            }
+            if (const std::optional<std::filesystem::path> chosen = folderIndex.selectIndex(idx);
+                chosen.has_value() && loadImage(*chosen, !fullscreen, false)) {
+                return;
+            }
+        }
     }
 
     void navigateFolder(const int delta) {
@@ -3770,6 +3830,16 @@ void onKey(GLFWwindow* window, const int key, int, const int action, const int m
         }
     }
     if (action == GLFW_PRESS || action == GLFW_REPEAT) {
+        if ((mods & (GLFW_MOD_CONTROL | GLFW_MOD_ALT | GLFW_MOD_SUPER)) == 0) {
+            if (key == GLFW_KEY_RIGHT_BRACKET) {
+                app->pendingFavStep += 1;
+                return;
+            }
+            if (key == GLFW_KEY_LEFT_BRACKET) {
+                app->pendingFavStep -= 1;
+                return;
+            }
+        }
         if (app->thumbnailMode) {
             if (key == GLFW_KEY_RIGHT) app->pendingThumbMoveX += 1;
             else if (key == GLFW_KEY_LEFT) app->pendingThumbMoveX -= 1;
@@ -4032,7 +4102,10 @@ void run(StartupTarget target) {
                 app.showContextMenu(app.pendingContextMenuPos);
             }
             if (std::exchange(app.toggleThumbnailModeRequested, false)) {
-                if (app.thumbnailMode) {
+                if (const int favStep = std::exchange(app.pendingFavStep, 0); favStep != 0) {
+                app.navigateFavorite(favStep);
+            }
+            if (app.thumbnailMode) {
                     app.exitThumbnailModeAndOpenSelected();
                 } else {
                     app.enterThumbnailMode();
@@ -4066,6 +4139,9 @@ void run(StartupTarget target) {
             if (!app.pendingDropPath.empty()) {
                 const std::filesystem::path dropped = std::exchange(app.pendingDropPath, {});
                 app.handleDroppedPath(dropped);
+            }
+            if (const int favStep = std::exchange(app.pendingFavStep, 0); favStep != 0) {
+                app.navigateFavorite(favStep);
             }
             if (app.thumbnailMode) {
                 app.handleThumbNavigation();
