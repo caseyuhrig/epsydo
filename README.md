@@ -17,7 +17,7 @@
 - **Instant folder browsing** — indexes folders asynchronously on a background thread using portable C++20 STL, sorted by **Last Modified** (newest first, default) or **Name** (natural sort, `img2.png` before `img10.png`), and pre-decodes adjacent images in the background.
 - **Fullscreen'ish mode** — monitor-sized borderless window with transparent margins outside the image's aspect ratio (never triggers OS-level exclusive fullscreen).
 - **Multi-threaded Thumbnail View** — single-draw-call Vulkan `SAMPLER_2D_ARRAY` grid with 1 px black grid lines, 1 px selection highlight, `Cover` (fill-square) scaling, snug auto-sized window for small folders, and a multi-threaded SIMD (`stb_image_resize2`) disk cache stored under `~/.epsydo/thumbs/<path>/<filename>.thumb.png`.
-- **Favorites & batch move** — press `Space` to flag/unflag images as favorites (stored in insertion order in `~/.epsydo/favorites.txt`, shown with a top-right yellow star in both Image View and Thumbnail View), and press `M` (or **Move Favorites**) to move them in order to a chosen folder while preserving original modification timestamps.
+- **Favorites & batch move** — press `Space` to flag/unflag images as favorites (stored in insertion order in `~/.epsydo/favorites.txt`, shown with a top-right yellow star in both Image View and Thumbnail View), and press `M` (or **Move Favorites**) to move the current folder's favorites in order to a chosen folder while preserving original modification timestamps.
 - **Image metadata viewer (`I`)** — opens a copy-pasteable system window displaying file details, PNG text/AI chunks (`tEXt`, `zTXt`, `iTXt`, `eXIf`), JPEG EXIF/GPS/XMP/`UserComment`, GIF comments, and BMP headers, updating live as you browse.
 - **Auto-hiding cursor** — automatically hides the mouse pointer after 3 seconds of stillness over the image and restores it immediately on movement.
 - **Single standalone executable** — includes built-in `install` and `uninstall` commands with no external installer required.
@@ -102,7 +102,7 @@ You can also **drag and drop** an image file or folder directly onto the window.
 4. **Open Folder** — opens Windows Explorer with the image selected.
 5. **Image Info** (`I`) — toggles a resizable system window with copyable file and embedded metadata (EXIF, XMP, PNG text chunks).
 6. **Favorite** (`Space`) — toggles favorite status for the active/selected image (persisted in `~/.epsydo/favorites.txt`).
-7. **Move Favorites** (`M`) — opens the system folder picker to move all favorited files in insertion order while preserving their original timestamps, removing each entry as it moves and updating the open view live.
+7. **Move Favorites** (`M`) — opens the system folder picker to move the current folder's favorited files in insertion order while preserving their original timestamps, removing each entry as it moves and updating the open view live (favorites in other folders remain untouched).
 8. **Thumbnails** (`T`) — toggles between Image View and Thumbnail View.
 9. **Sort** (`S`) — choose **Last Modified** (default, newest first) or **Name** (natural order).
 

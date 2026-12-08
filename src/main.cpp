@@ -2174,11 +2174,38 @@ struct ViewerApp {
         log(std::string(isNowFav ? "Favorited: " : "Unfavorited: ") + utf8FromPath(target));
     }
 
+    std::filesystem::path activeFolderPath() const {
+        std::filesystem::path dir = folderIndex.directory();
+        if (dir.empty()) {
+            const std::filesystem::path target = activeContextFilePath();
+            if (!target.empty()) {
+                dir = resolveFullPath(target).parent_path();
+            }
+        }
+        if (!dir.empty()) {
+            dir = stripTrailingSeparators(resolveFullPath(dir));
+        }
+        return dir;
+    }
+
+    std::vector<std::filesystem::path> favoritesInCurrentFolder() const {
+        const std::filesystem::path activeDir = activeFolderPath();
+        if (activeDir.empty()) return {};
+        std::vector<std::filesystem::path> matching;
+        for (const std::filesystem::path& entry : favorites.entries()) {
+            const std::filesystem::path parent = stripTrailingSeparators(entry.parent_path());
+            if (!parent.empty() && pathsEqual(parent, activeDir)) {
+                matching.push_back(entry);
+            }
+        }
+        return matching;
+    }
+
     void moveFavorites() {
         favorites.reloadIfChanged();
-        const std::vector<std::filesystem::path> list = favorites.entries();
+        const std::vector<std::filesystem::path> list = favoritesInCurrentFolder();
         if (list.empty()) {
-            log("Move Favorites: no favorites queued");
+            log("Move Favorites: no favorites in current folder");
             return;
         }
 
@@ -2190,7 +2217,7 @@ struct ViewerApp {
         if (!destOpt.has_value() || destOpt->empty()) return;
 
         const std::filesystem::path destDir = resolveFullPath(stripTrailingSeparators(*destOpt));
-        const std::filesystem::path activeDir = folderIndex.directory();
+        const std::filesystem::path activeDir = activeFolderPath();
         const bool destIsCurrentDir = !activeDir.empty() && pathsEqual(activeDir, destDir);
 
         if (thumbnailMode && thumbSelected < thumbFiles.size()) {
@@ -2535,7 +2562,8 @@ struct ViewerApp {
                 (infoHwnd != nullptr ? MF_CHECKED : MF_UNCHECKED);
         const bool isFav = hasFile && favorites.contains(targetPath);
         const UINT favFlags = MF_STRING | (hasFile ? MF_ENABLED : MF_GRAYED) | (isFav ? MF_CHECKED : MF_UNCHECKED);
-        const UINT moveFavFlags = MF_STRING | (!favorites.empty() ? MF_ENABLED : MF_GRAYED);
+        const bool hasFolderFavs = !favoritesInCurrentFolder().empty();
+        const UINT moveFavFlags = MF_STRING | (hasFolderFavs ? MF_ENABLED : MF_GRAYED);
         const UINT thumbFlags = MF_STRING | (thumbnailMode ? MF_CHECKED : MF_UNCHECKED);
         const FolderSortOrder activeSort = folderIndex.sortOrder();
         const UINT activeSortCmd = (activeSort == FolderSortOrder::LastModified)
