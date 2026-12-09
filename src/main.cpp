@@ -1197,6 +1197,7 @@ struct ViewerApp {
     HFONT infoFont = nullptr;
     RECT infoSavedRect{};
     bool hasInfoSavedRect = false;
+    bool infoDarkMode = false;
 
     // Auto-hide cursor after 3s of stillness over the image.
     POINT lastCursorPos{};
@@ -3751,7 +3752,55 @@ LRESULT CALLBACK metadataEditProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
+bool isSystemDarkMode() {
+    DWORD value = 1;
+    DWORD size = sizeof(value);
+    const LONG status = RegGetValueW(
+            HKEY_CURRENT_USER,
+            L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+            L"AppsUseLightTheme",
+            RRF_RT_REG_DWORD,
+            nullptr,
+            &value,
+            &size);
+    return status == ERROR_SUCCESS && value == 0;
+}
+
+void applyMetadataWindowTheme(HWND hwnd, const bool darkMode) {
+    if (hwnd == nullptr) return;
+    const BOOL useDark = darkMode ? TRUE : FALSE;
+    // DWMWA_USE_IMMERSIVE_DARK_MODE (20 on Win10 2004+/Win11, 19 on earlier Win10 builds).
+    if (FAILED(DwmSetWindowAttribute(hwnd, 20, &useDark, sizeof(useDark)))) {
+        DwmSetWindowAttribute(hwnd, 19, &useDark, sizeof(useDark));
+    }
+}
+
 LRESULT CALLBACK metadataWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if ((msg == WM_CTLCOLORSTATIC || msg == WM_CTLCOLOREDIT) &&
+        activeApp != nullptr && activeApp->infoDarkMode) {
+        HDC hdc = reinterpret_cast<HDC>(wParam);
+        SetTextColor(hdc, RGB(255, 255, 255));
+        SetBkColor(hdc, RGB(0, 0, 0));
+        return reinterpret_cast<LRESULT>(GetStockObject(BLACK_BRUSH));
+    }
+    if (msg == WM_ERASEBKGND && activeApp != nullptr && activeApp->infoDarkMode) {
+        HDC hdc = reinterpret_cast<HDC>(wParam);
+        RECT rc{};
+        GetClientRect(hwnd, &rc);
+        FillRect(hdc, &rc, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
+        return 1;
+    }
+    if (msg == WM_SETTINGCHANGE && activeApp != nullptr) {
+        const bool nowDark = isSystemDarkMode();
+        if (nowDark != activeApp->infoDarkMode) {
+            activeApp->infoDarkMode = nowDark;
+            applyMetadataWindowTheme(hwnd, nowDark);
+            InvalidateRect(hwnd, nullptr, TRUE);
+            if (activeApp->infoEditHwnd != nullptr) {
+                InvalidateRect(activeApp->infoEditHwnd, nullptr, TRUE);
+            }
+        }
+    }
     if (msg == WM_SIZE && activeApp != nullptr && activeApp->infoEditHwnd != nullptr) {
         RECT client{};
         GetClientRect(hwnd, &client);
@@ -3818,10 +3867,12 @@ void ViewerApp::openMetadataWindow() {
     wc.lpszClassName = METADATA_WINDOW_CLASS;
     RegisterClassExW(&wc);
 
+    infoDarkMode = isSystemDarkMode();
+
     int winX = CW_USEDEFAULT;
     int winY = CW_USEDEFAULT;
-    int winW = 580;
-    int winH = 520;
+    int winW = 1024;
+    int winH = 768;
     if (hasInfoSavedRect) {
         winX = infoSavedRect.left;
         winY = infoSavedRect.top;
@@ -3829,6 +3880,8 @@ void ViewerApp::openMetadataWindow() {
         winH = std::max(240, static_cast<int>(infoSavedRect.bottom - infoSavedRect.top));
     } else {
         const MonitorBounds mon = monitorForWindow(activeWindow());
+        winW = std::min(winW, std::max(320, mon.width - 40));
+        winH = std::min(winH, std::max(240, mon.height - 40));
         winX = mon.x + (mon.width - winW) / 2;
         winY = mon.y + (mon.height - winH) / 2;
     }
@@ -3845,6 +3898,8 @@ void ViewerApp::openMetadataWindow() {
             nullptr);
     if (infoHwnd == nullptr) return;
 
+    applyMetadataWindowTheme(infoHwnd, infoDarkMode);
+
     if (appIconBig != nullptr) {
         SendMessageW(infoHwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(appIconBig));
     }
@@ -3854,12 +3909,13 @@ void ViewerApp::openMetadataWindow() {
 
     RECT client{};
     GetClientRect(infoHwnd, &client);
+    // Omit WS_HSCROLL and ES_AUTOHSCROLL so Win32 multiline EDIT wraps long lines to window width.
     infoEditHwnd = CreateWindowExW(
             0,
             L"EDIT",
             L"",
-            WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_HSCROLL |
-                    ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | ES_AUTOHSCROLL,
+            WS_CHILD | WS_VISIBLE | WS_VSCROLL |
+                    ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL,
             0, 0, client.right - client.left, client.bottom - client.top,
             infoHwnd,
             nullptr,
