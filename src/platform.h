@@ -137,6 +137,12 @@ void revealInFileManager(const std::filesystem::path& filePath);
 std::optional<std::filesystem::path> pickFolderDialog(
         GLFWwindow* ownerWindow, const std::string& title, const std::string& okButtonLabel);
 
+struct BatchRecycleCallbacks {
+    const std::atomic<bool>* cancelRequested = nullptr;
+    std::function<void(size_t index, const std::filesystem::path& path)> onItemStarting;
+    std::function<void(size_t index, const std::filesystem::path& path, bool succeeded, const std::string& error)> onItemFinished;
+};
+
 MoveFileOutcome moveFilePreservingTimestamps(
         const std::filesystem::path& src,
         const std::filesystem::path& destDir,
@@ -144,6 +150,10 @@ MoveFileOutcome moveFilePreservingTimestamps(
         std::string& errorOut,
         MoveProgressCallbacks* progress = nullptr);
 bool recycleFileToTrash(GLFWwindow* ownerWindow, const std::filesystem::path& filePath, std::string& errorOut);
+void recycleFilesToTrash(
+        GLFWwindow* ownerWindow,
+        const std::vector<std::filesystem::path>& filePaths,
+        const BatchRecycleCallbacks& callbacks);
 std::optional<std::array<uint8_t, 32>> computeFileSha256(
         const std::filesystem::path& filePath,
         const std::atomic<bool>* cancelFlag = nullptr,

@@ -6,6 +6,7 @@
 #include <cctype>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 
 namespace {
 
@@ -403,6 +404,58 @@ bool FolderIndex::removeFile(const std::filesystem::path& filePath) {
         }
     }
     return false;
+}
+
+size_t FolderIndex::removeFiles(const std::vector<std::filesystem::path>& filePaths) {
+    if (filePaths.empty()) return 0;
+    std::unique_lock<std::mutex> lock(mutex_);
+    readyCv_.wait(lock, [this]() { return ready_ || stopping_; });
+    if (stopping_ || entries_.empty() || directory_.empty()) return 0;
+
+    std::unordered_set<std::string> targets;
+    targets.reserve(filePaths.size());
+    for (const std::filesystem::path& filePath : filePaths) {
+        const std::filesystem::path normalized = normalizePath(filePath);
+        const std::filesystem::path fileDir = normalizeDirectoryPath(normalized.parent_path());
+        if (!sameDirectory(directory_, fileDir)) continue;
+#ifdef _WIN32
+        targets.insert(lowerAsciiString(pathToUtf8(normalized.filename())));
+#else
+        targets.insert(pathToUtf8(normalized.filename()));
+#endif
+    }
+    if (targets.empty()) return 0;
+
+    size_t removedBeforeCurrent = 0;
+    size_t writePos = 0;
+    for (size_t i = 0; i < entries_.size(); i++) {
+#ifdef _WIN32
+        const std::string key = lowerAsciiString(entries_[i].filenameUtf8);
+#else
+        const std::string& key = entries_[i].filenameUtf8;
+#endif
+        if (targets.find(key) != targets.end()) {
+            if (i < currentIndex_) removedBeforeCurrent++;
+            continue;
+        }
+        if (writePos != i) {
+            entries_[writePos] = std::move(entries_[i]);
+        }
+        writePos++;
+    }
+
+    const size_t removed = entries_.size() - writePos;
+    if (removed == 0) return 0;
+    entries_.resize(writePos);
+    if (entries_.empty()) {
+        currentIndex_ = 0;
+    } else {
+        currentIndex_ = (currentIndex_ > removedBeforeCurrent) ? (currentIndex_ - removedBeforeCurrent) : 0;
+        if (currentIndex_ >= entries_.size()) {
+            currentIndex_ = entries_.size() - 1;
+        }
+    }
+    return removed;
 }
 
 void FolderIndex::refresh(const std::optional<std::filesystem::path>& focusFile) {

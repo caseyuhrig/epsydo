@@ -10,6 +10,7 @@
 #include <commctrl.h>
 #include <dwmapi.h>
 #include <shellapi.h>
+#include <shlobj.h>
 #include <shobjidl.h>
 #include <timeapi.h>
 
@@ -23,6 +24,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -646,6 +648,343 @@ bool recycleFileToTrash(GLFWwindow* ownerWindow, const std::filesystem::path& fi
         errorOut = "Could not move file to Recycle Bin: " + utf8FromPath(full);
     }
     return recycled;
+}
+
+namespace {
+
+std::wstring normalizeWinPathKey(std::wstring s) {
+    if (s.rfind(L"\\\\?\\", 0) == 0) {
+        s.erase(0, 4);
+    }
+    for (wchar_t& ch : s) {
+        if (ch == L'/') ch = L'\\';
+    }
+    while (s.size() > 1 && s.back() == L'\\') {
+        if (s.size() == 3 && s[1] == L':') break;
+        s.pop_back();
+    }
+    if (!s.empty()) {
+        CharLowerBuffW(s.data(), static_cast<DWORD>(s.size()));
+    }
+    return s;
+}
+
+class RecycleProgressSink final : public IFileOperationProgressSink {
+public:
+    RecycleProgressSink(
+            const std::vector<std::filesystem::path>& originalPaths,
+            const std::vector<std::filesystem::path>& resolvedPaths,
+            const std::unordered_map<std::wstring, size_t>& pathToIndex,
+            std::vector<uint8_t>& reported,
+            const BatchRecycleCallbacks& callbacks)
+        : originalPaths_(originalPaths),
+          resolvedPaths_(resolvedPaths),
+          pathToIndex_(pathToIndex),
+          reported_(reported),
+          callbacks_(callbacks) {}
+
+    IFACEMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+        if (ppv == nullptr) return E_POINTER;
+        if (riid == IID_IUnknown || riid == IID_IFileOperationProgressSink) {
+            *ppv = static_cast<IFileOperationProgressSink*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+
+    IFACEMETHODIMP_(ULONG) AddRef() override {
+        return static_cast<ULONG>(refCount_.fetch_add(1, std::memory_order_relaxed) + 1);
+    }
+
+    IFACEMETHODIMP_(ULONG) Release() override {
+        const ULONG next = static_cast<ULONG>(refCount_.fetch_sub(1, std::memory_order_acq_rel) - 1);
+        if (next == 0) delete this;
+        return next;
+    }
+
+    IFACEMETHODIMP StartOperations() override { return S_OK; }
+    IFACEMETHODIMP FinishOperations(HRESULT) override { return S_OK; }
+    IFACEMETHODIMP PreRenameItem(DWORD, IShellItem*, LPCWSTR) override { return S_OK; }
+    IFACEMETHODIMP PostRenameItem(DWORD, IShellItem*, LPCWSTR, HRESULT, IShellItem*) override { return S_OK; }
+    IFACEMETHODIMP PreMoveItem(DWORD, IShellItem*, IShellItem*, LPCWSTR) override { return S_OK; }
+    IFACEMETHODIMP PostMoveItem(DWORD, IShellItem*, IShellItem*, LPCWSTR, HRESULT, IShellItem*) override { return S_OK; }
+    IFACEMETHODIMP PreCopyItem(DWORD, IShellItem*, IShellItem*, LPCWSTR) override { return S_OK; }
+    IFACEMETHODIMP PostCopyItem(DWORD, IShellItem*, IShellItem*, LPCWSTR, HRESULT, IShellItem*) override { return S_OK; }
+    IFACEMETHODIMP PreNewItem(DWORD, IShellItem*, LPCWSTR) override { return S_OK; }
+    IFACEMETHODIMP PostNewItem(DWORD, IShellItem*, LPCWSTR, LPCWSTR, DWORD, HRESULT, IShellItem*) override { return S_OK; }
+    IFACEMETHODIMP ResetTimer() override { return S_OK; }
+    IFACEMETHODIMP PauseTimer() override { return S_OK; }
+    IFACEMETHODIMP ResumeTimer() override { return S_OK; }
+
+    IFACEMETHODIMP UpdateProgress(UINT, UINT) override {
+        return isCancelled() ? E_ABORT : S_OK;
+    }
+
+    IFACEMETHODIMP PreDeleteItem(DWORD, IShellItem* psiItem) override {
+        if (isCancelled()) return E_ABORT;
+        const size_t idx = resolveIndex(psiItem);
+        if (idx < originalPaths_.size() && callbacks_.onItemStarting) {
+            callbacks_.onItemStarting(idx, originalPaths_[idx]);
+        }
+        return S_OK;
+    }
+
+    IFACEMETHODIMP PostDeleteItem(
+            DWORD, IShellItem* psiItem, const HRESULT hrDelete, IShellItem* psiNewlyCreated) override {
+        const size_t idx = resolveIndex(psiItem);
+        if (idx < originalPaths_.size() && !reported_[idx]) {
+            reported_[idx] = 1;
+            bool ok = false;
+            if (SUCCEEDED(hrDelete)) {
+                if (psiNewlyCreated != nullptr) {
+                    ok = true;
+                } else {
+                    std::error_code ec;
+                    ok = !std::filesystem::exists(resolvedPaths_[idx], ec);
+                }
+            }
+            if (callbacks_.onItemFinished) {
+                std::string err;
+                if (!ok) {
+                    err = "Could not move file to Recycle Bin: " + utf8FromPath(resolvedPaths_[idx]);
+                }
+                callbacks_.onItemFinished(idx, originalPaths_[idx], ok, err);
+            }
+        }
+        return isCancelled() ? E_ABORT : S_OK;
+    }
+
+private:
+    bool isCancelled() const {
+        return callbacks_.cancelRequested != nullptr &&
+               callbacks_.cancelRequested->load(std::memory_order_relaxed);
+    }
+
+    size_t resolveIndex(IShellItem* psiItem) const {
+        if (psiItem == nullptr) return static_cast<size_t>(-1);
+        PWSTR rawPath = nullptr;
+        if (FAILED(psiItem->GetDisplayName(SIGDN_FILESYSPATH, &rawPath)) || rawPath == nullptr) {
+            return static_cast<size_t>(-1);
+        }
+        const std::wstring key = normalizeWinPathKey(std::wstring(rawPath));
+        CoTaskMemFree(rawPath);
+        if (const auto it = pathToIndex_.find(key); it != pathToIndex_.end()) {
+            return it->second;
+        }
+        return static_cast<size_t>(-1);
+    }
+
+    std::atomic<long> refCount_{1};
+    const std::vector<std::filesystem::path>& originalPaths_;
+    const std::vector<std::filesystem::path>& resolvedPaths_;
+    const std::unordered_map<std::wstring, size_t>& pathToIndex_;
+    std::vector<uint8_t>& reported_;
+    const BatchRecycleCallbacks& callbacks_;
+};
+
+}  // namespace
+
+void recycleFilesToTrash(
+        GLFWwindow* ownerWindow,
+        const std::vector<std::filesystem::path>& filePaths,
+        const BatchRecycleCallbacks& callbacks) {
+    if (filePaths.empty()) return;
+
+    const auto isCancelled = [&]() {
+        return callbacks.cancelRequested != nullptr &&
+               callbacks.cancelRequested->load(std::memory_order_relaxed);
+    };
+
+    const size_t total = filePaths.size();
+    std::vector<std::filesystem::path> resolvedPaths(total);
+    std::vector<uint8_t> reported(total, 0);
+    std::unordered_map<std::wstring, size_t> pathToIndex;
+    pathToIndex.reserve(total);
+
+    // Group existing files by parent directory so each folder becomes a single IShellItemArray.
+    struct DirGroup {
+        std::filesystem::path dirPath;
+        std::vector<size_t> indices;
+    };
+    std::vector<DirGroup> groups;
+    std::unordered_map<std::wstring, size_t> dirKeyToGroup;
+
+    for (size_t i = 0; i < total; i++) {
+        if (isCancelled()) return;
+        resolvedPaths[i] = resolveFullPath(filePaths[i]);
+        std::error_code ec;
+        if (resolvedPaths[i].empty() || !std::filesystem::exists(resolvedPaths[i], ec) || ec) {
+            reported[i] = 1;
+            if (callbacks.onItemFinished) {
+                callbacks.onItemFinished(i, filePaths[i], true, {});
+            }
+            continue;
+        }
+        pathToIndex[normalizeWinPathKey(resolvedPaths[i].wstring())] = i;
+        const std::filesystem::path parent = resolvedPaths[i].parent_path();
+        const std::wstring dirKey = normalizeWinPathKey(parent.wstring());
+        auto [it, inserted] = dirKeyToGroup.emplace(dirKey, groups.size());
+        if (inserted) {
+            groups.push_back({parent, {i}});
+        } else {
+            groups[it->second].indices.push_back(i);
+        }
+    }
+
+    if (groups.empty() || isCancelled()) return;
+
+    const HRESULT comHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    const bool shouldUninit = SUCCEEDED(comHr);
+    if (FAILED(comHr) && comHr != RPC_E_CHANGED_MODE) {
+        for (size_t i = 0; i < total; i++) {
+            if (!reported[i]) {
+                reported[i] = 1;
+                if (callbacks.onItemFinished) {
+                    callbacks.onItemFinished(i, filePaths[i], false, "CoInitializeEx failed while recycling files");
+                }
+            }
+        }
+        return;
+    }
+
+    IFileOperation* op = nullptr;
+    HRESULT hr = CoCreateInstance(
+            CLSID_FileOperation, nullptr, CLSCTX_ALL,
+            IID_IFileOperation, reinterpret_cast<void**>(&op));
+    if (SUCCEEDED(hr) && op != nullptr) {
+        op->SetOwnerWindow(hwndOf(ownerWindow));
+        op->SetOperationFlags(
+                FOF_ALLOWUNDO | FOFX_RECYCLEONDELETE | FOF_NOCONFIRMATION |
+                FOF_SILENT | FOF_NOERRORUI | FOF_NORECURSION);
+
+        auto* sink = new RecycleProgressSink(filePaths, resolvedPaths, pathToIndex, reported, callbacks);
+        DWORD cookie = 0;
+        const bool advised = SUCCEEDED(op->Advise(sink, &cookie));
+
+        bool queuedAny = false;
+        for (const DirGroup& group : groups) {
+            if (isCancelled()) break;
+
+            PIDLIST_ABSOLUTE parentPidl = nullptr;
+            IShellFolder* parentFolder = nullptr;
+            bool boundParent = false;
+            if (!group.dirPath.empty() &&
+                SUCCEEDED(SHParseDisplayName(group.dirPath.c_str(), nullptr, &parentPidl, 0, nullptr)) &&
+                parentPidl != nullptr) {
+                if (SUCCEEDED(SHBindToObject(nullptr, parentPidl, nullptr, IID_IShellFolder,
+                                             reinterpret_cast<void**>(&parentFolder))) &&
+                    parentFolder != nullptr) {
+                    boundParent = true;
+                }
+            }
+
+            if (boundParent) {
+                std::vector<PCUITEMID_CHILD> childPidls;
+                childPidls.reserve(group.indices.size());
+                std::vector<size_t> fallbackIndices;
+
+                for (const size_t idx : group.indices) {
+                    if (isCancelled()) break;
+                    std::wstring fname = resolvedPaths[idx].filename().wstring();
+                    PITEMID_CHILD childPidl = nullptr;
+                    if (!fname.empty() &&
+                        SUCCEEDED(parentFolder->ParseDisplayName(
+                                nullptr, nullptr, fname.data(), nullptr, &childPidl, nullptr)) &&
+                        childPidl != nullptr) {
+                        childPidls.push_back(childPidl);
+                    } else {
+                        fallbackIndices.push_back(idx);
+                    }
+                }
+
+                if (!childPidls.empty() && !isCancelled()) {
+                    IShellItemArray* itemArray = nullptr;
+                    if (SUCCEEDED(SHCreateShellItemArray(
+                                parentPidl, parentFolder,
+                                static_cast<UINT>(childPidls.size()),
+                                childPidls.data(),
+                                &itemArray)) &&
+                        itemArray != nullptr) {
+                        if (SUCCEEDED(op->DeleteItems(itemArray))) {
+                            queuedAny = true;
+                        }
+                        itemArray->Release();
+                    } else {
+                        for (const size_t idx : group.indices) {
+                            fallbackIndices.push_back(idx);
+                        }
+                    }
+                }
+
+                for (PCUITEMID_CHILD pidl : childPidls) {
+                    ILFree(const_cast<PITEMID_CHILD>(pidl));
+                }
+                parentFolder->Release();
+                ILFree(parentPidl);
+
+                for (const size_t idx : fallbackIndices) {
+                    if (isCancelled()) break;
+                    IShellItem* item = nullptr;
+                    if (SUCCEEDED(SHCreateItemFromParsingName(
+                                resolvedPaths[idx].c_str(), nullptr, IID_IShellItem,
+                                reinterpret_cast<void**>(&item))) &&
+                        item != nullptr) {
+                        if (SUCCEEDED(op->DeleteItem(item, nullptr))) {
+                            queuedAny = true;
+                        }
+                        item->Release();
+                    }
+                }
+            } else {
+                if (parentPidl != nullptr) ILFree(parentPidl);
+                for (const size_t idx : group.indices) {
+                    if (isCancelled()) break;
+                    IShellItem* item = nullptr;
+                    if (SUCCEEDED(SHCreateItemFromParsingName(
+                                resolvedPaths[idx].c_str(), nullptr, IID_IShellItem,
+                                reinterpret_cast<void**>(&item))) &&
+                        item != nullptr) {
+                        if (SUCCEEDED(op->DeleteItem(item, nullptr))) {
+                            queuedAny = true;
+                        }
+                        item->Release();
+                    }
+                }
+            }
+        }
+
+        if (queuedAny && !isCancelled()) {
+            op->PerformOperations();
+        }
+
+        if (advised) {
+            op->Unadvise(cookie);
+        }
+        sink->Release();
+        op->Release();
+    }
+
+    if (shouldUninit) {
+        CoUninitialize();
+    }
+
+    // If not canceled, report any remaining items that were not visited by PostDeleteItem.
+    if (!isCancelled()) {
+        for (size_t i = 0; i < total; i++) {
+            if (!reported[i]) {
+                reported[i] = 1;
+                std::error_code ec;
+                const bool gone = !std::filesystem::exists(resolvedPaths[i], ec);
+                if (callbacks.onItemFinished) {
+                    callbacks.onItemFinished(
+                            i, filePaths[i], gone,
+                            gone ? std::string{} : ("Could not move file to Recycle Bin: " + utf8FromPath(resolvedPaths[i])));
+                }
+            }
+        }
+    }
 }
 
 std::optional<std::array<uint8_t, 32>> computeFileSha256(

@@ -69,6 +69,9 @@ public:
     // currentIndex_ cleanly. Returns true if the file was present and removed.
     bool removeFile(const std::filesystem::path& filePath);
 
+    // Removes a batch of files in a single O(N) pass. Returns the number of entries removed.
+    size_t removeFiles(const std::vector<std::filesystem::path>& filePaths);
+
     // Re-scans the active directory on a background thread (e.g. after files moved in).
     void refresh(const std::optional<std::filesystem::path>& focusFile = std::nullopt);
 

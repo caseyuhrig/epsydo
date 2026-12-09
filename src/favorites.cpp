@@ -182,3 +182,33 @@ bool FavoritesStore::remove(const std::filesystem::path& path) {
     }
     return true;
 }
+
+size_t FavoritesStore::removeBatch(const std::vector<std::filesystem::path>& paths) {
+    if (paths.empty() || lookup_.empty()) return 0;
+    std::unordered_set<std::string> removedKeys;
+    removedKeys.reserve(paths.size());
+    for (const std::filesystem::path& path : paths) {
+        if (path.empty()) continue;
+        const std::string key = normalizeKey(path);
+        if (key.empty()) continue;
+        if (lookup_.erase(key) > 0) {
+            removedKeys.insert(key);
+        }
+    }
+    if (removedKeys.empty()) return 0;
+
+    ordered_.erase(
+            std::remove_if(ordered_.begin(), ordered_.end(),
+                    [&](const std::filesystem::path& item) {
+                        return removedKeys.find(normalizeKey(item)) != removedKeys.end();
+                    }),
+            ordered_.end());
+    save();
+    std::error_code ec;
+    const auto mtime = std::filesystem::last_write_time(filePath(), ec);
+    if (!ec) {
+        lastWriteTime_ = mtime;
+        hasLastWriteTime_ = true;
+    }
+    return removedKeys.size();
+}

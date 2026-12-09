@@ -3341,7 +3341,7 @@ void ViewerApp::checkForDuplicates() {
         return;
     }
 
-    // Stage 3: Send duplicates to Recycle Bin on a background thread with progress + Cancel.
+    // Stage 3: Send duplicates to Recycle Bin in a single batched OS operation on a background thread.
     if (thumbnailMode && !isThumbDirectory(thumbSelected) && thumbSelected < thumbFiles.size()) {
         folderIndex.selectIndex(thumbSelected - thumbDirCount);
     }
@@ -3353,10 +3353,16 @@ void ViewerApp::checkForDuplicates() {
         std::string error;
     };
 
+    std::vector<std::filesystem::path> dupPaths;
+    dupPaths.reserve(duplicates.size());
+    for (const DuplicateItem& item : duplicates) {
+        dupPaths.push_back(item.path);
+    }
+
     std::mutex delMutex;
     std::vector<RecycledEvent> delEvents;
     std::string delFilename;
-    std::atomic<size_t> delIndex{0};
+    std::atomic<size_t> delStarted{0};
     std::atomic<bool> delDone{false};
 
     transferInProgress = true;
@@ -3365,28 +3371,31 @@ void ViewerApp::checkForDuplicates() {
     windowHost.openProgressDialog(toPlatformRect(mon), "Deleting Duplicates", duplicates.size(), moveCancelRequested);
 
     std::thread delWorker([&]() {
-        for (size_t i = 0; i < duplicates.size(); i++) {
-            if (moveCancelRequested.load(std::memory_order_relaxed)) break;
-            delIndex.store(i, std::memory_order_relaxed);
+        platform::BatchRecycleCallbacks cb;
+        cb.cancelRequested = &moveCancelRequested;
+        cb.onItemStarting = [&](const size_t, const std::filesystem::path& path) {
             {
                 const std::lock_guard<std::mutex> lock(delMutex);
-                delFilename = utf8FromPath(duplicates[i].path.filename());
+                delFilename = utf8FromPath(path.filename());
             }
-            std::string err;
-            const bool ok = platform::recycleFileToTrash(nullptr, duplicates[i].path, err);
-            {
-                const std::lock_guard<std::mutex> lock(delMutex);
-                delEvents.push_back({duplicates[i].path, duplicates[i].keptPath, ok, std::move(err)});
-            }
-        }
+            delStarted.fetch_add(1, std::memory_order_relaxed);
+        };
+        cb.onItemFinished = [&](const size_t idx, const std::filesystem::path& path,
+                                const bool ok, const std::string& err) {
+            const std::lock_guard<std::mutex> lock(delMutex);
+            delEvents.push_back({path, duplicates[idx].keptPath, ok, err});
+        };
+        platform::recycleFilesToTrash(nullptr, dupPaths, cb);
         delDone.store(true, std::memory_order_release);
     });
 
     size_t delProcessed = 0;
     int deletedCount = 0;
     int failedCount = 0;
-    size_t lastDelDisp = static_cast<size_t>(-1);
+    size_t lastDelDisp = 0;
     int lastDelBar = -1;
+    bool pendingThumbRender = false;
+    auto lastThumbRenderTime = std::chrono::steady_clock::now();
     std::filesystem::path replacementForCurrent;
 
     for (;;) {
@@ -3400,7 +3409,8 @@ void ViewerApp::checkForDuplicates() {
             nameCopy = delFilename;
         }
 
-        bool thumbChanged = false;
+        std::vector<std::filesystem::path> succeededPaths;
+        succeededPaths.reserve(batch.size());
         for (const RecycledEvent& ev : batch) {
             delProcessed++;
             if (!ev.ok) {
@@ -3409,30 +3419,40 @@ void ViewerApp::checkForDuplicates() {
                 continue;
             }
             deletedCount++;
-            favorites.remove(ev.path);
-            if (folderIndex.removeFile(ev.path) && thumbnailMode) {
-                thumbChanged = true;
-            }
+            succeededPaths.push_back(ev.path);
             if (!thumbnailMode && !currentFilePath.empty() && pathsEqual(ev.path, currentFilePath)) {
                 replacementForCurrent = ev.keptPath;
             }
         }
 
-        if (thumbChanged && thumbnailMode) {
-            syncThumbFilesFromFolderIndex(std::nullopt, thumbDirCount + folderIndex.currentIndex());
-            ensureSelectedThumbVisible(active().viewportWidth, active().viewportHeight);
-            thumbQueueDirty = true;
-            thumbGridDirty = true;
-            starDirty = true;
-            renderSlot(active());
+        if (!succeededPaths.empty()) {
+            favorites.removeBatch(succeededPaths);
+            if (folderIndex.removeFiles(succeededPaths) > 0 && thumbnailMode) {
+                pendingThumbRender = true;
+            }
+        }
+
+        if (pendingThumbRender && thumbnailMode) {
+            const auto now = std::chrono::steady_clock::now();
+            if (now - lastThumbRenderTime >= std::chrono::milliseconds(100)) {
+                lastThumbRenderTime = now;
+                pendingThumbRender = false;
+                syncThumbFilesFromFolderIndex(std::nullopt, thumbDirCount + folderIndex.currentIndex());
+                ensureSelectedThumbVisible(active().viewportWidth, active().viewportHeight);
+                thumbQueueDirty = true;
+                thumbGridDirty = true;
+                starDirty = true;
+                renderSlot(active());
+            }
         }
 
         const bool canceling = moveCancelRequested.load(std::memory_order_relaxed);
-        const size_t idx = delIndex.load(std::memory_order_relaxed);
+        const size_t started = delStarted.load(std::memory_order_relaxed);
         std::string statusText;
-        if (!canceling && idx != lastDelDisp && idx < duplicates.size()) {
-            lastDelDisp = idx;
-            statusText = "Deleting " + std::to_string(idx + 1) + " of "
+        if (!canceling && started != lastDelDisp && started > 0) {
+            lastDelDisp = started;
+            const size_t dispNum = std::min(started, duplicates.size());
+            statusText = "Deleting " + std::to_string(dispNum) + " of "
                     + std::to_string(duplicates.size()) + ": " + nameCopy;
         }
         const int barPos = static_cast<int>(delProcessed * 1000u);

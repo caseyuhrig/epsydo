@@ -18,6 +18,7 @@ public:
     bool contains(const std::filesystem::path& path) const;
     bool toggle(const std::filesystem::path& path);
     bool remove(const std::filesystem::path& path);
+    size_t removeBatch(const std::vector<std::filesystem::path>& paths);
 
     std::vector<std::filesystem::path> entries() const { return ordered_; }
     bool empty() const { return ordered_.empty(); }
