@@ -178,7 +178,6 @@ enum class ViewSizeMode {
 };
 
 constexpr wchar_t OWNER_WINDOW_CLASS[] = L"epsydo_owner_window";
-constexpr wchar_t BACKDROP_WINDOW_CLASS[] = L"epsydo_backdrop_window";
 constexpr wchar_t METADATA_WINDOW_CLASS[] = L"epsydo_metadata_window";
 constexpr wchar_t MOVE_PROGRESS_WINDOW_CLASS[] = L"epsydo_move_progress_window";
 constexpr int ID_MOVE_PROGRESS_LABEL = 2001;
@@ -1125,7 +1124,6 @@ struct WindowSlot {
 
 struct ViewerApp {
     HWND ownerHwnd = nullptr;
-    HWND backdropHwnd = nullptr;
     HICON appIconBig = nullptr;
     HICON appIconSmall = nullptr;
     std::wstring currentTitle = L"epsydo";
@@ -1279,11 +1277,6 @@ struct ViewerApp {
             if (!filename.empty()) title = filename;
         }
         currentTitle = std::move(title);
-        if (backdropHwnd != nullptr) {
-            DestroyWindow(backdropHwnd);
-            backdropHwnd = nullptr;
-            UnregisterClassW(BACKDROP_WINDOW_CLASS, GetModuleHandleW(nullptr));
-        }
         if (ownerHwnd != nullptr) {
             SetWindowTextW(ownerHwnd, currentTitle.c_str());
         }
@@ -1311,13 +1304,8 @@ struct ViewerApp {
     }
 
     bool isPointOverImageBody(HWND hwnd, const POINT screenPt) const {
-        if (hwnd == nullptr) return false;
-        HWND hit = WindowFromPoint(screenPt);
-        if (backdropHwnd != nullptr && IsWindowVisible(backdropHwnd) && hit == backdropHwnd) {
-            return true;
-        }
-        if (hit != hwnd) return false;
-        if (fullscreen) return true;
+        if (hwnd == nullptr || WindowFromPoint(screenPt) != hwnd) return false;
+        if (useMonitorBackdropWindow()) return true;
         RECT rc{};
         if (!GetWindowRect(hwnd, &rc)) return false;
         return screenPt.x >= rc.left + RESIZE_BORDER_PX &&
@@ -1367,12 +1355,53 @@ struct ViewerApp {
         }
     }
 
-    void updateBackdropWindow();
+    bool useMonitorBackdropWindow() const {
+        return !thumbnailMode && !showingEmptyMessage && (fullscreen || blackBackground);
+    }
+
+    void applyBackgroundClearColors() {
+        const bool pureBlack = !thumbnailMode && !showingEmptyMessage && blackBackground;
+        if (materialInstance != nullptr) {
+            materialInstance->setParameter("background",
+                    pureBlack ? float3{0.0f, 0.0f, 0.0f} : float3{CLEAR_LINEAR, CLEAR_LINEAR, CLEAR_LINEAR});
+        }
+        filament::Renderer::ClearOptions clear;
+        clear.clearColor = pureBlack
+                ? filament::math::float4{0.0f, 0.0f, 0.0f, 1.0f}
+                : filament::math::float4{CLEAR_SRGB, CLEAR_SRGB, CLEAR_SRGB, 1.0f};
+        clear.clear = true;
+        for (WindowSlot& slot : slots) {
+            if (slot.renderer != nullptr) {
+                slot.renderer->setClearOptions(clear);
+            }
+        }
+    }
+
     void toggleBlackBackground() {
-        if (thumbnailMode || showingEmptyMessage) return;
+        if (thumbnailMode || showingEmptyMessage || activeWindow() == nullptr) return;
+        if (!blackBackground && !fullscreen) {
+            fullscreenMonitor = monitorForWindow(activeWindow());
+        }
         blackBackground = !blackBackground;
-        updateBackdropWindow();
-        needsRender = true;
+        applyBackgroundClearColors();
+
+        const MonitorBounds monitor = fullscreen ? fullscreenMonitor : fullscreenMonitor;
+        if (blackBackground) {
+            const WindowRect monRect{
+                    monitor.x, monitor.y,
+                    monitor.width, monitor.height + WINDOW_ROWS_BELOW_MONITOR};
+            swapToStandby(monRect, std::nullopt);
+        } else if (fullscreen) {
+            const WindowRect monRect{
+                    fullscreenMonitor.x, fullscreenMonitor.y,
+                    fullscreenMonitor.width, fullscreenMonitor.height + WINDOW_ROWS_BELOW_MONITOR};
+            swapToStandby(monRect, fittedImageRectInMonitor());
+        } else {
+            const int contentW = (hasLoadedImage && imageWidth > 0) ? imageWidth : DEFAULT_WINDOW_WIDTH;
+            const int contentH = (hasLoadedImage && imageHeight > 0) ? imageHeight : DEFAULT_WINDOW_HEIGHT;
+            const WindowRect rect = windowRectForImage(contentW, contentH, monitor, viewSizeMode);
+            swapToStandby(rect, std::nullopt);
+        }
         log(std::string("Black background: ") + (blackBackground ? "ON" : "OFF"));
     }
 
@@ -1387,17 +1416,38 @@ struct ViewerApp {
         }
     }
 
-    PixelRect fittedFullscreenRect() const {
+    PixelRect fittedImageRectInMonitor() const {
         const int monW = std::max(1, fullscreenMonitor.width);
         const int monH = std::max(1, fullscreenMonitor.height);
         if (!hasLoadedImage || imageWidth <= 0 || imageHeight <= 0) {
             return {0, 0, monW, monH};
         }
-        const double scale = std::min(
-                static_cast<double>(monW) / static_cast<double>(imageWidth),
-                static_cast<double>(monH) / static_cast<double>(imageHeight));
-        const int fitW = std::clamp(static_cast<int>(std::lround(imageWidth * scale)), 1, monW);
-        const int fitH = std::clamp(static_cast<int>(std::lround(imageHeight * scale)), 1, monH);
+        int fitW = imageWidth;
+        int fitH = imageHeight;
+        if (viewSizeMode == ViewSizeMode::Fullscreen) {
+            const double scale = std::min(
+                    static_cast<double>(monW) / static_cast<double>(imageWidth),
+                    static_cast<double>(monH) / static_cast<double>(imageHeight));
+            fitW = std::clamp(static_cast<int>(std::lround(imageWidth * scale)), 1, monW);
+            fitH = std::clamp(static_cast<int>(std::lround(imageHeight * scale)), 1, monH);
+        } else if (viewSizeMode == ViewSizeMode::Fit80) {
+            const double scale = std::min(
+                    (static_cast<double>(monW) * MAX_FIT_SCREEN_FRACTION) / static_cast<double>(imageWidth),
+                    (static_cast<double>(monH) * MAX_FIT_SCREEN_FRACTION) / static_cast<double>(imageHeight));
+            fitW = std::clamp(static_cast<int>(std::lround(imageWidth * scale)), 1, monW);
+            fitH = std::clamp(static_cast<int>(std::lround(imageHeight * scale)), 1, monH);
+        } else {
+            if (imageWidth > monW || imageHeight > monH) {
+                const double scale = std::min(
+                        static_cast<double>(monW) / static_cast<double>(imageWidth),
+                        static_cast<double>(monH) / static_cast<double>(imageHeight));
+                fitW = std::clamp(static_cast<int>(std::lround(imageWidth * scale)), 1, monW);
+                fitH = std::clamp(static_cast<int>(std::lround(imageHeight * scale)), 1, monH);
+            } else {
+                fitW = std::clamp(imageWidth, 1, monW);
+                fitH = std::clamp(imageHeight, 1, monH);
+            }
+        }
         const int left = (monW - fitW) / 2;
         const int top = (monH - fitH) / 2;
         return {left, top, left + fitW, top + fitH};
@@ -2005,8 +2055,8 @@ struct ViewerApp {
             float imgRight = vpW;
             float imgTop = 0.0f;
 
-            if (fullscreen) {
-                const PixelRect fit = fittedFullscreenRect();
+            if (useMonitorBackdropWindow()) {
+                const PixelRect fit = fittedImageRectInMonitor();
                 vpW = static_cast<float>(std::max(1, fit.width()));
                 vpH = static_cast<float>(std::max(1, fit.height()));
                 imgW = vpW;
@@ -2145,8 +2195,8 @@ struct ViewerApp {
             return;
         }
 
-        if (fullscreen) {
-            const PixelRect fit = fittedFullscreenRect();
+        if (useMonitorBackdropWindow()) {
+            const PixelRect fit = fittedImageRectInMonitor();
             const int vpBottom = std::max(0, fbHeight - fit.bottom);
             slot.view->setViewport({fit.left, vpBottom,
                     static_cast<uint32_t>(fit.width()), static_cast<uint32_t>(fit.height())});
@@ -2232,12 +2282,7 @@ struct ViewerApp {
             flushed = true;
         }
         if (revealIfFirst && !shown) {
-            if (backdropHwnd != nullptr) {
-            DestroyWindow(backdropHwnd);
-            backdropHwnd = nullptr;
-            UnregisterClassW(BACKDROP_WINDOW_CLASS, GetModuleHandleW(nullptr));
-        }
-        if (ownerHwnd != nullptr) {
+            if (ownerHwnd != nullptr) {
                 ShowWindow(ownerHwnd, SW_SHOWNOACTIVATE);
             }
             glfwShowWindow(slot.window);
@@ -2273,7 +2318,6 @@ struct ViewerApp {
         ShowWindow(front.hwnd, SW_HIDE);
 
         activeSlot = 1 - activeSlot;
-        updateBackdropWindow();
         return flushed;
     }
 
@@ -2325,20 +2369,26 @@ struct ViewerApp {
         setSceneMode(false);
 
         bool flushed = false;
+        applyBackgroundClearColors();
         if (!shown) {
             updateSlotLayout(active());
             needsRender = true;
-        } else if (fullscreen) {
+        } else if (useMonitorBackdropWindow()) {
             const WindowRect monRect{
                     fullscreenMonitor.x, fullscreenMonitor.y,
                     fullscreenMonitor.width, fullscreenMonitor.height + WINDOW_ROWS_BELOW_MONITOR};
-            const PixelRect newClip = fittedFullscreenRect();
-            if (active().clipRect == newClip && matchesWindowRect(active().hwnd, monRect)) {
+            const std::optional<PixelRect> targetClip = blackBackground
+                    ? std::nullopt
+                    : std::optional<PixelRect>(fittedImageRectInMonitor());
+            const bool clipMatches = targetClip.has_value()
+                    ? (active().clipRect == *targetClip)
+                    : !active().clipRect.valid();
+            if (clipMatches && matchesWindowRect(active().hwnd, monRect)) {
                 updateSlotLayout(active(), monRect.width, monRect.height);
                 DwmFlush();
                 flushed = renderSlot(active(), true, false);
             } else {
-                flushed = swapToStandby(monRect, newClip);
+                flushed = swapToStandby(monRect, targetClip);
             }
         } else if (resizeWindow) {
             const MonitorBounds monitor = monitorForWindow(activeWindow());
@@ -2727,7 +2777,7 @@ struct ViewerApp {
 
         setSceneMode(false);
         starDirty = true;
-        updateBackdropWindow();
+        applyBackgroundClearColors();
 
         const MonitorBounds monitor = monitorForWindow(activeWindow());
         const WindowRect targetRect = centeredWindowRect(CARD_W, CARD_H, monitor);
@@ -3070,12 +3120,15 @@ struct ViewerApp {
         if (folderIndex.imageCount() == 0) return;
         ensureThumbResourcesInitialized();
 
-        const MonitorBounds monitor = fullscreen ? fullscreenMonitor : monitorForWindow(activeWindow());
+        const MonitorBounds monitor = (fullscreen || blackBackground)
+                ? fullscreenMonitor
+                : monitorForWindow(activeWindow());
         fullscreen = false;
         if (viewSizeMode == ViewSizeMode::Fullscreen) {
             viewSizeMode = ViewSizeMode::Fit80;
         }
         thumbnailMode = true;
+        applyBackgroundClearColors();
 
         syncThumbFilesFromFolderIndex(folderIndex.currentIndex());
 
@@ -3089,6 +3142,9 @@ struct ViewerApp {
 
     void exitThumbnailModeAndOpenSelected() {
         if (!thumbnailMode) return;
+        if (blackBackground) {
+            fullscreenMonitor = monitorForWindow(activeWindow());
+        }
         if (thumbSelected < thumbFiles.size()) {
             const std::optional<std::filesystem::path> chosen = folderIndex.selectIndex(thumbSelected);
             if (chosen.has_value()) {
@@ -3098,7 +3154,15 @@ struct ViewerApp {
         // Fallback if no images exist in folder or selected failed to decode.
         thumbnailMode = false;
         setSceneMode(false);
-        const MonitorBounds monitor = monitorForWindow(activeWindow());
+        applyBackgroundClearColors();
+        const MonitorBounds monitor = blackBackground ? fullscreenMonitor : monitorForWindow(activeWindow());
+        if (blackBackground) {
+            const WindowRect monRect{
+                    monitor.x, monitor.y,
+                    monitor.width, monitor.height + WINDOW_ROWS_BELOW_MONITOR};
+            swapToStandby(monRect, std::nullopt);
+            return;
+        }
         const int contentW = (hasLoadedImage && imageWidth > 0) ? imageWidth : DEFAULT_WINDOW_WIDTH;
         const int contentH = (hasLoadedImage && imageHeight > 0) ? imageHeight : DEFAULT_WINDOW_HEIGHT;
         const ViewSizeMode nonFsMode = (viewSizeMode == ViewSizeMode::Actual)
@@ -3254,17 +3318,30 @@ struct ViewerApp {
             return;
         }
 
-        const MonitorBounds monitor = fullscreen ? fullscreenMonitor : monitorForWindow(activeWindow());
+        const MonitorBounds monitor = (fullscreen || blackBackground)
+                ? fullscreenMonitor
+                : monitorForWindow(activeWindow());
         viewSizeMode = targetMode;
-        if (targetMode == ViewSizeMode::Fullscreen) {
+        fullscreen = (targetMode == ViewSizeMode::Fullscreen);
+        if (fullscreen || blackBackground) {
             fullscreenMonitor = monitor;
-            fullscreen = true;
             const WindowRect monRect{
                     fullscreenMonitor.x, fullscreenMonitor.y,
                     fullscreenMonitor.width, fullscreenMonitor.height + WINDOW_ROWS_BELOW_MONITOR};
-            swapToStandby(monRect, fittedFullscreenRect());
+            const std::optional<PixelRect> targetClip = blackBackground
+                    ? std::nullopt
+                    : std::optional<PixelRect>(fittedImageRectInMonitor());
+            const bool clipMatches = targetClip.has_value()
+                    ? (active().clipRect == *targetClip)
+                    : !active().clipRect.valid();
+            if (clipMatches && matchesWindowRect(active().hwnd, monRect)) {
+                updateSlotLayout(active(), monRect.width, monRect.height);
+                DwmFlush();
+                renderSlot(active(), true, false);
+            } else {
+                swapToStandby(monRect, targetClip);
+            }
         } else {
-            fullscreen = false;
             const int contentW = (hasLoadedImage && imageWidth > 0) ? imageWidth : DEFAULT_WINDOW_WIDTH;
             const int contentH = (hasLoadedImage && imageHeight > 0) ? imageHeight : DEFAULT_WINDOW_HEIGHT;
             const WindowRect rect = windowRectForImage(contentW, contentH, monitor, targetMode);
@@ -3601,11 +3678,6 @@ struct ViewerApp {
                 slot.window = nullptr;
                 slot.hwnd = nullptr;
             }
-        }
-        if (backdropHwnd != nullptr) {
-            DestroyWindow(backdropHwnd);
-            backdropHwnd = nullptr;
-            UnregisterClassW(BACKDROP_WINDOW_CLASS, GetModuleHandleW(nullptr));
         }
         if (ownerHwnd != nullptr) {
             DestroyWindow(ownerHwnd);
@@ -3954,131 +4026,6 @@ void ViewerApp::closeMoveProgressDialog() {
     DestroyWindow(toDestroy);
 }
 
-LRESULT CALLBACK backdropWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
-    if (msg == WM_MOUSEACTIVATE) {
-        if (activeApp != nullptr && activeApp->active().hwnd != nullptr && IsWindow(activeApp->active().hwnd)) {
-            SetForegroundWindow(activeApp->active().hwnd);
-            SetFocus(activeApp->active().hwnd);
-        }
-        return MA_NOACTIVATE;
-    }
-    if (msg == WM_MOUSEMOVE && activeApp != nullptr) {
-        POINT pt{};
-        GetCursorPos(&pt);
-        if (pt.x != activeApp->lastCursorPos.x || pt.y != activeApp->lastCursorPos.y) {
-            activeApp->lastCursorPos = pt;
-            activeApp->lastCursorMoveTime = std::chrono::steady_clock::now();
-            activeApp->cursorHidden = false;
-        }
-    }
-    if (msg == WM_SETCURSOR && activeApp != nullptr &&
-        activeApp->cursorHidden && !activeApp->thumbnailMode && !activeApp->contextMenuOpen) {
-        SetCursor(nullptr);
-        return TRUE;
-    }
-    if (msg == WM_RBUTTONUP && activeApp != nullptr && !activeApp->transferInProgress) {
-        POINT pt{};
-        GetCursorPos(&pt);
-        activeApp->pendingContextMenu = true;
-        activeApp->pendingContextMenuPos = pt;
-        return 0;
-    }
-    if (msg == WM_LBUTTONDOWN && activeApp != nullptr) {
-        activeApp->resetCursorIdle(true);
-        if (activeApp->active().hwnd != nullptr && IsWindow(activeApp->active().hwnd)) {
-            SetForegroundWindow(activeApp->active().hwnd);
-            SetFocus(activeApp->active().hwnd);
-        }
-        return 0;
-    }
-    if (msg == WM_CLOSE) {
-        if (activeApp != nullptr && !activeApp->transferInProgress) {
-            activeApp->closeRequested = true;
-        }
-        return 0;
-    }
-    if (msg == WM_ERASEBKGND) {
-        HDC hdc = reinterpret_cast<HDC>(wParam);
-        RECT rc{};
-        GetClientRect(hwnd, &rc);
-        FillRect(hdc, &rc, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
-        return 1;
-    }
-    if (msg == WM_PAINT) {
-        PAINTSTRUCT ps{};
-        HDC hdc = BeginPaint(hwnd, &ps);
-        FillRect(hdc, &ps.rcPaint, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
-        EndPaint(hwnd, &ps);
-        return 0;
-    }
-    return DefWindowProcW(hwnd, msg, wParam, lParam);
-}
-
-void ViewerApp::updateBackdropWindow() {
-    const bool wantBackdrop = shown && blackBackground && !thumbnailMode && !showingEmptyMessage &&
-            active().hwnd != nullptr;
-
-    if (materialInstance != nullptr) {
-        if (wantBackdrop) {
-            materialInstance->setParameter("background", float3{0.0f, 0.0f, 0.0f});
-        } else {
-            materialInstance->setParameter("background", float3{CLEAR_LINEAR, CLEAR_LINEAR, CLEAR_LINEAR});
-        }
-    }
-    filament::Renderer::ClearOptions clear;
-    clear.clearColor = wantBackdrop
-            ? filament::math::float4{0.0f, 0.0f, 0.0f, 1.0f}
-            : filament::math::float4{CLEAR_SRGB, CLEAR_SRGB, CLEAR_SRGB, 1.0f};
-    clear.clear = true;
-    for (WindowSlot& slot : slots) {
-        if (slot.renderer != nullptr) {
-            slot.renderer->setClearOptions(clear);
-        }
-    }
-
-    if (!wantBackdrop) {
-        if (backdropHwnd != nullptr && IsWindowVisible(backdropHwnd)) {
-            ShowWindow(backdropHwnd, SW_HIDE);
-        }
-        return;
-    }
-
-    if (backdropHwnd == nullptr) {
-        HINSTANCE instance = GetModuleHandleW(nullptr);
-        WNDCLASSEXW wc{};
-        wc.cbSize = sizeof(wc);
-        wc.lpfnWndProc = backdropWindowProc;
-        wc.hInstance = instance;
-        wc.hCursor = LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_ARROW));
-        wc.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
-        wc.lpszClassName = BACKDROP_WINDOW_CLASS;
-        RegisterClassExW(&wc);
-
-        backdropHwnd = CreateWindowExW(
-                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-                BACKDROP_WINDOW_CLASS,
-                L"",
-                WS_POPUP,
-                0, 0, 1, 1,
-                ownerHwnd,
-                nullptr,
-                instance,
-                nullptr);
-        if (backdropHwnd != nullptr) {
-            const BOOL disableTransitions = TRUE;
-            DwmSetWindowAttribute(backdropHwnd, DWMWA_TRANSITIONS_FORCEDISABLED,
-                    &disableTransitions, sizeof(disableTransitions));
-        }
-    }
-
-    if (backdropHwnd != nullptr) {
-        const MonitorBounds mon = fullscreen ? fullscreenMonitor : monitorForWindow(activeWindow());
-        SetWindowPos(backdropHwnd, active().hwnd,
-                mon.x, mon.y, mon.width, mon.height,
-                SWP_NOACTIVATE | SWP_SHOWWINDOW);
-    }
-}
-
 LRESULT CALLBACK ownerWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     if (msg == WM_CLOSE) {
         if (activeApp != nullptr) {
@@ -4097,7 +4044,6 @@ LRESULT CALLBACK ownerWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         if (activeApp != nullptr && activeApp->shown && activeApp->active().hwnd != nullptr) {
             SetForegroundWindow(activeApp->active().hwnd);
             SetFocus(activeApp->active().hwnd);
-            activeApp->updateBackdropWindow();
         }
         return 0;
     }
@@ -4110,7 +4056,6 @@ LRESULT CALLBACK ownerWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
     if (msg == WM_SIZE && wParam == SIZE_RESTORED) {
         if (activeApp != nullptr && activeApp->shown && activeApp->active().hwnd != nullptr) {
             SetFocus(activeApp->active().hwnd);
-            activeApp->updateBackdropWindow();
             activeApp->needsRender = true;
         }
         return 0;
@@ -4156,7 +4101,7 @@ LRESULT CALLBACK borderlessWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         return 0;
     }
     if (msg == WM_NCHITTEST) {
-        if (activeApp != nullptr && activeApp->fullscreen) {
+        if (activeApp != nullptr && activeApp->useMonitorBackdropWindow()) {
             return HTCLIENT;
         }
         const int x = static_cast<int>(static_cast<short>(LOWORD(lParam)));
@@ -4247,12 +4192,6 @@ LRESULT CALLBACK borderlessWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             activeApp->pendingContextMenuPos = pt;
         }
         return 0;
-    }
-    if (msg == WM_ACTIVATE && LOWORD(wParam) != WA_INACTIVE && activeApp != nullptr && activeApp->blackBackground) {
-        activeApp->updateBackdropWindow();
-    }
-    if (msg == WM_EXITSIZEMOVE && activeApp != nullptr && activeApp->blackBackground) {
-        activeApp->updateBackdropWindow();
     }
     if (msg == WM_WINDOWPOSCHANGING) {
         auto* pos = reinterpret_cast<WINDOWPOS*>(lParam);
