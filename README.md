@@ -107,15 +107,16 @@ You can also **drag and drop** an image file or folder directly onto the window.
 4. **Open Folder** — opens Windows Explorer with the image selected.
 5. **Image Info** (`I`) — toggles a resizable system window with copyable file and embedded metadata (EXIF, XMP, PNG text chunks).
 6. **Delete** (`D`) — moves the active/selected image to the Windows Recycle Bin.
-7. **Favorite** (`Space`) — toggles favorite status for the active/selected image (persisted in `~/.epsydo/favorites.txt`).
-8. **Previous Favorite** (`[`) / **Next Favorite** (`]`) — jump to the previous or next favorited image in the current folder.
-9. **Move Favorites** (`M`) — opens the system folder picker and a progress dialog (with **Cancel** and exit protection) to move the current folder's favorited files in insertion order while preserving original timestamps, removing each entry as it moves and updating the open view live (jumping to the next non-favorite image or displaying a "No images in this folder" screen if emptied).
-10. **Thumbnails** (`T`) — toggles between Image View and Thumbnail View.
-11. **Parent Folder** (`Backspace`) — goes up one folder in Thumbnail View (also bound to the mouse Back button and `Alt+Up`).
-12. **View Size** (`F11`) — choose or cycle between **Fit 80%** (default), **Fullscreen**, and **Actual Size**.
-13. **Black Background** (`B`) — toggles a solid black vs. transparent background on the single-image screen (works across 80% fit, Fullscreen, and Actual Size, as well as transparent PNGs).
-14. **Sort** (`S`) — choose **Last Modified** (default, newest first) or **Name** (natural order).
-15. **Quit** (`Q`) — close `epsydo`.
+7. **Check for Duplicates** — checksums images in the current folder (size-grouped SHA-256), shows how many duplicates were found, and optionally sends duplicates to the Recycle Bin while keeping the oldest copy of each image.
+8. **Favorite** (`Space`) — toggles favorite status for the active/selected image (persisted in `~/.epsydo/favorites.txt`).
+9. **Previous Favorite** (`[`) / **Next Favorite** (`]`) — jump to the previous or next favorited image in the current folder.
+10. **Move Favorites** (`M`) — opens the system folder picker and a progress dialog (with **Cancel** and exit protection) to move the current folder's favorited files in insertion order while preserving original timestamps, removing each entry as it moves and updating the open view live (jumping to the next non-favorite image or displaying a "No images in this folder" screen if emptied).
+11. **Thumbnails** (`T`) — toggles between Image View and Thumbnail View.
+12. **Parent Folder** (`Backspace`) — goes up one folder in Thumbnail View (also bound to the mouse Back button and `Alt+Up`).
+13. **View Size** (`F11`) — choose or cycle between **Fit 80%** (default), **Fullscreen**, and **Actual Size**.
+14. **Black Background** (`B`) — toggles a solid black vs. transparent background on the single-image screen (works across 80% fit, Fullscreen, and Actual Size, as well as transparent PNGs).
+15. **Sort** (`S`) — choose **Last Modified** (default, newest first) or **Name** (natural order).
+16. **Quit** (`Q`) — close `epsydo`.
 
 ---
 

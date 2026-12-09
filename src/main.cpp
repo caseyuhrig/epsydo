@@ -64,6 +64,7 @@
 
 // After Filament's headers so Win32 macros do not collide with Filament identifiers.
 #include <windows.h>
+#include <bcrypt.h>
 #include <commctrl.h>
 #include <dwmapi.h>
 #include <shellapi.h>
@@ -172,6 +173,7 @@ constexpr UINT CMD_SIZE_ACTUAL = 1016;
 constexpr UINT CMD_QUIT = 1017;
 constexpr UINT CMD_BLACK_BACKGROUND = 1018;
 constexpr UINT CMD_PARENT_FOLDER = 1019;
+constexpr UINT CMD_CHECK_DUPLICATES = 1020;
 
 enum class ViewSizeMode {
     Fit80,       // Scale up or down maintaining aspect ratio to fill 80% of monitor (default)
@@ -767,6 +769,92 @@ bool recycleFileToBin(HWND ownerHwnd, const std::filesystem::path& filePath, std
         errorOut = "Could not move file to Recycle Bin: " + utf8FromPath(full);
     }
     return recycled;
+}
+
+std::optional<std::array<uint8_t, 32>> computeFileSha256(
+        const std::filesystem::path& filePath,
+        const std::atomic<bool>* cancelFlag = nullptr,
+        std::atomic<int>* subProgress = nullptr) {
+    HANDLE hFile = CreateFileW(
+            filePath.c_str(),
+            GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            nullptr,
+            OPEN_EXISTING,
+            FILE_FLAG_SEQUENTIAL_SCAN,
+            nullptr);
+    if (hFile == INVALID_HANDLE_VALUE) return std::nullopt;
+
+    LARGE_INTEGER fileSize{};
+    GetFileSizeEx(hFile, &fileSize);
+
+    BCRYPT_ALG_HANDLE hAlg = nullptr;
+    BCRYPT_HASH_HANDLE hHash = nullptr;
+    std::optional<std::array<uint8_t, 32>> digest;
+
+    if (BCryptOpenAlgorithmProvider(&hAlg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) == 0) {
+        DWORD objLen = 0;
+        DWORD cbData = 0;
+        if (BCryptGetProperty(hAlg, BCRYPT_OBJECT_LENGTH, reinterpret_cast<PUCHAR>(&objLen),
+                              sizeof(objLen), &cbData, 0) == 0 && objLen > 0) {
+            std::vector<uint8_t> hashObj(objLen);
+            if (BCryptCreateHash(hAlg, &hHash, hashObj.data(), objLen, nullptr, 0, 0) == 0) {
+                std::vector<uint8_t> buf(256u * 1024u);
+                uint64_t totalRead = 0;
+                bool ok = true;
+                for (;;) {
+                    if (cancelFlag != nullptr && cancelFlag->load(std::memory_order_relaxed)) {
+                        ok = false;
+                        break;
+                    }
+                    DWORD bytesRead = 0;
+                    if (!ReadFile(hFile, buf.data(), static_cast<DWORD>(buf.size()), &bytesRead, nullptr)) {
+                        ok = false;
+                        break;
+                    }
+                    if (bytesRead == 0) break;
+                    if (BCryptHashData(hHash, buf.data(), bytesRead, 0) != 0) {
+                        ok = false;
+                        break;
+                    }
+                    totalRead += bytesRead;
+                    if (subProgress != nullptr && fileSize.QuadPart > 0) {
+                        const double frac = std::clamp(
+                                static_cast<double>(totalRead) / static_cast<double>(fileSize.QuadPart),
+                                0.0, 1.0);
+                        subProgress->store(static_cast<int>(std::lround(frac * 1000.0)), std::memory_order_relaxed);
+                    }
+                }
+                if (ok) {
+                    std::array<uint8_t, 32> out{};
+                    if (BCryptFinishHash(hHash, out.data(), static_cast<DWORD>(out.size()), 0) == 0) {
+                        digest = out;
+                    }
+                }
+                BCryptDestroyHash(hHash);
+            }
+        }
+        BCryptCloseAlgorithmProvider(hAlg, 0);
+    }
+
+    CloseHandle(hFile);
+    return digest;
+}
+
+std::wstring formatBytesWide(const uint64_t bytes) {
+    char buf[64];
+    const double b = static_cast<double>(bytes);
+    if (bytes >= 1024ull * 1024ull * 1024ull) {
+        std::snprintf(buf, sizeof buf, "%.2f GB", b / (1024.0 * 1024.0 * 1024.0));
+    } else if (bytes >= 1024ull * 1024ull) {
+        std::snprintf(buf, sizeof buf, "%.2f MB", b / (1024.0 * 1024.0));
+    } else if (bytes >= 1024ull) {
+        std::snprintf(buf, sizeof buf, "%.1f KB", b / 1024.0);
+    } else {
+        std::snprintf(buf, sizeof buf, "%llu bytes", static_cast<unsigned long long>(bytes));
+    }
+    const std::string s(buf);
+    return std::wstring(s.begin(), s.end());
 }
 
 struct MonitorBounds {
@@ -2921,8 +3009,9 @@ struct ViewerApp {
         }
     }
 
-    void openMoveProgressDialog(size_t totalFiles);
+    void openMoveProgressDialog(size_t totalFiles, const wchar_t* title = L"Moving Favorites");
     void closeMoveProgressDialog();
+    void checkForDuplicates();
 
     bool loadNextNonPendingImage(const std::unordered_set<std::string>& pendingKeys) {
         const std::vector<std::filesystem::path> files = folderIndex.allFiles();
@@ -3594,6 +3683,8 @@ struct ViewerApp {
         const bool hasThumbItems = !showingEmptyMessage &&
                 (folderIndex.imageCount() > 0 || !folderIndex.allDirectories().empty());
         const bool hasFolderImages = !showingEmptyMessage && folderIndex.imageCount() > 0;
+        const UINT checkDupFlags = MF_STRING |
+                ((!showingEmptyMessage && folderIndex.imageCount() >= 2) ? MF_ENABLED : MF_GRAYED);
         const UINT thumbFlags = MF_STRING | (hasThumbItems ? MF_ENABLED : MF_GRAYED) |
                 (thumbnailMode ? MF_CHECKED : MF_UNCHECKED);
         const UINT parentFlags = MF_STRING | (hasParentFolder() ? MF_ENABLED : MF_GRAYED);
@@ -3616,6 +3707,7 @@ struct ViewerApp {
         AppendMenuW(menu, itemFlags, CMD_OPEN_FOLDER, L"Open Folder");
         AppendMenuW(menu, infoFlags, CMD_IMAGE_INFO, L"Image Info\tI");
         AppendMenuW(menu, fileFlags, CMD_DELETE, L"Delete\tD");
+        AppendMenuW(menu, checkDupFlags, CMD_CHECK_DUPLICATES, L"Check for Duplicates");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu, favFlags, CMD_TOGGLE_FAVORITE, L"Favorite\tSpace");
         AppendMenuW(menu, folderFavFlags, CMD_PREV_FAVORITE, L"Previous Favorite\t[");
@@ -3683,6 +3775,9 @@ struct ViewerApp {
                 break;
             case CMD_DELETE:
                 deleteCurrentImage();
+                break;
+            case CMD_CHECK_DUPLICATES:
+                checkForDuplicates();
                 break;
             case CMD_TOGGLE_FAVORITE:
                 toggleFavorite();
@@ -4163,7 +4258,7 @@ LRESULT CALLBACK moveProgressWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
-void ViewerApp::openMoveProgressDialog(const size_t totalFiles) {
+void ViewerApp::openMoveProgressDialog(const size_t totalFiles, const wchar_t* title) {
     closeMoveProgressDialog();
 
     INITCOMMONCONTROLSEX icc{};
@@ -4189,10 +4284,10 @@ void ViewerApp::openMoveProgressDialog(const size_t totalFiles) {
     const int dlgX = mon.x + (mon.width - DLG_W) / 2;
     const int dlgY = mon.y + (mon.height - DLG_H) / 2;
 
-            moveProgressHwnd = CreateWindowExW(
+    moveProgressHwnd = CreateWindowExW(
             WS_EX_DLGMODALFRAME,
             MOVE_PROGRESS_WINDOW_CLASS,
-            L"Moving Favorites",
+            title != nullptr ? title : L"Moving Favorites",
             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
             dlgX, dlgY, DLG_W, DLG_H,
             ownerHwnd,
@@ -4277,6 +4372,372 @@ void ViewerApp::closeMoveProgressDialog() {
     moveProgressBar = nullptr;
     moveProgressCancelBtn = nullptr;
     DestroyWindow(toDestroy);
+}
+
+void ViewerApp::checkForDuplicates() {
+    if (transferInProgress || showingEmptyMessage) return;
+
+    const std::vector<std::filesystem::path> files = folderIndex.allFiles();
+    if (files.size() < 2) {
+        contextMenuOpen = true;
+        resetCursorIdle(true);
+        MessageBoxW(active().hwnd, L"No duplicate images were found in this folder.",
+                L"Check for Duplicates", MB_OK | MB_ICONINFORMATION);
+        contextMenuOpen = false;
+        resetCursorIdle(true);
+        return;
+    }
+
+    struct FileMeta {
+        std::filesystem::path path;
+        uint64_t size = 0;
+        uint64_t lastWriteTime = UINT64_MAX;
+        uint64_t creationTime = UINT64_MAX;
+    };
+
+    auto fileTimeToU64 = [](const FILETIME& ft) -> uint64_t {
+        return (static_cast<uint64_t>(ft.dwHighDateTime) << 32) | static_cast<uint64_t>(ft.dwLowDateTime);
+    };
+
+    // Stage 1: Group by exact file size so uniquely sized files never need to be read.
+    std::unordered_map<uint64_t, std::vector<FileMeta>> bySize;
+    bySize.reserve(files.size());
+    for (const std::filesystem::path& p : files) {
+        WIN32_FILE_ATTRIBUTE_DATA attr{};
+        if (!GetFileAttributesExW(p.c_str(), GetFileExInfoStandard, &attr)) continue;
+        if ((attr.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) continue;
+        const uint64_t sz = (static_cast<uint64_t>(attr.nFileSizeHigh) << 32) |
+                static_cast<uint64_t>(attr.nFileSizeLow);
+        bySize[sz].push_back({p, sz, fileTimeToU64(attr.ftLastWriteTime), fileTimeToU64(attr.ftCreationTime)});
+    }
+
+    std::vector<FileMeta> candidates;
+    for (auto& [sz, group] : bySize) {
+        if (group.size() >= 2) {
+            for (auto& item : group) {
+                candidates.push_back(std::move(item));
+            }
+        }
+    }
+
+    if (candidates.empty()) {
+        contextMenuOpen = true;
+        resetCursorIdle(true);
+        MessageBoxW(active().hwnd, L"No duplicate images were found in this folder.",
+                L"Check for Duplicates", MB_OK | MB_ICONINFORMATION);
+        contextMenuOpen = false;
+        resetCursorIdle(true);
+        return;
+    }
+
+    // Stage 2: Compute SHA-256 checksums for all size-matched candidates on a background thread.
+    struct DuplicateItem {
+        std::filesystem::path path;
+        std::filesystem::path keptPath;
+        uint64_t size = 0;
+    };
+
+    std::mutex scanMutex;
+    std::wstring scanFilename;
+    std::atomic<size_t> scanIndex{0};
+    std::atomic<int> scanSubProgress{0};
+    std::atomic<bool> scanDone{false};
+    std::unordered_map<std::string, std::vector<FileMeta>> byHash;
+
+    transferInProgress = true;
+    moveCancelRequested.store(false, std::memory_order_relaxed);
+    resetCursorIdle(true);
+    openMoveProgressDialog(candidates.size(), L"Checking for Duplicates");
+
+    std::thread scanWorker([&]() {
+        for (size_t i = 0; i < candidates.size(); i++) {
+            if (moveCancelRequested.load(std::memory_order_relaxed)) break;
+            scanIndex.store(i, std::memory_order_relaxed);
+            scanSubProgress.store(0, std::memory_order_relaxed);
+            {
+                const std::lock_guard<std::mutex> lock(scanMutex);
+                scanFilename = candidates[i].path.filename().wstring();
+            }
+            if (auto digest = computeFileSha256(candidates[i].path, &moveCancelRequested, &scanSubProgress)) {
+                std::string key(reinterpret_cast<const char*>(digest->data()), digest->size());
+                byHash[std::move(key)].push_back(candidates[i]);
+            }
+        }
+        scanDone.store(true, std::memory_order_release);
+    });
+
+    size_t lastScanDisp = static_cast<size_t>(-1);
+    int lastScanBar = -1;
+    while (!scanDone.load(std::memory_order_acquire)) {
+        MSG msg{};
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            if (msg.message == WM_QUIT) {
+                requestCancelMoveTransfer();
+                continue;
+            }
+            if (moveProgressHwnd != nullptr && IsDialogMessageW(moveProgressHwnd, &msg)) continue;
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        if (moveProgressHwnd != nullptr) {
+            const bool canceling = moveCancelRequested.load(std::memory_order_relaxed);
+            const size_t idx = scanIndex.load(std::memory_order_relaxed);
+            if (!canceling && idx != lastScanDisp && idx < candidates.size()) {
+                lastScanDisp = idx;
+                std::wstring name;
+                {
+                    const std::lock_guard<std::mutex> lock(scanMutex);
+                    name = scanFilename;
+                }
+                const std::wstring status = L"Checking " + std::to_wstring(idx + 1) + L" of "
+                        + std::to_wstring(candidates.size()) + L": " + name;
+                SetWindowTextW(moveProgressLabel, status.c_str());
+            }
+            const int sub = std::clamp(scanSubProgress.load(std::memory_order_relaxed), 0, 1000);
+            const int barPos = std::min(
+                    static_cast<int>(candidates.size() * 1000u),
+                    static_cast<int>(idx * 1000u) + sub);
+            if (barPos != lastScanBar) {
+                lastScanBar = barPos;
+                SendMessageW(moveProgressBar, PBM_SETPOS, static_cast<WPARAM>(barPos), 0);
+            }
+        }
+        MsgWaitForMultipleObjects(0, nullptr, FALSE, 15, QS_ALLINPUT);
+    }
+
+    if (scanWorker.joinable()) scanWorker.join();
+    const bool scanCancelled = moveCancelRequested.load(std::memory_order_relaxed);
+    closeMoveProgressDialog();
+    transferInProgress = false;
+    resetCursorIdle(true);
+
+    if (scanCancelled) {
+        if (active().hwnd != nullptr && IsWindow(active().hwnd)) {
+            SetForegroundWindow(active().hwnd);
+            SetFocus(active().hwnd);
+        }
+        return;
+    }
+
+    std::vector<DuplicateItem> duplicates;
+    size_t duplicateGroups = 0;
+    uint64_t totalDuplicateBytes = 0;
+
+    for (auto& [hashKey, group] : byHash) {
+        if (group.size() < 2) continue;
+        duplicateGroups++;
+        // Keep the oldest copy (smallest LastWriteTime; tiebreak by CreationTime, then shortest/earliest name).
+        std::sort(group.begin(), group.end(), [](const FileMeta& a, const FileMeta& b) {
+            if (a.lastWriteTime != b.lastWriteTime) return a.lastWriteTime < b.lastWriteTime;
+            if (a.creationTime != b.creationTime) return a.creationTime < b.creationTime;
+            const std::wstring nameA = a.path.filename().wstring();
+            const std::wstring nameB = b.path.filename().wstring();
+            if (nameA.size() != nameB.size()) return nameA.size() < nameB.size();
+            return _wcsicmp(nameA.c_str(), nameB.c_str()) < 0;
+        });
+        const std::filesystem::path& kept = group[0].path;
+        for (size_t i = 1; i < group.size(); i++) {
+            duplicates.push_back({group[i].path, kept, group[i].size});
+            totalDuplicateBytes += group[i].size;
+        }
+    }
+
+    if (duplicates.empty()) {
+        contextMenuOpen = true;
+        resetCursorIdle(true);
+        MessageBoxW(active().hwnd, L"No duplicate images were found in this folder.",
+                L"Check for Duplicates", MB_OK | MB_ICONINFORMATION);
+        contextMenuOpen = false;
+        resetCursorIdle(true);
+        return;
+    }
+
+    const std::wstring dupWord = (duplicates.size() == 1) ? L"duplicate image" : L"duplicate images";
+    const std::wstring grpWord = (duplicateGroups == 1) ? L"group" : L"groups";
+    const std::wstring prompt =
+            L"Found " + std::to_wstring(duplicates.size()) + L" " + dupWord +
+            L" across " + std::to_wstring(duplicateGroups) + L" " + grpWord +
+            L" (" + formatBytesWide(totalDuplicateBytes) + L").\n\n"
+            L"The oldest copy of each image will be kept.\n"
+            L"Send the " + std::to_wstring(duplicates.size()) + L" " + dupWord + L" to the Recycle Bin?";
+
+    contextMenuOpen = true;
+    resetCursorIdle(true);
+    const int answer = MessageBoxW(
+            active().hwnd, prompt.c_str(), L"Check for Duplicates",
+            MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2);
+    contextMenuOpen = false;
+    resetCursorIdle(true);
+    if (answer != IDYES) {
+        return;
+    }
+
+    // Stage 3: Send duplicates to Recycle Bin on a background thread with progress + Cancel.
+    if (thumbnailMode && !isThumbDirectory(thumbSelected) && thumbSelected < thumbFiles.size()) {
+        folderIndex.selectIndex(thumbSelected - thumbDirCount);
+    }
+
+    struct RecycledEvent {
+        std::filesystem::path path;
+        std::filesystem::path keptPath;
+        bool ok = false;
+        std::string error;
+    };
+
+    std::mutex delMutex;
+    std::vector<RecycledEvent> delEvents;
+    std::wstring delFilename;
+    std::atomic<size_t> delIndex{0};
+    std::atomic<bool> delDone{false};
+
+    transferInProgress = true;
+    moveCancelRequested.store(false, std::memory_order_relaxed);
+    resetCursorIdle(true);
+    openMoveProgressDialog(duplicates.size(), L"Deleting Duplicates");
+
+    std::thread delWorker([&]() {
+        for (size_t i = 0; i < duplicates.size(); i++) {
+            if (moveCancelRequested.load(std::memory_order_relaxed)) break;
+            delIndex.store(i, std::memory_order_relaxed);
+            {
+                const std::lock_guard<std::mutex> lock(delMutex);
+                delFilename = duplicates[i].path.filename().wstring();
+            }
+            std::string err;
+            const bool ok = recycleFileToBin(nullptr, duplicates[i].path, err);
+            {
+                const std::lock_guard<std::mutex> lock(delMutex);
+                delEvents.push_back({duplicates[i].path, duplicates[i].keptPath, ok, std::move(err)});
+            }
+        }
+        delDone.store(true, std::memory_order_release);
+    });
+
+    size_t delProcessed = 0;
+    int deletedCount = 0;
+    int failedCount = 0;
+    size_t lastDelDisp = static_cast<size_t>(-1);
+    int lastDelBar = -1;
+    std::filesystem::path replacementForCurrent;
+
+    for (;;) {
+        MSG msg{};
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            if (msg.message == WM_QUIT) {
+                requestCancelMoveTransfer();
+                continue;
+            }
+            if (moveProgressHwnd != nullptr && IsDialogMessageW(moveProgressHwnd, &msg)) continue;
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+
+        std::vector<RecycledEvent> batch;
+        std::wstring nameCopy;
+        {
+            const std::lock_guard<std::mutex> lock(delMutex);
+            batch.swap(delEvents);
+            nameCopy = delFilename;
+        }
+
+        bool thumbChanged = false;
+        for (const RecycledEvent& ev : batch) {
+            delProcessed++;
+            if (!ev.ok) {
+                failedCount++;
+                log(ev.error);
+                continue;
+            }
+            deletedCount++;
+            favorites.remove(ev.path);
+            if (folderIndex.removeFile(ev.path) && thumbnailMode) {
+                thumbChanged = true;
+            }
+            if (!thumbnailMode && !currentFilePath.empty() && pathsEqual(ev.path, currentFilePath)) {
+                replacementForCurrent = ev.keptPath;
+            }
+        }
+
+        if (thumbChanged && thumbnailMode) {
+            syncThumbFilesFromFolderIndex(std::nullopt, thumbDirCount + folderIndex.currentIndex());
+            ensureSelectedThumbVisible(active().viewportWidth, active().viewportHeight);
+            thumbQueueDirty = true;
+            thumbGridDirty = true;
+            starDirty = true;
+            renderSlot(active());
+        }
+
+        if (moveProgressHwnd != nullptr) {
+            const bool canceling = moveCancelRequested.load(std::memory_order_relaxed);
+            const size_t idx = delIndex.load(std::memory_order_relaxed);
+            if (!canceling && idx != lastDelDisp && idx < duplicates.size()) {
+                lastDelDisp = idx;
+                const std::wstring status = L"Deleting " + std::to_wstring(idx + 1) + L" of "
+                        + std::to_wstring(duplicates.size()) + L": " + nameCopy;
+                SetWindowTextW(moveProgressLabel, status.c_str());
+            }
+            const int barPos = static_cast<int>(delProcessed * 1000u);
+            if (barPos != lastDelBar) {
+                lastDelBar = barPos;
+                SendMessageW(moveProgressBar, PBM_SETPOS, static_cast<WPARAM>(barPos), 0);
+            }
+        }
+
+        if (delDone.load(std::memory_order_acquire)) {
+            const std::lock_guard<std::mutex> lock(delMutex);
+            if (delEvents.empty()) break;
+        }
+        MsgWaitForMultipleObjects(0, nullptr, FALSE, 15, QS_ALLINPUT);
+    }
+
+    if (delWorker.joinable()) delWorker.join();
+    const bool delCancelled = moveCancelRequested.load(std::memory_order_relaxed);
+    closeMoveProgressDialog();
+    transferInProgress = false;
+    folderWatcher.clearPending();
+    resetCursorIdle(true);
+
+    if (!thumbnailMode) {
+        if (!replacementForCurrent.empty()) {
+            const std::vector<std::filesystem::path> rem = folderIndex.allFiles();
+            bool loaded = false;
+            for (size_t i = 0; i < rem.size(); i++) {
+                if (pathsEqual(rem[i], replacementForCurrent)) {
+                    if (auto chosen = folderIndex.selectIndex(i);
+                        chosen.has_value() && loadImage(*chosen, !fullscreen, false)) {
+                        loaded = true;
+                        break;
+                    }
+                }
+            }
+            if (!loaded && !rem.empty()) {
+                if (auto chosen = folderIndex.selectIndex(folderIndex.currentIndex());
+                    chosen.has_value()) {
+                    loadImage(*chosen, !fullscreen, false);
+                }
+            }
+        } else {
+            prefetcher.requestNeighbors();
+            starDirty = true;
+            needsRender = true;
+        }
+    } else {
+        syncThumbFilesFromFolderIndex(std::nullopt, thumbDirCount + folderIndex.currentIndex());
+        ensureSelectedThumbVisible(active().viewportWidth, active().viewportHeight);
+        thumbQueueDirty = true;
+        thumbGridDirty = true;
+        starDirty = true;
+        needsRender = true;
+    }
+
+    if (active().hwnd != nullptr && IsWindow(active().hwnd)) {
+        SetForegroundWindow(active().hwnd);
+        SetFocus(active().hwnd);
+    }
+
+    log("Check for Duplicates: recycled " + std::to_string(deletedCount) + " duplicate(s)"
+            + (delCancelled ? " (canceled)" : "")
+            + (failedCount > 0 ? (" (" + std::to_string(failedCount) + " failed)") : ""));
 }
 
 LRESULT CALLBACK ownerWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {

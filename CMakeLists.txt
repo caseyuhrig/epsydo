@@ -81,6 +81,7 @@ target_link_libraries(epsydo PRIVATE
     shell32
     ole32
     comctl32
+    bcrypt
     advapi32
     dwmapi
     winmm
