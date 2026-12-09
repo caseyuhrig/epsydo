@@ -6,10 +6,31 @@
 #include <string>
 #include <vector>
 
-struct LoadedImage {
-    unsigned char* pixels = nullptr;
+struct AnimationFrame {
+    std::vector<uint8_t> rgba;
+    int delayMs = 100;
+};
+
+struct LoadedAnimation {
     int width = 0;
     int height = 0;
+    std::vector<AnimationFrame> frames;
+
+    bool isAnimated() const { return frames.size() > 1; }
+};
+
+struct LoadedImage {
+    enum class PixelAllocator {
+        Stbi,
+        WebP,
+        Malloc,
+    };
+
+    unsigned char* pixels = nullptr;
+    PixelAllocator allocator = PixelAllocator::Stbi;
+    int width = 0;
+    int height = 0;
+    std::optional<LoadedAnimation> animation;
     std::string error;
 
     LoadedImage() = default;
@@ -19,8 +40,14 @@ struct LoadedImage {
     LoadedImage& operator=(const LoadedImage&) = delete;
 
     LoadedImage(LoadedImage&& other) noexcept
-        : pixels(other.pixels), width(other.width), height(other.height), error(std::move(other.error)) {
+        : pixels(other.pixels),
+          allocator(other.allocator),
+          width(other.width),
+          height(other.height),
+          animation(std::move(other.animation)),
+          error(std::move(other.error)) {
         other.pixels = nullptr;
+        other.allocator = PixelAllocator::Stbi;
         other.width = 0;
         other.height = 0;
     }
@@ -29,10 +56,13 @@ struct LoadedImage {
         if (this != &other) {
             release();
             pixels = other.pixels;
+            allocator = other.allocator;
             width = other.width;
             height = other.height;
+            animation = std::move(other.animation);
             error = std::move(other.error);
             other.pixels = nullptr;
+            other.allocator = PixelAllocator::Stbi;
             other.width = 0;
             other.height = 0;
         }
@@ -46,8 +76,10 @@ std::filesystem::path pathFromUtf8(const std::string& utf8);
 std::string utf8FromPath(const std::filesystem::path& path);
 std::filesystem::path resolveFullPath(const std::filesystem::path& filePath);
 
-// Decodes any stb_image-supported file into tightly packed 4-channel RGBA8 pixels.
-LoadedImage decodeImageFile(const std::filesystem::path& filePath);
+// Decodes any supported image file (stb_image formats + WebP, with EXIF auto-orientation)
+// into tightly packed 4-channel RGBA8 pixels. When decodeAnimation is true, also decodes
+// all frames of animated GIF/WebP files into result.animation.
+LoadedImage decodeImageFile(const std::filesystem::path& filePath, bool decodeAnimation = false);
 
 // Resizes RGBA8 sRGB pixels using SIMD-accelerated stb_image_resize2 into a new tightly packed RGBA8 vector.
 std::vector<uint8_t> resizeRgbaSrgb(

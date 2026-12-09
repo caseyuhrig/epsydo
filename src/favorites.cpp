@@ -212,3 +212,32 @@ size_t FavoritesStore::removeBatch(const std::vector<std::filesystem::path>& pat
     }
     return removedKeys.size();
 }
+
+bool FavoritesStore::rename(const std::filesystem::path& oldPath, const std::filesystem::path& newPath) {
+    if (oldPath.empty() || newPath.empty() || lookup_.empty()) return false;
+    const std::string oldKey = normalizeKey(oldPath);
+    if (oldKey.empty()) return false;
+    const auto it = lookup_.find(oldKey);
+    if (it == lookup_.end()) return false;
+
+    const std::filesystem::path resolvedNew = resolveFullPath(newPath);
+    const std::string newKey = normalizeKey(resolvedNew);
+    lookup_.erase(it);
+    if (!newKey.empty()) {
+        lookup_.insert(newKey);
+    }
+    for (std::filesystem::path& item : ordered_) {
+        if (normalizeKey(item) == oldKey) {
+            item = resolvedNew;
+            break;
+        }
+    }
+    save();
+    std::error_code ec;
+    const auto mtime = std::filesystem::last_write_time(filePath(), ec);
+    if (!ec) {
+        lastWriteTime_ = mtime;
+        hasLastWriteTime_ = true;
+    }
+    return true;
+}

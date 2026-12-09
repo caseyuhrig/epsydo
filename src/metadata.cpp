@@ -784,6 +784,81 @@ void parseBmpMetadata(std::ifstream& file, ParsedMetadata& out) {
     }
 }
 
+void parseWebpMetadata(std::ifstream& file, ParsedMetadata& out) {
+    file.seekg(12, std::ios::beg);
+    out.formatDetails = "WebP";
+    bool isLossless = false;
+    bool isLossy = false;
+    bool hasAlpha = false;
+    bool hasAnim = false;
+    int frameCount = 0;
+
+    while (file.good()) {
+        uint8_t hdr[8];
+        if (!file.read(reinterpret_cast<char*>(hdr), 8)) break;
+        const std::string fourcc(reinterpret_cast<const char*>(hdr), 4);
+        const uint32_t chunkSize = readU32(hdr + 4, true);
+        const uint64_t paddedSize = static_cast<uint64_t>(chunkSize) + (chunkSize & 1u);
+
+        if (fourcc == "VP8 ") {
+            isLossy = true;
+            file.seekg(static_cast<std::streamoff>(paddedSize), std::ios::cur);
+        } else if (fourcc == "VP8L") {
+            isLossless = true;
+            file.seekg(static_cast<std::streamoff>(paddedSize), std::ios::cur);
+        } else if (fourcc == "VP8X" && chunkSize >= 10) {
+            uint8_t flags = 0;
+            if (file.read(reinterpret_cast<char*>(&flags), 1)) {
+                hasAlpha = (flags & 0x10) != 0;
+                hasAnim = (flags & 0x02) != 0;
+            }
+            file.seekg(static_cast<std::streamoff>(paddedSize - 1), std::ios::cur);
+        } else if (fourcc == "ANMF") {
+            frameCount++;
+            file.seekg(static_cast<std::streamoff>(paddedSize), std::ios::cur);
+        } else if (fourcc == "EXIF" && chunkSize > 0 && chunkSize <= 8u * 1024u * 1024u) {
+            std::vector<uint8_t> data(chunkSize);
+            if (file.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(chunkSize))) {
+                const uint8_t* tiffPtr = data.data();
+                size_t tiffLen = data.size();
+                if (tiffLen > 6 && std::memcmp(tiffPtr, "Exif\0\0", 6) == 0) {
+                    tiffPtr += 6;
+                    tiffLen -= 6;
+                }
+                parseTiffExif(tiffPtr, tiffLen, out);
+            }
+            if ((chunkSize & 1u) != 0) file.seekg(1, std::ios::cur);
+        } else if (fourcc == "XMP " && chunkSize > 0 && chunkSize <= 8u * 1024u * 1024u) {
+            std::string raw(chunkSize, '\0');
+            if (file.read(raw.data(), static_cast<std::streamsize>(chunkSize))) {
+                out.xmpRaw = trimNullsAndWhitespace(raw);
+            }
+            if ((chunkSize & 1u) != 0) file.seekg(1, std::ios::cur);
+        } else {
+            file.seekg(static_cast<std::streamoff>(paddedSize), std::ios::cur);
+        }
+    }
+
+    std::string detail = "WebP";
+    std::vector<std::string> tags;
+    if (hasAnim) tags.push_back("Animated");
+    if (isLossless) tags.push_back("Lossless");
+    else if (isLossy) tags.push_back("Lossy");
+    if (hasAlpha) tags.push_back("Alpha");
+    if (!tags.empty()) {
+        detail += " (";
+        for (size_t i = 0; i < tags.size(); i++) {
+            if (i > 0) detail += ", ";
+            detail += tags[i];
+        }
+        detail += ")";
+    }
+    out.formatDetails = std::move(detail);
+    if (frameCount > 1) {
+        out.imageEntries.push_back({"Frames", std::to_string(frameCount)});
+    }
+}
+
 void appendKeyValueSection(std::ostringstream& ss, const char* title, const EntryList& entries) {
     if (entries.empty()) return;
     ss << "=== " << title << " ===\n";
@@ -838,6 +913,8 @@ std::string formatImageMetadataReport(
             parseJpegMetadata(file, parsed);
         } else if (got >= 6 && (std::memcmp(sig, "GIF87a", 6) == 0 || std::memcmp(sig, "GIF89a", 6) == 0)) {
             parseGifMetadata(file, sig, parsed);
+        } else if (got >= 12 && std::memcmp(sig, "RIFF", 4) == 0 && std::memcmp(sig + 8, "WEBP", 4) == 0) {
+            parseWebpMetadata(file, parsed);
         } else if (got >= 2 && sig[0] == 'B' && sig[1] == 'M') {
             parseBmpMetadata(file, parsed);
         } else if (got >= 4 && ((sig[0] == 'I' && sig[1] == 'I' && sig[2] == 42 && sig[3] == 0) ||

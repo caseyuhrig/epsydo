@@ -1,0 +1,27 @@
+// Translucent HUD / toast overlay quad with GPU-driven opacity fade.
+material {
+    name : hud,
+    shadingModel : unlit,
+    blending : transparent,
+    culling : none,
+    depthWrite : false,
+    depthCulling : false,
+    flipUV : false,
+    requires : [ uv0 ],
+    parameters : [
+        { type : sampler2d, name : overlay },
+        { type : float, name : opacity }
+    ]
+}
+
+fragment {
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        vec4 texel = texture(materialParams_overlay, getUV0());
+        float a = texel.a * clamp(materialParams.opacity, 0.0, 1.0);
+        if (a <= 0.002) {
+            discard;
+        }
+        material.baseColor = vec4(texel.rgb * a, a);
+    }
+}

@@ -16,9 +16,12 @@
 - **Borderless, flicker-free window** — opens images fitted to **80% of the monitor** (maintaining aspect ratio, centered) and cycles cleanly between **80% fit → Fullscreen → Actual Size (1:1)** via `F11` / `Alt+Enter`. Double-buffered window swaps and DWM VBlank sync eliminate resize stretch and taskbar button flicker.
 - **Instant folder browsing & live watching** — indexes folders asynchronously on a background thread using portable C++20 STL, monitors the open folder in real time (`ReadDirectoryChangesW`) to automatically pick up copied-in, renamed, or deleted images, sorts by **Last Modified** (newest first, default) or **Name** (natural sort), and pre-decodes adjacent images in the background.
 - **Fullscreen'ish mode** — monitor-sized borderless window with transparent margins outside the image's aspect ratio (never triggers OS-level exclusive fullscreen).
-- **Multi-threaded Thumbnail View & Folder Browsing** — single-draw-call Vulkan `SAMPLER_2D_ARRAY` grid (1,024 GPU slots with full-page+ lookahead) showing subfolders (antialiased folder outline + name) and images, with `Backspace` / mouse Back button / `Alt+Up` to go up a folder, 1 px black grid lines, 1 px selection highlight, `Cover` (fill-square) scaling, row/column-snapped window sizing, and a multi-threaded SIMD (`stb_image_resize2`) disk cache stored under `~/.epsydo/thumbs/<path>/<filename>.thumb.png`.
-- **Favorites & batch move** — press `Space` to flag/unflag images as favorites (stored in insertion order in `~/.epsydo/favorites.txt`, shown with a top-right yellow star in both Image View and Thumbnail View), and press `M` (or **Move Favorites**) to move the current folder's favorites in order to a chosen folder while preserving original modification timestamps.
-- **Image metadata viewer (`I`)** — opens a copy-pasteable system window displaying file details, PNG text/AI chunks (`tEXt`, `zTXt`, `iTXt`, `eXIf`), JPEG EXIF/GPS/XMP/`UserComment`, GIF comments, and BMP headers, updating live as you browse.
+- **Zoom, Pan, Rotate & Flip** — mouse-wheel zoom toward the cursor (`25%`–`1600%`), drag to pan when zoomed in, `0` / middle-click to reset, plus non-destructive rotate (`R` / `Shift+R`) and flip (`H` / `V`), and automatic **EXIF orientation** on JPEG photos.
+- **WebP & Animated GIF / WebP Playback** — native `libwebp` static & animated WebP decoding and smooth animated GIF playback with play/pause (`K`) and single-frame stepping (`,` / `.`).
+- **Multi-threaded Thumbnail View & Folder Browsing** — single-draw-call Vulkan `SAMPLER_2D_ARRAY` grid (1,024 GPU slots with full-page+ lookahead) showing subfolders and images, live thumbnail resizing (`Ctrl+Wheel` / `+` `-`), **Favorites-Only** filtering (`F`), `Backspace` / mouse Back button / `Alt+Up` to go up a folder, and a multi-threaded SIMD (`stb_image_resize2`) disk cache stored under `~/.epsydo/thumbs/<path>/<filename>.thumb.png`.
+- **Favorites, Batch Move & Fast Duplicate Cleanup** — press `Space` to flag favorites (`~/.epsydo/favorites.txt`), `[` / `]` to jump between favorites, `M` to move the current folder's favorites in order while preserving timestamps, and **Check for Duplicates** (multi-core SHA-256 + batched single-transaction Recycle Bin deletion, keeping the oldest copy).
+- **Slideshow, Persistent Settings & Status Overlay** — press `P` for Slideshow mode (configurable interval + shuffle), `Tab` to pin/unpin the minimal status pill (with automatic 1.5 s action toasts), `F2` to rename files inline, `Ctrl+C` / `Ctrl+Shift+C` to copy image/path, and automatic preference persistence in `~/.epsydo/settings.ini`.
+- **Image metadata viewer (`I`)** — opens a 1024×768 word-wrapped dark-mode-aware system window displaying file details, PNG text/AI chunks (`tEXt`, `zTXt`, `iTXt`, `eXIf`), JPEG/WebP EXIF/GPS/XMP/`UserComment`, GIF comments, and BMP headers, updating live as you browse.
 - **Auto-hiding cursor** — automatically hides the mouse pointer after 3 seconds of stillness over the image and restores it immediately on movement.
 - **Single standalone executable** — includes built-in `install` and `uninstall` commands with no external installer required.
 
@@ -69,13 +72,17 @@ You can also **drag and drop** an image file or folder directly onto the window.
 
 | Action | Behavior |
 | --- | --- |
-| **LMB Drag** (window background / tile) | Move window |
+| **LMB Drag** (Image View, not zoomed / Thumbnail background) | Move window |
+| **LMB Drag** (Image View, zoomed in) | Pan zoomed image |
+| **Mouse Wheel** (Image View) | Zoom in / out toward cursor (`25%`–`1600%`) |
+| **Middle-Click** (Image View) | Reset zoom & pan |
 | **Drag window edges or corners** | Resize window |
 | **Right-Click** | Open context menu |
 | **Mouse Wheel** (Thumbnail View) | Scroll thumbnail grid |
+| **Ctrl + Mouse Wheel** (Thumbnail View) | Resize thumbnail tiles (`96px`–`384px`) |
 | **Single-Click** (Thumbnail View) | Select thumbnail |
 | **Double-Click** (Thumbnail View) | Open selected image or subfolder |
-| **Mouse Back Button** (Thumbnail View) | Go up one folder |
+| **Mouse Back Button** | Go up one folder |
 
 ### Keyboard
 
@@ -85,18 +92,30 @@ You can also **drag and drop** an image file or folder directly onto the window.
 | `Up` / `Down` | — | Move selection up / down a row |
 | `PgUp` / `PgDn` | — | Jump up / down a page |
 | `Home` / `End` | — | Jump to first / last thumbnail |
+| `+` / `-` | Zoom in / out | Increase / decrease thumbnail size |
+| `0` | Reset zoom & pan | — |
+| `R` / `Shift+R` | Rotate 90° CW / CCW | — |
+| `H` / `V` | Flip horizontal / vertical | — |
+| `K` | Play / pause animated GIF or WebP | — |
+| `,` / `.` | Step animation backward / forward 1 frame | — |
+| `P` | Toggle Slideshow mode | Start Slideshow |
+| `Tab` | Pin / unpin status overlay HUD | Pin / unpin status overlay HUD |
+| `Ctrl+C` | Copy image pixels to clipboard | Copy selected image (or folder name) |
+| `Ctrl+Shift+C` | Copy full file path to clipboard | Copy selected item's full path |
+| `F2` | Rename current image | Rename selected image |
 | `I` | Toggle Image Info / Metadata window | Toggle Image Info / Metadata window |
 | `D` | Delete image to Windows Recycle Bin | Delete selected image to Recycle Bin |
 | `T` | Switch to Thumbnail View | Open selected image in Image View |
+| `F` | — | Toggle **Favorites Only** filter |
 | `S` | Cycle sort order (`Last Modified` / `Name`) | Cycle sort order (`Last Modified` / `Name`) |
 | `Space` | Toggle favorite (star indicator, `~/.epsydo/favorites.txt`) | Toggle favorite on selected thumbnail |
 | `[` / `]` | Previous / next favorite in current folder | Jump selection to previous / next favorite |
 | `M` | Move favorites to a chosen folder | Move favorites to a chosen folder |
 | `Enter` | — | Open selected image or subfolder |
-| `Backspace` / `Alt+Up` | — | Go up one folder (selects previous subfolder) |
+| `Backspace` / `Alt+Up` | Go up one folder | Go up one folder (selects previous subfolder) |
 | `Alt+Enter` / `F11` | Cycle size: 80% fit → Fullscreen → Actual Size | Open selected image in Fullscreen |
 | `B` | Toggle solid black / transparent background | — |
-| `Esc` | Exit fullscreen back to 80% fit | Return to Image View |
+| `Esc` | Stop slideshow / reset zoom / exit fullscreen | Return to Image View |
 | `Q` / `Alt+F4` | Quit | Quit |
 
 ### Right-Click Context Menu
@@ -122,7 +141,7 @@ You can also **drag and drop** an image file or folder directly onto the window.
 
 ## Supported Formats
 
-`PNG`, `JPG` / `JPEG`, `BMP`, `TGA`, `GIF`, `PSD`, `HDR`, `PIC`, `PNM`, `PGM`, `PPM` (via `stb_image`).
+`PNG`, `JPG` / `JPEG` (with EXIF auto-orientation), `WEBP` (static & animated via `libwebp`), `GIF` (static & animated), `BMP`, `TGA`, `PSD`, `HDR`, `PIC`, `PNM`, `PGM`, `PPM`.
 
 ---
 
@@ -132,7 +151,7 @@ You can also **drag and drop** an image file or folder directly onto the window.
 
 - **Visual Studio** (2022 or newer with Desktop development with C++)
 - **CMake 3.24+**
-- **[vcpkg](https://github.com/microsoft/vcpkg)** with the `VCPKG_ROOT` environment variable set to your vcpkg directory (`glfw3` and `stb` are installed automatically via `vcpkg.json`)
+- **[vcpkg](https://github.com/microsoft/vcpkg)** with the `VCPKG_ROOT` environment variable set to your vcpkg directory (`glfw3`, `stb`, and `libwebp` are installed automatically via `vcpkg.json`)
 
 Google Filament (`v1.81.1`) is downloaded automatically by CMake via `FetchContent` on the first configure (or set `FILAMENT_ROOT` to reuse an existing Filament Windows SDK).
 

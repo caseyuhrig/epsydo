@@ -60,6 +60,7 @@ enum class MenuAction {
     CopyPath,
     CopyImage,
     OpenFolder,
+    Rename,
     ImageInfo,
     Delete,
     CheckDuplicates,
@@ -67,12 +68,26 @@ enum class MenuAction {
     PrevFavorite,
     NextFavorite,
     MoveFavorites,
+    FavoritesFilter,
     Thumbnails,
     ParentFolder,
     SizeFit80,
     SizeFullscreen,
     SizeActual,
+    ResetZoom,
+    RotateCW,
+    RotateCCW,
+    FlipHorizontal,
+    FlipVertical,
     BlackBackground,
+    ToggleHud,
+    AnimPlayPause,
+    SlideshowToggle,
+    SlideshowInterval2s,
+    SlideshowInterval4s,
+    SlideshowInterval6s,
+    SlideshowInterval10s,
+    SlideshowShuffle,
     SortLastModified,
     SortName,
     Quit,
@@ -84,6 +99,7 @@ struct ContextMenuState {
     bool infoOpen = false;
     bool isFavorite = false;
     bool hasFolderFavorites = false;
+    bool favoritesFilterActive = false;
     bool hasThumbItems = false;
     bool hasFolderImages = false;
     bool canCheckDuplicates = false;
@@ -91,6 +107,14 @@ struct ContextMenuState {
     bool hasParentFolder = false;
     bool blackBackgroundEnabled = false;
     bool blackBackgroundChecked = false;
+    bool isZoomed = false;
+    bool canTransform = false;
+    bool hudPinned = false;
+    bool isAnimated = false;
+    bool animPaused = false;
+    bool slideshowActive = false;
+    int slideshowIntervalMs = 4000;
+    bool slideshowShuffle = false;
     int activeSizeMode = 0;  // 0 = Fit80, 1 = Fullscreen, 2 = Actual
     int activeSortMode = 0;  // 0 = LastModified, 1 = Name
 };
@@ -98,6 +122,7 @@ struct ContextMenuState {
 struct WindowHostCallbacks {
     std::function<bool()> isMonitorBackdropActive;
     std::function<bool()> isThumbnailMode;
+    std::function<bool()> isImageZoomed;
     std::function<bool()> isTransferInProgress;
     std::function<int(int clientX, int clientY)> hitTestThumbnail;
     std::function<void()> onCloseRequested;
@@ -136,6 +161,9 @@ bool copyRgbaImageToClipboard(GLFWwindow* window, const uint8_t* rgba, int width
 void revealInFileManager(const std::filesystem::path& filePath);
 std::optional<std::filesystem::path> pickFolderDialog(
         GLFWwindow* ownerWindow, const std::string& title, const std::string& okButtonLabel);
+std::optional<std::string> promptTextDialog(
+        GLFWwindow* ownerWindow, const std::string& title, const std::string& label,
+        const std::string& initialText, bool selectStemOnly);
 
 struct BatchRecycleCallbacks {
     const std::atomic<bool>* cancelRequested = nullptr;

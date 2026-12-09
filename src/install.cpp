@@ -23,8 +23,8 @@ constexpr wchar_t PROG_ID[] = L"epsydo.Image";
 constexpr wchar_t APP_KEY_NAME[] = L"epsydo";
 constexpr wchar_t CAPABILITIES_SUBKEY[] = L"Software\\epsydo\\Capabilities";
 
-constexpr std::array<const wchar_t*, 12> IMAGE_EXTENSIONS = {
-        L".png", L".jpg", L".jpeg", L".bmp", L".tga", L".gif",
+constexpr std::array<const wchar_t*, 13> IMAGE_EXTENSIONS = {
+        L".png", L".jpg", L".jpeg", L".webp", L".bmp", L".tga", L".gif",
         L".psd", L".hdr", L".pic", L".pnm", L".pgm", L".ppm",
 };
 

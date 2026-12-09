@@ -26,11 +26,12 @@ if(NOT FILAMENT_ROOT)
 endif()
 
 find_package(glfw3 CONFIG REQUIRED)
+find_package(WebP CONFIG REQUIRED)
 find_path(STB_INCLUDE stb_image.h REQUIRED)
 find_program(MATC matc HINTS "${FILAMENT_ROOT}/bin" REQUIRED)
 
 set(MATERIAL_INCLUDES "")
-foreach(name image thumb_grid star)
+foreach(name image thumb_grid star hud)
     set(material_out "${CMAKE_CURRENT_BINARY_DIR}/${name}_material.inc")
     add_custom_command(
         OUTPUT "${material_out}"
@@ -62,6 +63,7 @@ add_executable(epsydo
     src/image_io.cpp
     src/install.cpp
     src/metadata.cpp
+    src/settings.cpp
     src/thumb_cache.cpp
     ${EPSYDO_PLATFORM_SOURCES}
     ${MATERIAL_INCLUDES}
@@ -71,6 +73,8 @@ target_include_directories(epsydo PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_include_directories(epsydo SYSTEM PRIVATE "${FILAMENT_ROOT}/include" "${STB_INCLUDE}")
 target_link_libraries(epsydo PRIVATE
     glfw
+    WebP::webp
+    WebP::webpdemux
     filament
     backend
     filabridge

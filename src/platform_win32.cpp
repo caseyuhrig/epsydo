@@ -69,6 +69,26 @@ constexpr UINT CMD_QUIT = 1017;
 constexpr UINT CMD_BLACK_BACKGROUND = 1018;
 constexpr UINT CMD_PARENT_FOLDER = 1019;
 constexpr UINT CMD_CHECK_DUPLICATES = 1020;
+constexpr UINT CMD_RENAME = 1021;
+constexpr UINT CMD_FAVORITES_FILTER = 1022;
+constexpr UINT CMD_RESET_ZOOM = 1023;
+constexpr UINT CMD_ROTATE_CW = 1024;
+constexpr UINT CMD_ROTATE_CCW = 1025;
+constexpr UINT CMD_FLIP_H = 1026;
+constexpr UINT CMD_FLIP_V = 1027;
+constexpr UINT CMD_TOGGLE_HUD = 1028;
+constexpr UINT CMD_ANIM_PLAY_PAUSE = 1029;
+constexpr UINT CMD_SLIDESHOW_TOGGLE = 1030;
+constexpr UINT CMD_SLIDESHOW_2S = 1031;
+constexpr UINT CMD_SLIDESHOW_4S = 1032;
+constexpr UINT CMD_SLIDESHOW_6S = 1033;
+constexpr UINT CMD_SLIDESHOW_10S = 1034;
+constexpr UINT CMD_SLIDESHOW_SHUFFLE = 1035;
+
+constexpr wchar_t RENAME_DIALOG_CLASS[] = L"epsydo_rename_dialog";
+constexpr int ID_RENAME_EDIT = 2101;
+constexpr int ID_RENAME_OK = 2102;
+constexpr int ID_RENAME_CANCEL = 2103;
 
 bool gHasInheritedStderr = false;
 void (*gFatalCallback)(const char*) = nullptr;
@@ -515,6 +535,207 @@ std::optional<std::filesystem::path> pickFolderDialog(
         CoUninitialize();
     }
     return selected;
+}
+
+namespace {
+
+struct RenameDialogState {
+    HWND editHwnd = nullptr;
+    WNDPROC origEditProc = nullptr;
+    bool accepted = false;
+    bool done = false;
+    std::wstring resultText;
+};
+
+LRESULT CALLBACK renameEditSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    auto* state = reinterpret_cast<RenameDialogState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (msg == WM_KEYDOWN) {
+        if (wParam == VK_RETURN && state != nullptr) {
+            SendMessageW(GetParent(hwnd), WM_COMMAND, MAKEWPARAM(ID_RENAME_OK, BN_CLICKED), 0);
+            return 0;
+        }
+        if (wParam == VK_ESCAPE && state != nullptr) {
+            SendMessageW(GetParent(hwnd), WM_COMMAND, MAKEWPARAM(ID_RENAME_CANCEL, BN_CLICKED), 0);
+            return 0;
+        }
+    }
+    if (msg == WM_CHAR && (wParam == '\r' || wParam == 27)) {
+        return 0;
+    }
+    if (state != nullptr && state->origEditProc != nullptr) {
+        return CallWindowProcW(state->origEditProc, hwnd, msg, wParam, lParam);
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+LRESULT CALLBACK renameDialogProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    auto* state = reinterpret_cast<RenameDialogState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (msg == WM_COMMAND && state != nullptr) {
+        const WORD id = LOWORD(wParam);
+        if (id == ID_RENAME_OK || id == IDOK) {
+            if (state->editHwnd != nullptr) {
+                const int len = GetWindowTextLengthW(state->editHwnd);
+                std::wstring buf(static_cast<size_t>(std::max(0, len)) + 1u, L'\0');
+                if (len > 0) {
+                    GetWindowTextW(state->editHwnd, buf.data(), len + 1);
+                    buf.resize(static_cast<size_t>(len));
+                } else {
+                    buf.clear();
+                }
+                state->resultText = std::move(buf);
+            }
+            state->accepted = true;
+            state->done = true;
+            return 0;
+        }
+        if (id == ID_RENAME_CANCEL || id == IDCANCEL) {
+            state->accepted = false;
+            state->done = true;
+            return 0;
+        }
+    }
+    if (msg == WM_CLOSE && state != nullptr) {
+        state->accepted = false;
+        state->done = true;
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+}  // namespace
+
+std::optional<std::string> promptTextDialog(
+        GLFWwindow* ownerWindow, const std::string& title, const std::string& label,
+        const std::string& initialText, const bool selectStemOnly) {
+    HINSTANCE instance = GetModuleHandleW(nullptr);
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = renameDialogProc;
+    wc.hInstance = instance;
+    wc.hCursor = LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_ARROW));
+    wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1);
+    wc.lpszClassName = RENAME_DIALOG_CLASS;
+    RegisterClassExW(&wc);
+
+    HWND ownerHwnd = hwndOf(ownerWindow);
+    constexpr int DLG_W = 460;
+    constexpr int DLG_H = 154;
+    int dlgX = CW_USEDEFAULT;
+    int dlgY = CW_USEDEFAULT;
+    if (ownerHwnd != nullptr) {
+        RECT rc{};
+        if (GetWindowRect(ownerHwnd, &rc)) {
+            dlgX = rc.left + ((rc.right - rc.left) - DLG_W) / 2;
+            dlgY = rc.top + ((rc.bottom - rc.top) - DLG_H) / 2;
+        }
+    }
+
+    const std::wstring wTitle = utf8ToWide(title);
+    const std::wstring wLabel = utf8ToWide(label);
+    const std::wstring wInitial = utf8ToWide(initialText);
+
+    HWND dlg = CreateWindowExW(
+            WS_EX_DLGMODALFRAME,
+            RENAME_DIALOG_CLASS,
+            wTitle.c_str(),
+            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
+            dlgX, dlgY, DLG_W, DLG_H,
+            ownerHwnd,
+            nullptr,
+            instance,
+            nullptr);
+    if (dlg == nullptr) return std::nullopt;
+
+    RenameDialogState state;
+    SetWindowLongPtrW(dlg, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&state));
+
+    HDC hdc = GetDC(dlg);
+    const int dpi = hdc != nullptr ? GetDeviceCaps(hdc, LOGPIXELSY) : 96;
+    if (hdc != nullptr) ReleaseDC(dlg, hdc);
+    HFONT font = CreateFontW(
+            -MulDiv(9, dpi, 72), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+            CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+
+    RECT client{};
+    GetClientRect(dlg, &client);
+    const int cw = client.right - client.left;
+    const int pad = 14;
+
+    HWND lbl = CreateWindowExW(
+            0, L"STATIC", wLabel.c_str(),
+            WS_CHILD | WS_VISIBLE | SS_LEFT,
+            pad, 12, cw - pad * 2, 18,
+            dlg, nullptr, instance, nullptr);
+
+    state.editHwnd = CreateWindowExW(
+            WS_EX_CLIENTEDGE, L"EDIT", wInitial.c_str(),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
+            pad, 36, cw - pad * 2, 26,
+            dlg, reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_RENAME_EDIT)), instance, nullptr);
+
+    constexpr int BTN_W = 88;
+    constexpr int BTN_H = 28;
+    HWND okBtn = CreateWindowExW(
+            0, L"BUTTON", L"Rename",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
+            cw - pad - BTN_W * 2 - 8, 76, BTN_W, BTN_H,
+            dlg, reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_RENAME_OK)), instance, nullptr);
+
+    HWND cancelBtn = CreateWindowExW(
+            0, L"BUTTON", L"Cancel",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+            cw - pad - BTN_W, 76, BTN_W, BTN_H,
+            dlg, reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_RENAME_CANCEL)), instance, nullptr);
+
+    if (font != nullptr) {
+        if (lbl) SendMessageW(lbl, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+        if (state.editHwnd) SendMessageW(state.editHwnd, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+        if (okBtn) SendMessageW(okBtn, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+        if (cancelBtn) SendMessageW(cancelBtn, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+    }
+
+    if (state.editHwnd != nullptr) {
+        SetWindowLongPtrW(state.editHwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&state));
+        state.origEditProc = reinterpret_cast<WNDPROC>(
+                SetWindowLongPtrW(state.editHwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(renameEditSubclassProc)));
+        size_t selEnd = wInitial.size();
+        if (selectStemOnly) {
+            const size_t dot = wInitial.rfind(L'.');
+            if (dot != std::wstring::npos && dot > 0) {
+                selEnd = dot;
+            }
+        }
+        SendMessageW(state.editHwnd, EM_SETSEL, 0, static_cast<LPARAM>(selEnd));
+    }
+
+    if (ownerHwnd != nullptr) EnableWindow(ownerHwnd, FALSE);
+    ShowWindow(dlg, SW_SHOWNORMAL);
+    UpdateWindow(dlg);
+    SetForegroundWindow(dlg);
+    if (state.editHwnd != nullptr) SetFocus(state.editHwnd);
+
+    MSG msg{};
+    while (!state.done && GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        if (IsDialogMessageW(dlg, &msg)) continue;
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+
+    if (state.editHwnd != nullptr && state.origEditProc != nullptr) {
+        SetWindowLongPtrW(state.editHwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(state.origEditProc));
+    }
+    if (ownerHwnd != nullptr) {
+        EnableWindow(ownerHwnd, TRUE);
+        SetForegroundWindow(ownerHwnd);
+        SetFocus(ownerHwnd);
+    }
+    DestroyWindow(dlg);
+    if (font != nullptr) DeleteObject(font);
+    UnregisterClassW(RENAME_DIALOG_CLASS, instance);
+
+    if (!state.accepted) return std::nullopt;
+    return wideToUtf8(state.resultText);
 }
 
 MoveFileOutcome moveFilePreservingTimestamps(
@@ -1120,7 +1341,6 @@ void drawCenteredTextOnRgba(
         rgba[i * 4 + 0] = bgra[i * 4 + 2];
         rgba[i * 4 + 1] = bgra[i * 4 + 1];
         rgba[i * 4 + 2] = bgra[i * 4 + 0];
-        rgba[i * 4 + 3] = 255;
     }
 
     DeleteObject(bmp);
@@ -1423,6 +1643,9 @@ struct WindowHost::Impl {
                 return HTCLIENT;
             }
             return HTCAPTION;
+        }
+        if (gActiveHost != nullptr && gActiveHost->cb.isImageZoomed && gActiveHost->cb.isImageZoomed()) {
+            return HTCLIENT;
         }
         return HTCAPTION;
     }
@@ -1865,26 +2088,37 @@ MenuAction WindowHost::showContextMenu(
     const UINT favFlags = MF_STRING | (s.hasImage ? MF_ENABLED : MF_GRAYED) |
             (s.isFavorite ? MF_CHECKED : MF_UNCHECKED);
     const UINT folderFavFlags = MF_STRING | (s.hasFolderFavorites ? MF_ENABLED : MF_GRAYED);
+    const UINT favFilterFlags = MF_STRING |
+            ((s.thumbnailMode && (s.hasFolderFavorites || s.favoritesFilterActive)) ? MF_ENABLED : MF_GRAYED) |
+            (s.favoritesFilterActive ? MF_CHECKED : MF_UNCHECKED);
     const UINT checkDupFlags = MF_STRING | (s.canCheckDuplicates ? MF_ENABLED : MF_GRAYED);
     const UINT thumbFlags = MF_STRING | (s.hasThumbItems ? MF_ENABLED : MF_GRAYED) |
             (s.thumbnailMode ? MF_CHECKED : MF_UNCHECKED);
     const UINT parentFlags = MF_STRING | (s.hasParentFolder ? MF_ENABLED : MF_GRAYED);
     const UINT blackBgFlags = MF_STRING | (s.blackBackgroundEnabled ? MF_ENABLED : MF_GRAYED) |
             (s.blackBackgroundChecked ? MF_CHECKED : MF_UNCHECKED);
+    const UINT hudFlags = MF_STRING | (s.hudPinned ? MF_CHECKED : MF_UNCHECKED);
     const UINT sizePopupFlags = MF_POPUP | (s.hasFolderImages ? MF_ENABLED : MF_GRAYED);
+    const UINT transformPopupFlags = MF_POPUP | (s.canTransform ? MF_ENABLED : MF_GRAYED);
+    const UINT slideshowPopupFlags = MF_POPUP | (s.hasFolderImages ? MF_ENABLED : MF_GRAYED);
+    const UINT resetZoomFlags = MF_STRING | (s.isZoomed ? MF_ENABLED : MF_GRAYED);
 
     const UINT activeSizeCmd = (s.activeSizeMode == 1)
             ? CMD_SIZE_FULLSCREEN
             : (s.activeSizeMode == 2 ? CMD_SIZE_ACTUAL : CMD_SIZE_FIT80);
     const UINT activeSortCmd = (s.activeSortMode == 0) ? CMD_SORT_LAST_MODIFIED : CMD_SORT_NAME;
+    const UINT activeIntervalCmd = (s.slideshowIntervalMs <= 2500) ? CMD_SLIDESHOW_2S
+            : (s.slideshowIntervalMs <= 5000 ? CMD_SLIDESHOW_4S
+            : (s.slideshowIntervalMs <= 8000 ? CMD_SLIDESHOW_6S : CMD_SLIDESHOW_10S));
 
     HMENU menu = CreatePopupMenu();
     if (menu == nullptr) return MenuAction::None;
 
     AppendMenuW(menu, itemFlags, CMD_COPY_FILENAME, L"Copy Filename");
-    AppendMenuW(menu, itemFlags, CMD_COPY_PATH, L"Copy Path");
-    AppendMenuW(menu, fileFlags, CMD_COPY_IMAGE, L"Copy Image");
+    AppendMenuW(menu, itemFlags, CMD_COPY_PATH, L"Copy Path\tCtrl+Shift+C");
+    AppendMenuW(menu, fileFlags, CMD_COPY_IMAGE, L"Copy Image\tCtrl+C");
     AppendMenuW(menu, itemFlags, CMD_OPEN_FOLDER, L"Open Folder");
+    AppendMenuW(menu, fileFlags, CMD_RENAME, L"Rename...\tF2");
     AppendMenuW(menu, infoFlags, CMD_IMAGE_INFO, L"Image Info\tI");
     AppendMenuW(menu, fileFlags, CMD_DELETE, L"Delete\tD");
     AppendMenuW(menu, checkDupFlags, CMD_CHECK_DUPLICATES, L"Check for Duplicates");
@@ -1892,6 +2126,7 @@ MenuAction WindowHost::showContextMenu(
     AppendMenuW(menu, favFlags, CMD_TOGGLE_FAVORITE, L"Favorite\tSpace");
     AppendMenuW(menu, folderFavFlags, CMD_PREV_FAVORITE, L"Previous Favorite\t[");
     AppendMenuW(menu, folderFavFlags, CMD_NEXT_FAVORITE, L"Next Favorite\t]");
+    AppendMenuW(menu, favFilterFlags, CMD_FAVORITES_FILTER, L"Favorites Only\tF");
     AppendMenuW(menu, folderFavFlags, CMD_MOVE_FAVORITES, L"Move Favorites\tM");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, thumbFlags, CMD_THUMBNAILS, L"Thumbnails\tT");
@@ -1900,6 +2135,8 @@ MenuAction WindowHost::showContextMenu(
         AppendMenuW(sizeMenu, MF_STRING, CMD_SIZE_FIT80, L"Fit 80%");
         AppendMenuW(sizeMenu, MF_STRING, CMD_SIZE_FULLSCREEN, L"Fullscreen");
         AppendMenuW(sizeMenu, MF_STRING, CMD_SIZE_ACTUAL, L"Actual Size");
+        AppendMenuW(sizeMenu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(sizeMenu, resetZoomFlags, CMD_RESET_ZOOM, L"Reset Zoom\t0");
         if (!s.thumbnailMode) {
             CheckMenuRadioItem(sizeMenu, CMD_SIZE_FIT80, CMD_SIZE_ACTUAL, activeSizeCmd, MF_BYCOMMAND);
         }
@@ -1907,7 +2144,38 @@ MenuAction WindowHost::showContextMenu(
             DestroyMenu(sizeMenu);
         }
     }
+    if (HMENU transformMenu = CreatePopupMenu()) {
+        AppendMenuW(transformMenu, MF_STRING, CMD_ROTATE_CW, L"Rotate 90\x00B0 CW\tR");
+        AppendMenuW(transformMenu, MF_STRING, CMD_ROTATE_CCW, L"Rotate 90\x00B0 CCW\tShift+R");
+        AppendMenuW(transformMenu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(transformMenu, MF_STRING, CMD_FLIP_H, L"Flip Horizontal\tH");
+        AppendMenuW(transformMenu, MF_STRING, CMD_FLIP_V, L"Flip Vertical\tV");
+        if (!AppendMenuW(menu, transformPopupFlags, reinterpret_cast<UINT_PTR>(transformMenu), L"Transform")) {
+            DestroyMenu(transformMenu);
+        }
+    }
+    if (s.isAnimated && !s.thumbnailMode) {
+        AppendMenuW(menu, MF_STRING, CMD_ANIM_PLAY_PAUSE,
+                s.animPaused ? L"Resume Animation\tK" : L"Pause Animation\tK");
+    }
+    if (HMENU slideMenu = CreatePopupMenu()) {
+        AppendMenuW(slideMenu, MF_STRING | (s.slideshowActive ? MF_CHECKED : MF_UNCHECKED),
+                CMD_SLIDESHOW_TOGGLE, s.slideshowActive ? L"Stop Slideshow\tP" : L"Start Slideshow\tP");
+        AppendMenuW(slideMenu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(slideMenu, MF_STRING, CMD_SLIDESHOW_2S, L"2 Seconds");
+        AppendMenuW(slideMenu, MF_STRING, CMD_SLIDESHOW_4S, L"4 Seconds");
+        AppendMenuW(slideMenu, MF_STRING, CMD_SLIDESHOW_6S, L"6 Seconds");
+        AppendMenuW(slideMenu, MF_STRING, CMD_SLIDESHOW_10S, L"10 Seconds");
+        CheckMenuRadioItem(slideMenu, CMD_SLIDESHOW_2S, CMD_SLIDESHOW_10S, activeIntervalCmd, MF_BYCOMMAND);
+        AppendMenuW(slideMenu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(slideMenu, MF_STRING | (s.slideshowShuffle ? MF_CHECKED : MF_UNCHECKED),
+                CMD_SLIDESHOW_SHUFFLE, L"Shuffle");
+        if (!AppendMenuW(menu, slideshowPopupFlags, reinterpret_cast<UINT_PTR>(slideMenu), L"Slideshow\tP")) {
+            DestroyMenu(slideMenu);
+        }
+    }
     AppendMenuW(menu, blackBgFlags, CMD_BLACK_BACKGROUND, L"Black Background\tB");
+    AppendMenuW(menu, hudFlags, CMD_TOGGLE_HUD, L"Status Overlay\tTab");
     if (HMENU sortMenu = CreatePopupMenu()) {
         AppendMenuW(sortMenu, MF_STRING, CMD_SORT_LAST_MODIFIED, L"Last Modified");
         AppendMenuW(sortMenu, MF_STRING, CMD_SORT_NAME, L"Name");
@@ -1934,19 +2202,34 @@ MenuAction WindowHost::showContextMenu(
         case CMD_COPY_PATH: return MenuAction::CopyPath;
         case CMD_COPY_IMAGE: return MenuAction::CopyImage;
         case CMD_OPEN_FOLDER: return MenuAction::OpenFolder;
+        case CMD_RENAME: return MenuAction::Rename;
         case CMD_IMAGE_INFO: return MenuAction::ImageInfo;
         case CMD_DELETE: return MenuAction::Delete;
         case CMD_CHECK_DUPLICATES: return MenuAction::CheckDuplicates;
         case CMD_TOGGLE_FAVORITE: return MenuAction::ToggleFavorite;
         case CMD_PREV_FAVORITE: return MenuAction::PrevFavorite;
         case CMD_NEXT_FAVORITE: return MenuAction::NextFavorite;
+        case CMD_FAVORITES_FILTER: return MenuAction::FavoritesFilter;
         case CMD_MOVE_FAVORITES: return MenuAction::MoveFavorites;
         case CMD_THUMBNAILS: return MenuAction::Thumbnails;
         case CMD_PARENT_FOLDER: return MenuAction::ParentFolder;
         case CMD_SIZE_FIT80: return MenuAction::SizeFit80;
         case CMD_SIZE_FULLSCREEN: return MenuAction::SizeFullscreen;
         case CMD_SIZE_ACTUAL: return MenuAction::SizeActual;
+        case CMD_RESET_ZOOM: return MenuAction::ResetZoom;
+        case CMD_ROTATE_CW: return MenuAction::RotateCW;
+        case CMD_ROTATE_CCW: return MenuAction::RotateCCW;
+        case CMD_FLIP_H: return MenuAction::FlipHorizontal;
+        case CMD_FLIP_V: return MenuAction::FlipVertical;
         case CMD_BLACK_BACKGROUND: return MenuAction::BlackBackground;
+        case CMD_TOGGLE_HUD: return MenuAction::ToggleHud;
+        case CMD_ANIM_PLAY_PAUSE: return MenuAction::AnimPlayPause;
+        case CMD_SLIDESHOW_TOGGLE: return MenuAction::SlideshowToggle;
+        case CMD_SLIDESHOW_2S: return MenuAction::SlideshowInterval2s;
+        case CMD_SLIDESHOW_4S: return MenuAction::SlideshowInterval4s;
+        case CMD_SLIDESHOW_6S: return MenuAction::SlideshowInterval6s;
+        case CMD_SLIDESHOW_10S: return MenuAction::SlideshowInterval10s;
+        case CMD_SLIDESHOW_SHUFFLE: return MenuAction::SlideshowShuffle;
         case CMD_SORT_LAST_MODIFIED: return MenuAction::SortLastModified;
         case CMD_SORT_NAME: return MenuAction::SortName;
         case CMD_QUIT: return MenuAction::Quit;

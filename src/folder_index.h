@@ -72,6 +72,9 @@ public:
     // Removes a batch of files in a single O(N) pass. Returns the number of entries removed.
     size_t removeFiles(const std::vector<std::filesystem::path>& filePaths);
 
+    // Updates a renamed file in place (re-sorting cleanly and keeping it focused if selected).
+    bool renameFile(const std::filesystem::path& oldPath, const std::filesystem::path& newPath);
+
     // Re-scans the active directory on a background thread (e.g. after files moved in).
     void refresh(const std::optional<std::filesystem::path>& focusFile = std::nullopt);
 

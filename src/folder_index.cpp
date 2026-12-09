@@ -128,8 +128,8 @@ void FolderIndex::cancelAndJoinWorker() {
 
 bool FolderIndex::isSupportedImageExtension(const std::filesystem::path& filePath) {
     const std::string ext = lowerAsciiString(pathToUtf8(filePath.extension()));
-    static constexpr std::array<std::string_view, 12> SUPPORTED = {
-            ".png", ".jpg", ".jpeg", ".bmp", ".tga", ".gif",
+    static constexpr std::array<std::string_view, 13> SUPPORTED = {
+            ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tga", ".gif",
             ".psd", ".hdr", ".pic", ".pnm", ".pgm", ".ppm",
     };
     return std::find(SUPPORTED.begin(), SUPPORTED.end(), ext) != SUPPORTED.end();
@@ -456,6 +456,52 @@ size_t FolderIndex::removeFiles(const std::vector<std::filesystem::path>& filePa
         }
     }
     return removed;
+}
+
+bool FolderIndex::renameFile(const std::filesystem::path& oldPath, const std::filesystem::path& newPath) {
+    std::unique_lock<std::mutex> lock(mutex_);
+    readyCv_.wait(lock, [this]() { return ready_ || stopping_; });
+    if (stopping_ || entries_.empty() || directory_.empty()) return false;
+
+    const std::filesystem::path normOld = normalizePath(oldPath);
+    const std::filesystem::path normNew = normalizePath(newPath);
+    const std::filesystem::path oldDir = normalizeDirectoryPath(normOld.parent_path());
+    if (!sameDirectory(directory_, oldDir)) return false;
+
+    std::optional<std::filesystem::path> focusPath;
+    if (currentIndex_ < entries_.size()) {
+        focusPath = entries_[currentIndex_].path;
+    }
+
+    bool found = false;
+    for (size_t i = 0; i < entries_.size(); i++) {
+        if (sameFilename(entries_[i].path, normOld)) {
+            const bool wasFocused = (i == currentIndex_);
+            entries_[i].path = normNew;
+            entries_[i].filenameUtf8 = pathToUtf8(normNew.filename());
+            std::error_code mtimeEc;
+            const auto mtime = std::filesystem::last_write_time(normNew, mtimeEc);
+            if (!mtimeEc) {
+                entries_[i].lastWriteTime = mtime;
+                entries_[i].hasWriteTime = true;
+            }
+            if (wasFocused) focusPath = normNew;
+            found = true;
+            break;
+        }
+    }
+    if (!found) return false;
+
+    sortEntries(entries_, sortOrder_);
+    if (focusPath.has_value()) {
+        for (size_t i = 0; i < entries_.size(); i++) {
+            if (sameFilename(entries_[i].path, *focusPath)) {
+                currentIndex_ = i;
+                break;
+            }
+        }
+    }
+    return true;
 }
 
 void FolderIndex::refresh(const std::optional<std::filesystem::path>& focusFile) {

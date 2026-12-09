@@ -9,12 +9,22 @@
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include <stb_image_write.h>
 
+#include <webp/decode.h>
+#include <webp/demux.h>
+
 #include <algorithm>
 #include <atomic>
+#include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <string_view>
+#include <vector>
 
 namespace {
+
+constexpr size_t MAX_ANIMATION_BYTES = 256u * 1024u * 1024u;
+constexpr int MAX_ANIMATION_FRAMES = 600;
 
 FILE* openFilePortable(const std::filesystem::path& filePath, const char* mode) {
 #ifdef _WIN32
@@ -28,11 +38,321 @@ FILE* openFilePortable(const std::filesystem::path& filePath, const char* mode) 
 #endif
 }
 
+bool readAllBytes(const std::filesystem::path& filePath, std::vector<uint8_t>& out, const size_t maxBytes = 512u * 1024u * 1024u) {
+    out.clear();
+    FILE* file = openFilePortable(filePath, "rb");
+    if (file == nullptr) return false;
+    if (std::fseek(file, 0, SEEK_END) != 0) {
+        std::fclose(file);
+        return false;
+    }
+    const long long fileSize =
+#ifdef _WIN32
+            _ftelli64(file);
+#else
+            static_cast<long long>(std::ftell(file));
+#endif
+    if (fileSize <= 0 || static_cast<uint64_t>(fileSize) > maxBytes) {
+        std::fclose(file);
+        return false;
+    }
+    std::rewind(file);
+    out.resize(static_cast<size_t>(fileSize));
+    const size_t readBytes = std::fread(out.data(), 1, out.size(), file);
+    std::fclose(file);
+    out.resize(readBytes);
+    return !out.empty();
+}
+
 void writeChunkToFile(void* context, void* data, const int size) {
     auto* file = static_cast<FILE*>(context);
     if (file != nullptr && data != nullptr && size > 0) {
         std::fwrite(data, 1, static_cast<size_t>(size), file);
     }
+}
+
+bool isWebpHeader(const uint8_t* data, const size_t size) {
+    return size >= 12 &&
+           std::memcmp(data, "RIFF", 4) == 0 &&
+           std::memcmp(data + 8, "WEBP", 4) == 0;
+}
+
+bool isGifHeader(const uint8_t* data, const size_t size) {
+    return size >= 6 &&
+           (std::memcmp(data, "GIF87a", 6) == 0 || std::memcmp(data, "GIF89a", 6) == 0);
+}
+
+bool isJpegHeader(const uint8_t* data, const size_t size) {
+    return size >= 2 && data[0] == 0xFF && data[1] == 0xD8;
+}
+
+uint16_t readU16(const uint8_t* p, const bool le) {
+    return le ? static_cast<uint16_t>(p[0] | (static_cast<uint16_t>(p[1]) << 8))
+              : static_cast<uint16_t>((static_cast<uint16_t>(p[0]) << 8) | p[1]);
+}
+
+uint32_t readU32(const uint8_t* p, const bool le) {
+    return le ? (static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
+                 (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24))
+              : ((static_cast<uint32_t>(p[0]) << 24) | (static_cast<uint32_t>(p[1]) << 16) |
+                 (static_cast<uint32_t>(p[2]) << 8) | static_cast<uint32_t>(p[3]));
+}
+
+// Parses EXIF IFD0 Orientation tag (1..8) from a raw TIFF block. Returns 1 if absent/invalid.
+int readExifOrientationFromTiff(const uint8_t* tiff, const size_t len) {
+    if (tiff == nullptr || len < 8) return 1;
+    bool le = false;
+    if (tiff[0] == 'I' && tiff[1] == 'I' && readU16(tiff + 2, true) == 42) {
+        le = true;
+    } else if (tiff[0] == 'M' && tiff[1] == 'M' && readU16(tiff + 2, false) == 42) {
+        le = false;
+    } else {
+        return 1;
+    }
+    const uint32_t ifd0 = readU32(tiff + 4, le);
+    if (ifd0 + 2u > len) return 1;
+    const uint16_t count = readU16(tiff + ifd0, le);
+    for (uint16_t i = 0; i < count; i++) {
+        const size_t entry = static_cast<size_t>(ifd0) + 2u + static_cast<size_t>(i) * 12u;
+        if (entry + 12u > len) break;
+        const uint16_t tag = readU16(tiff + entry, le);
+        if (tag == 0x0112) {  // Orientation
+            const uint16_t type = readU16(tiff + entry + 2, le);
+            if (type == 3) {  // SHORT
+                const uint16_t val = readU16(tiff + entry + 8, le);
+                if (val >= 1 && val <= 8) return static_cast<int>(val);
+            }
+            break;
+        }
+    }
+    return 1;
+}
+
+// Scans JPEG APP1 segments for EXIF Orientation (1..8).
+int readJpegExifOrientation(const uint8_t* data, const size_t size) {
+    if (!isJpegHeader(data, size)) return 1;
+    size_t pos = 2;
+    while (pos + 4 <= size) {
+        if (data[pos] != 0xFF) break;
+        while (pos < size && data[pos] == 0xFF) pos++;
+        if (pos >= size) break;
+        const uint8_t marker = data[pos++];
+        if (marker == 0xD9 || marker == 0xDA) break;  // EOI or SOS
+        if (marker == 0x00 || marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7)) continue;
+        if (pos + 2 > size) break;
+        const uint16_t segLen = static_cast<uint16_t>((static_cast<uint16_t>(data[pos]) << 8) | data[pos + 1]);
+        if (segLen < 2 || pos + segLen > size) break;
+        if (marker == 0xE1 && segLen >= 16) {  // APP1
+            const uint8_t* payload = data + pos + 2;
+            const size_t payloadLen = static_cast<size_t>(segLen) - 2u;
+            if (payloadLen > 6 && std::memcmp(payload, "Exif\0\0", 6) == 0) {
+                const int orient = readExifOrientationFromTiff(payload + 6, payloadLen - 6);
+                if (orient >= 1 && orient <= 8) return orient;
+            }
+        }
+        pos += segLen;
+    }
+    return 1;
+}
+
+// Transforms RGBA8 pixels in-place according to EXIF Orientation (2..8).
+void applyExifOrientation(LoadedImage& img, const int orientation) {
+    if (orientation <= 1 || orientation > 8 || img.pixels == nullptr || img.width <= 0 || img.height <= 0) {
+        return;
+    }
+    const int srcW = img.width;
+    const int srcH = img.height;
+    const bool swapsDims = (orientation >= 5 && orientation <= 8);
+    const int dstW = swapsDims ? srcH : srcW;
+    const int dstH = swapsDims ? srcW : srcH;
+
+    const size_t byteCount = static_cast<size_t>(dstW) * static_cast<size_t>(dstH) * 4u;
+    auto* dst = static_cast<unsigned char*>(std::malloc(byteCount));
+    if (dst == nullptr) return;
+
+    const unsigned char* src = img.pixels;
+    for (int y = 0; y < srcH; y++) {
+        for (int x = 0; x < srcW; x++) {
+            int dx = x;
+            int dy = y;
+            switch (orientation) {
+                case 2: dx = srcW - 1 - x; dy = y; break;              // Flip H
+                case 3: dx = srcW - 1 - x; dy = srcH - 1 - y; break;   // Rotate 180
+                case 4: dx = x; dy = srcH - 1 - y; break;              // Flip V
+                case 5: dx = y; dy = x; break;                         // Transpose
+                case 6: dx = srcH - 1 - y; dy = x; break;              // Rotate 90 CW
+                case 7: dx = srcH - 1 - y; dy = srcW - 1 - x; break;   // Transverse
+                case 8: dx = y; dy = srcW - 1 - x; break;              // Rotate 90 CCW
+                default: break;
+            }
+            const size_t srcOff = (static_cast<size_t>(y) * static_cast<size_t>(srcW) + static_cast<size_t>(x)) * 4u;
+            const size_t dstOff = (static_cast<size_t>(dy) * static_cast<size_t>(dstW) + static_cast<size_t>(dx)) * 4u;
+            std::memcpy(dst + dstOff, src + srcOff, 4u);
+        }
+    }
+
+    img.release();
+    img.pixels = dst;
+    img.allocator = LoadedImage::PixelAllocator::Malloc;
+    img.width = dstW;
+    img.height = dstH;
+}
+
+LoadedImage decodeWebpBuffer(const uint8_t* data, const size_t size, const std::string& displayPath, const bool decodeAnimation) {
+    LoadedImage result;
+    WebPBitstreamFeatures features{};
+    if (WebPGetFeatures(data, size, &features) != VP8_STATUS_OK) {
+        result.error = "Could not parse WebP image: " + displayPath;
+        return result;
+    }
+
+    if (features.has_animation) {
+        WebPData webpData{data, size};
+        WebPAnimDecoderOptions opt;
+        WebPAnimDecoderOptionsInit(&opt);
+        opt.color_mode = MODE_RGBA;
+        opt.use_threads = 1;
+
+        WebPAnimDecoder* dec = WebPAnimDecoderNew(&webpData, &opt);
+        if (dec == nullptr) {
+            result.error = "Could not initialize WebP animation decoder: " + displayPath;
+            return result;
+        }
+
+        WebPAnimInfo animInfo{};
+        if (!WebPAnimDecoderGetInfo(dec, &animInfo) || animInfo.canvas_width == 0 || animInfo.canvas_height == 0) {
+            WebPAnimDecoderDelete(dec);
+            result.error = "Invalid WebP animation header: " + displayPath;
+            return result;
+        }
+
+        const int w = static_cast<int>(animInfo.canvas_width);
+        const int h = static_cast<int>(animInfo.canvas_height);
+        const size_t frameBytes = static_cast<size_t>(w) * static_cast<size_t>(h) * 4u;
+
+        LoadedAnimation anim;
+        anim.width = w;
+        anim.height = h;
+        int prevTimestamp = 0;
+        size_t totalAlloc = 0;
+        bool exceededLimit = false;
+
+        while (WebPAnimDecoderHasMoreFrames(dec)) {
+            uint8_t* buf = nullptr;
+            int timestamp = 0;
+            if (!WebPAnimDecoderGetNext(dec, &buf, &timestamp) || buf == nullptr) break;
+            const int delayMs = std::max(16, timestamp - prevTimestamp);
+            prevTimestamp = timestamp;
+
+            if (result.pixels == nullptr) {
+                result.pixels = static_cast<unsigned char*>(std::malloc(frameBytes));
+                if (result.pixels != nullptr) {
+                    std::memcpy(result.pixels, buf, frameBytes);
+                    result.allocator = LoadedImage::PixelAllocator::Malloc;
+                    result.width = w;
+                    result.height = h;
+                }
+                if (!decodeAnimation) {
+                    break;
+                }
+            }
+
+            if (decodeAnimation && !exceededLimit) {
+                if (static_cast<int>(anim.frames.size()) >= MAX_ANIMATION_FRAMES ||
+                    totalAlloc + frameBytes > MAX_ANIMATION_BYTES) {
+                    exceededLimit = true;
+                    anim.frames.clear();
+                    break;
+                }
+                AnimationFrame frame;
+                frame.rgba.assign(buf, buf + frameBytes);
+                frame.delayMs = delayMs;
+                anim.frames.push_back(std::move(frame));
+                totalAlloc += frameBytes;
+            }
+        }
+        WebPAnimDecoderDelete(dec);
+
+        if (result.pixels == nullptr) {
+            result.error = "Could not decode WebP animation frame: " + displayPath;
+            return result;
+        }
+        if (decodeAnimation && anim.frames.size() > 1) {
+            result.animation = std::move(anim);
+        }
+        return result;
+    }
+
+    int w = 0;
+    int h = 0;
+    uint8_t* rgba = WebPDecodeRGBA(data, size, &w, &h);
+    if (rgba == nullptr || w <= 0 || h <= 0) {
+        if (rgba != nullptr) WebPFree(rgba);
+        result.error = "Could not decode WebP image: " + displayPath;
+        return result;
+    }
+    result.pixels = rgba;
+    result.allocator = LoadedImage::PixelAllocator::WebP;
+    result.width = w;
+    result.height = h;
+    return result;
+}
+
+LoadedImage decodeGifBuffer(const uint8_t* data, const size_t size, const std::string& displayPath, const bool decodeAnimation) {
+    LoadedImage result;
+    if (decodeAnimation) {
+        int* delays = nullptr;
+        int w = 0;
+        int h = 0;
+        int frameCount = 0;
+        int comp = 0;
+        stbi_set_flip_vertically_on_load(false);
+        unsigned char* allFrames = stbi_load_gif_from_memory(
+                data, static_cast<int>(size), &delays, &w, &h, &frameCount, &comp, 4);
+        if (allFrames != nullptr && w > 0 && h > 0 && frameCount > 0) {
+            const size_t frameBytes = static_cast<size_t>(w) * static_cast<size_t>(h) * 4u;
+            result.pixels = static_cast<unsigned char*>(std::malloc(frameBytes));
+            if (result.pixels != nullptr) {
+                std::memcpy(result.pixels, allFrames, frameBytes);
+                result.allocator = LoadedImage::PixelAllocator::Malloc;
+                result.width = w;
+                result.height = h;
+            }
+            if (frameCount > 1 && frameCount <= MAX_ANIMATION_FRAMES &&
+                static_cast<uint64_t>(frameCount) * frameBytes <= MAX_ANIMATION_BYTES) {
+                LoadedAnimation anim;
+                anim.width = w;
+                anim.height = h;
+                anim.frames.reserve(static_cast<size_t>(frameCount));
+                for (int i = 0; i < frameCount; i++) {
+                    AnimationFrame f;
+                    const uint8_t* ptr = allFrames + static_cast<size_t>(i) * frameBytes;
+                    f.rgba.assign(ptr, ptr + frameBytes);
+                    const int rawDelay = (delays != nullptr) ? delays[i] : 100;
+                    f.delayMs = (rawDelay <= 10) ? 100 : rawDelay;
+                    anim.frames.push_back(std::move(f));
+                }
+                result.animation = std::move(anim);
+            }
+            stbi_image_free(allFrames);
+            if (delays != nullptr) stbi_image_free(delays);
+            if (result.pixels != nullptr) return result;
+        } else {
+            if (allFrames != nullptr) stbi_image_free(allFrames);
+            if (delays != nullptr) stbi_image_free(delays);
+        }
+    }
+
+    int channels = 0;
+    stbi_set_flip_vertically_on_load(false);
+    result.pixels = stbi_load_from_memory(data, static_cast<int>(size), &result.width, &result.height, &channels, 4);
+    result.allocator = LoadedImage::PixelAllocator::Stbi;
+    if (result.pixels == nullptr || result.width <= 0 || result.height <= 0) {
+        result.release();
+        const char* reason = stbi_failure_reason();
+        result.error = "Could not decode image " + displayPath + (reason ? (": " + std::string(reason)) : "");
+    }
+    return result;
 }
 
 std::atomic<uint64_t> tempFileCounter{0};
@@ -41,8 +361,19 @@ std::atomic<uint64_t> tempFileCounter{0};
 
 void LoadedImage::release() {
     if (pixels != nullptr) {
-        stbi_image_free(pixels);
+        switch (allocator) {
+            case PixelAllocator::Stbi:
+                stbi_image_free(pixels);
+                break;
+            case PixelAllocator::WebP:
+                WebPFree(pixels);
+                break;
+            case PixelAllocator::Malloc:
+                std::free(pixels);
+                break;
+        }
         pixels = nullptr;
+        allocator = PixelAllocator::Stbi;
     }
 }
 
@@ -66,26 +397,47 @@ std::filesystem::path resolveFullPath(const std::filesystem::path& filePath) {
     return filePath.lexically_normal();
 }
 
-LoadedImage decodeImageFile(const std::filesystem::path& filePath) {
+LoadedImage decodeImageFile(const std::filesystem::path& filePath, const bool decodeAnimation) {
     LoadedImage result;
     const std::string displayPath = utf8FromPath(filePath);
     if (filePath.empty()) {
         result.error = "Invalid file path";
         return result;
     }
-    FILE* file = openFilePortable(filePath, "rb");
-    if (file == nullptr) {
+
+    std::vector<uint8_t> bytes;
+    if (!readAllBytes(filePath, bytes)) {
         result.error = "Could not open file: " + displayPath;
         return result;
     }
+
+    if (isWebpHeader(bytes.data(), bytes.size())) {
+        return decodeWebpBuffer(bytes.data(), bytes.size(), displayPath, decodeAnimation);
+    }
+
+    if (isGifHeader(bytes.data(), bytes.size())) {
+        return decodeGifBuffer(bytes.data(), bytes.size(), displayPath, decodeAnimation);
+    }
+
+    int orientation = 1;
+    if (isJpegHeader(bytes.data(), bytes.size())) {
+        orientation = readJpegExifOrientation(bytes.data(), bytes.size());
+    }
+
     int channels = 0;
     stbi_set_flip_vertically_on_load(false);
-    result.pixels = stbi_load_from_file(file, &result.width, &result.height, &channels, 4);
-    std::fclose(file);
+    result.pixels = stbi_load_from_memory(
+            bytes.data(), static_cast<int>(bytes.size()), &result.width, &result.height, &channels, 4);
+    result.allocator = LoadedImage::PixelAllocator::Stbi;
     if (result.pixels == nullptr || result.width <= 0 || result.height <= 0) {
         result.release();
         const char* reason = stbi_failure_reason();
         result.error = "Could not decode image " + displayPath + (reason ? (": " + std::string(reason)) : "");
+        return result;
+    }
+
+    if (orientation >= 2 && orientation <= 8) {
+        applyExifOrientation(result, orientation);
     }
     return result;
 }
@@ -154,9 +506,42 @@ bool probeImageDimensions(const std::filesystem::path& filePath, int& width, int
     height = 0;
     channels = 0;
     if (filePath.empty()) return false;
+
     FILE* file = openFilePortable(filePath, "rb");
     if (file == nullptr) return false;
+
+    uint8_t header[64]{};
+    const size_t readHdr = std::fread(header, 1, sizeof(header), file);
+    if (isWebpHeader(header, readHdr)) {
+        std::fclose(file);
+        WebPBitstreamFeatures features{};
+        if (WebPGetFeatures(header, readHdr, &features) == VP8_STATUS_OK &&
+            features.width > 0 && features.height > 0) {
+            width = features.width;
+            height = features.height;
+            channels = features.has_alpha ? 4 : 3;
+            return true;
+        }
+        std::vector<uint8_t> bytes;
+        if (readAllBytes(filePath, bytes) && WebPGetInfo(bytes.data(), bytes.size(), &width, &height) != 0) {
+            channels = 4;
+            return width > 0 && height > 0;
+        }
+        return false;
+    }
+
+    std::rewind(file);
     const int ok = stbi_info_from_file(file, &width, &height, &channels);
+    if (ok != 0 && width > 0 && height > 0 && isJpegHeader(header, readHdr)) {
+        // Check first 64KB for EXIF Orientation so probed dimensions match auto-oriented pixels.
+        std::rewind(file);
+        std::vector<uint8_t> headBuf(65536);
+        const size_t got = std::fread(headBuf.data(), 1, headBuf.size(), file);
+        const int orient = readJpegExifOrientation(headBuf.data(), got);
+        if (orient >= 5 && orient <= 8) {
+            std::swap(width, height);
+        }
+    }
     std::fclose(file);
     return ok != 0 && width > 0 && height > 0;
 }

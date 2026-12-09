@@ -33,6 +33,7 @@
 #include "install.h"
 #include "metadata.h"
 #include "platform.h"
+#include "settings.h"
 #include "thumb_cache.h"
 
 #include <filament/Box.h>
@@ -77,6 +78,7 @@
 #include <fstream>
 #include <mutex>
 #include <optional>
+#include <random>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -101,6 +103,10 @@ constexpr uint8_t THUMB_GRID_MATERIAL[] = {
 
 constexpr uint8_t STAR_MATERIAL[] = {
 #include "star_material.inc"
+};
+
+constexpr uint8_t HUD_MATERIAL[] = {
+#include "hud_material.inc"
 };
 
 constexpr char LOG_FILENAME[] = "epsydo.log";
@@ -594,7 +600,7 @@ private:
                     if (alreadyCached) continue;
                 }
 
-                LoadedImage decoded = decodeImageFile(target);
+                LoadedImage decoded = decodeImageFile(target, /*decodeAnimation=*/true);
                 if (decoded.pixels == nullptr) continue;
 
                 const std::lock_guard<std::mutex> lock(mutex_);
@@ -694,9 +700,52 @@ struct ViewerApp {
     bool starInScene = false;
     bool starDirty = true;
 
+    // HUD / auto-fading toast pill overlay rendering resources.
+    filament::Material* hudMaterial = nullptr;
+    filament::MaterialInstance* hudMaterialInstance = nullptr;
+    filament::Texture* hudTexture = nullptr;
+    filament::VertexBuffer* hudVertexBuffer = nullptr;
+    filament::IndexBuffer* hudIndexBuffer = nullptr;
+    utils::Entity hudEntity;
+    bool hudBuilt = false;
+    bool hudInScene = false;
+    bool hudPinned = false;
+    std::string toastText;
+    std::chrono::steady_clock::time_point toastExpiresAt{};
+    std::string lastRenderedHudText;
+    int lastHudVpW = 0;
+    int lastHudVpH = 0;
+    float lastHudOpacity = -1.0f;
+
+    // Image view transform (Zoom & Pan + non-destructive Rotate & Flip).
+    double zoomLevel = 1.0;
+    double panPxX = 0.0;
+    double panPxY = 0.0;
+    bool panningImage = false;
+    double panLastCursorX = 0.0;
+    double panLastCursorY = 0.0;
+    int viewRotationQuad = 0;  // 0, 1, 2, 3 -> 0/90/180/270 deg CW
+    bool viewFlipH = false;
+    bool viewFlipV = false;
+
+    // Animated GIF / WebP playback state.
+    std::optional<LoadedAnimation> activeAnimation;
+    size_t animFrameIndex = 0;
+    bool animPaused = false;
+    std::chrono::steady_clock::time_point nextAnimFrameTime{};
+
+    // Slideshow state.
+    bool slideshowActive = false;
+    int slideshowIntervalMs = 4000;
+    bool slideshowShuffle = false;
+    std::chrono::steady_clock::time_point nextSlideshowTime{};
+    std::vector<std::filesystem::path> slideshowOrder;
+    size_t slideshowPos = 0;
+
     // Thumbnail mode state.
     ThumbLayout thumbLayout;
     bool thumbnailMode = false;
+    bool thumbFavoritesOnly = false;
     bool toggleThumbnailModeRequested = false;
     bool openSelectedThumbRequested = false;
     bool parentFolderRequested = false;
@@ -705,6 +754,23 @@ struct ViewerApp {
     bool moveFavoritesRequested = false;
     bool toggleInfoRequested = false;
     bool deleteRequested = false;
+    bool renameRequested = false;
+    bool copyImageRequested = false;
+    bool copyPathRequested = false;
+    bool toggleFavoritesFilterRequested = false;
+    bool toggleHudRequested = false;
+    bool toggleSlideshowRequested = false;
+    bool toggleAnimPauseRequested = false;
+    int pendingAnimFrameStep = 0;
+    bool resetZoomRequested = false;
+    int pendingRotateDelta = 0;
+    bool flipHRequested = false;
+    bool flipVRequested = false;
+    int pendingThumbSizeDelta = 0;
+    double pendingImageZoomFactor = 1.0;
+    double pendingImageZoomCursorX = 0.0;
+    double pendingImageZoomCursorY = 0.0;
+    bool hasPendingImageZoom = false;
 
     // Active background transfer/scan state.
     bool transferInProgress = false;
@@ -815,6 +881,695 @@ struct ViewerApp {
         return !thumbnailMode && !showingEmptyMessage && (fullscreen || blackBackground);
     }
 
+    int effectiveImageWidth() const {
+        return (viewRotationQuad % 2 != 0) ? imageHeight : imageWidth;
+    }
+
+    int effectiveImageHeight() const {
+        return (viewRotationQuad % 2 != 0) ? imageWidth : imageHeight;
+    }
+
+    bool isImageZoomed() const {
+        return !thumbnailMode && !showingEmptyMessage && hasLoadedImage && zoomLevel > 1.001;
+    }
+
+    void resetImageTransform() {
+        zoomLevel = 1.0;
+        panPxX = 0.0;
+        panPxY = 0.0;
+        panningImage = false;
+        viewRotationQuad = 0;
+        viewFlipH = false;
+        viewFlipV = false;
+    }
+
+    void saveSettings() const {
+        AppSettings s;
+        s.sortOrder = (folderIndex.sortOrder() == FolderSortOrder::Name) ? 1 : 0;
+        s.thumbCellSize = thumbLayout.cellSize;
+        s.viewSizeMode = (viewSizeMode == ViewSizeMode::Fullscreen) ? 1
+                : (viewSizeMode == ViewSizeMode::Actual ? 2 : 0);
+        s.blackBackground = blackBackground;
+        s.slideshowIntervalMs = slideshowIntervalMs;
+        s.slideshowShuffle = slideshowShuffle;
+        s.hudPinned = hudPinned;
+        SettingsStore::save(s);
+    }
+
+    void showToast(const std::string& text, const int durationMs = 1500) {
+        if (text.empty()) return;
+        toastText = text;
+        toastExpiresAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(durationMs);
+        needsRender = true;
+    }
+
+    bool selectFolderIndexByPath(const std::filesystem::path& path) {
+        if (path.empty()) return false;
+        const std::vector<std::filesystem::path> files = folderIndex.allFiles();
+        for (size_t i = 0; i < files.size(); i++) {
+            if (pathsEqual(files[i], path)) {
+                folderIndex.selectIndex(i);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void stopSlideshow(const bool notify = false) {
+        if (!slideshowActive) return;
+        slideshowActive = false;
+        slideshowOrder.clear();
+        slideshowPos = 0;
+        if (notify) showToast("Slideshow: OFF");
+    }
+
+    void rebuildSlideshowOrder() {
+        slideshowOrder = folderIndex.allFiles();
+        slideshowPos = 0;
+        if (slideshowOrder.size() <= 1) return;
+        if (slideshowShuffle) {
+            std::random_device rd;
+            std::mt19937 rng(rd());
+            std::shuffle(slideshowOrder.begin(), slideshowOrder.end(), rng);
+            // Put current image first so the very next step advances cleanly to a new image.
+            for (size_t i = 0; i < slideshowOrder.size(); i++) {
+                if (pathsEqual(slideshowOrder[i], currentFilePath)) {
+                    std::swap(slideshowOrder[0], slideshowOrder[i]);
+                    break;
+                }
+            }
+        } else {
+            for (size_t i = 0; i < slideshowOrder.size(); i++) {
+                if (pathsEqual(slideshowOrder[i], currentFilePath)) {
+                    slideshowPos = i;
+                    break;
+                }
+            }
+        }
+    }
+
+    void toggleSlideshow() {
+        if (showingEmptyMessage) return;
+        if (slideshowActive) {
+            stopSlideshow(true);
+            return;
+        }
+        if (thumbnailMode) {
+            exitThumbnailModeAndOpenSelected();
+        }
+        if (folderIndex.imageCount() <= 1) {
+            showToast("Need at least 2 images for slideshow");
+            return;
+        }
+        slideshowActive = true;
+        rebuildSlideshowOrder();
+        nextSlideshowTime = std::chrono::steady_clock::now() + std::chrono::milliseconds(slideshowIntervalMs);
+        const int secs = std::max(1, slideshowIntervalMs / 1000);
+        showToast("Slideshow: ON (" + std::to_string(secs) + "s" + (slideshowShuffle ? ", Shuffle" : "") + ")");
+    }
+
+    void setSlideshowInterval(const int ms) {
+        slideshowIntervalMs = std::clamp(ms, 500, 60000);
+        if (slideshowActive) {
+            nextSlideshowTime = std::chrono::steady_clock::now() + std::chrono::milliseconds(slideshowIntervalMs);
+        }
+        saveSettings();
+        showToast("Slideshow interval: " + std::to_string(slideshowIntervalMs / 1000) + "s");
+    }
+
+    void toggleSlideshowShuffle() {
+        slideshowShuffle = !slideshowShuffle;
+        if (slideshowActive) {
+            rebuildSlideshowOrder();
+        }
+        saveSettings();
+        showToast(std::string("Slideshow shuffle: ") + (slideshowShuffle ? "ON" : "OFF"));
+    }
+
+    void advanceSlideshowIfDue() {
+        if (!slideshowActive || thumbnailMode || showingEmptyMessage || transferInProgress) return;
+        const auto now = std::chrono::steady_clock::now();
+        if (now < nextSlideshowTime) return;
+        nextSlideshowTime = now + std::chrono::milliseconds(slideshowIntervalMs);
+
+        if (slideshowShuffle) {
+            if (slideshowOrder.size() <= 1) {
+                rebuildSlideshowOrder();
+                if (slideshowOrder.size() <= 1) {
+                    stopSlideshow(false);
+                    return;
+                }
+            }
+            for (size_t attempt = 0; attempt < slideshowOrder.size(); attempt++) {
+                slideshowPos++;
+                if (slideshowPos >= slideshowOrder.size()) {
+                    rebuildSlideshowOrder();
+                    slideshowPos = (slideshowOrder.size() > 1) ? 1 : 0;
+                }
+                const std::filesystem::path& nextFile = slideshowOrder[slideshowPos];
+                if (selectFolderIndexByPath(nextFile) && loadImage(nextFile, !fullscreen, false)) {
+                    return;
+                }
+            }
+        } else {
+            navigateFolder(1);
+        }
+    }
+
+    void uploadAnimationFrame(const size_t frameIdx) {
+        if (!activeAnimation.has_value() || imageTexture == nullptr || engine == nullptr) return;
+        if (frameIdx >= activeAnimation->frames.size()) return;
+        const AnimationFrame& frame = activeAnimation->frames[frameIdx];
+        if (frame.rgba.empty()) return;
+
+        auto* copy = new std::vector<uint8_t>(frame.rgba);
+        filament::Texture::PixelBufferDescriptor buffer(
+                copy->data(),
+                copy->size(),
+                filament::Texture::Format::RGBA,
+                filament::Texture::Type::UBYTE,
+                [](void*, size_t, void* user) { delete static_cast<std::vector<uint8_t>*>(user); },
+                copy);
+        imageTexture->setImage(*engine, 0, std::move(buffer));
+        animFrameIndex = frameIdx;
+        needsRender = true;
+    }
+
+    void advanceAnimationIfDue() {
+        if (thumbnailMode || showingEmptyMessage || animPaused || !activeAnimation.has_value() ||
+            !activeAnimation->isAnimated()) {
+            return;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (now < nextAnimFrameTime) return;
+        const size_t nextIdx = (animFrameIndex + 1) % activeAnimation->frames.size();
+        uploadAnimationFrame(nextIdx);
+        const int delayMs = std::clamp(activeAnimation->frames[nextIdx].delayMs, 16, 10000);
+        nextAnimFrameTime = now + std::chrono::milliseconds(delayMs);
+    }
+
+    void toggleAnimPause() {
+        if (thumbnailMode || showingEmptyMessage || !activeAnimation.has_value() || !activeAnimation->isAnimated()) {
+            return;
+        }
+        animPaused = !animPaused;
+        if (!animPaused) {
+            const int delayMs = std::clamp(activeAnimation->frames[animFrameIndex].delayMs, 16, 10000);
+            nextAnimFrameTime = std::chrono::steady_clock::now() + std::chrono::milliseconds(delayMs);
+        }
+        showToast(animPaused ? "Animation: Paused" : "Animation: Playing");
+    }
+
+    void stepAnimationFrame(const int delta) {
+        if (delta == 0 || thumbnailMode || showingEmptyMessage ||
+            !activeAnimation.has_value() || !activeAnimation->isAnimated()) {
+            return;
+        }
+        animPaused = true;
+        const auto count = static_cast<std::ptrdiff_t>(activeAnimation->frames.size());
+        std::ptrdiff_t next = (static_cast<std::ptrdiff_t>(animFrameIndex) + delta) % count;
+        if (next < 0) next += count;
+        uploadAnimationFrame(static_cast<size_t>(next));
+        showToast("Frame " + std::to_string(next + 1) + " / " + std::to_string(count));
+    }
+
+    void activeImageViewportSize(const int fbWidth, const int fbHeight, int& vpLeft, int& vpTop, int& vpW, int& vpH) const {
+        if (useMonitorBackdropWindow()) {
+            if (blackBackground && zoomLevel > 1.001) {
+                vpLeft = 0;
+                vpTop = 0;
+                vpW = std::max(1, fullscreenMonitor.width);
+                vpH = std::max(1, fullscreenMonitor.height);
+                return;
+            }
+            const PixelRect fit = fittedImageRectInMonitor();
+            vpLeft = fit.left;
+            vpTop = fit.top;
+            vpW = std::max(1, fit.width());
+            vpH = std::max(1, fit.height());
+            return;
+        }
+        vpLeft = 0;
+        vpTop = 0;
+        vpW = std::max(1, fbWidth);
+        vpH = std::max(1, fbHeight);
+    }
+
+    void clampPan(const int vpW, const int vpH) {
+        const int effW = effectiveImageWidth();
+        const int effH = effectiveImageHeight();
+        if (effW <= 0 || effH <= 0 || vpW <= 0 || vpH <= 0 || zoomLevel <= 1.001) {
+            panPxX = 0.0;
+            panPxY = 0.0;
+            return;
+        }
+        const double fitScale = std::min(
+                static_cast<double>(vpW) / static_cast<double>(effW),
+                static_cast<double>(vpH) / static_cast<double>(effH));
+        const double scaledW = static_cast<double>(effW) * fitScale * zoomLevel;
+        const double scaledH = static_cast<double>(effH) * fitScale * zoomLevel;
+        const double maxPanX = std::max(0.0, (scaledW - static_cast<double>(vpW)) * 0.5);
+        const double maxPanY = std::max(0.0, (scaledH - static_cast<double>(vpH)) * 0.5);
+        panPxX = std::clamp(panPxX, -maxPanX, maxPanX);
+        panPxY = std::clamp(panPxY, -maxPanY, maxPanY);
+    }
+
+    void applyImageQuadTransform(const int vpW, const int vpH) {
+        if (!quadInScene || imageWidth <= 0 || imageHeight <= 0 || vpW <= 0 || vpH <= 0) return;
+        const int effW = effectiveImageWidth();
+        const int effH = effectiveImageHeight();
+        const double fitScale = std::min(
+                static_cast<double>(vpW) / static_cast<double>(effW),
+                static_cast<double>(vpH) / static_cast<double>(effH));
+        const float halfW = static_cast<float>(0.5 * static_cast<double>(imageWidth) * fitScale);
+        const float halfH = static_cast<float>(0.5 * static_cast<double>(imageHeight) * fitScale);
+
+        clampPan(vpW, vpH);
+
+        constexpr float HALF_PI = 1.5707963267948966f;
+        const float rotAngle = -static_cast<float>(viewRotationQuad) * HALF_PI;
+        const float flipX = viewFlipH ? -1.0f : 1.0f;
+        const float flipY = viewFlipV ? -1.0f : 1.0f;
+        const float z = static_cast<float>(zoomLevel);
+
+        const mat4f toNdc = mat4f::scaling(float3{2.0f / static_cast<float>(vpW), 2.0f / static_cast<float>(vpH), 1.0f});
+        const mat4f panM = mat4f::translation(float3{static_cast<float>(panPxX), static_cast<float>(-panPxY), 0.0f});
+        const mat4f zoomM = mat4f::scaling(float3{z, z, 1.0f});
+        const mat4f rotM = mat4f::rotation(rotAngle, float3{0.0f, 0.0f, 1.0f});
+        const mat4f flipM = mat4f::scaling(float3{flipX, flipY, 1.0f});
+        const mat4f sizeM = mat4f::scaling(float3{halfW, halfH, 1.0f});
+
+        auto& transforms = engine->getTransformManager();
+        const auto instance = transforms.getInstance(quadEntity);
+        transforms.setTransform(instance, toNdc * panM * zoomM * rotM * flipM * sizeM);
+    }
+
+    void zoomImageAt(const double factor, const double clientX, const double clientY) {
+        if (thumbnailMode || showingEmptyMessage || !hasLoadedImage || activeWindow() == nullptr) return;
+        const int fbW = active().viewportWidth;
+        const int fbH = active().viewportHeight;
+        if (fbW <= 0 || fbH <= 0) return;
+
+        int vpLeft = 0, vpTop = 0, vpW = fbW, vpH = fbH;
+        activeImageViewportSize(fbW, fbH, vpLeft, vpTop, vpW, vpH);
+
+        const double oldZoom = zoomLevel;
+        double newZoom = std::clamp(oldZoom * factor, 0.25, 16.0);
+        if (std::abs(newZoom - 1.0) < 0.04 && ((oldZoom < 1.0 && factor > 1.0) || (oldZoom > 1.0 && factor < 1.0))) {
+            newZoom = 1.0;
+        }
+        if (std::abs(newZoom - oldZoom) < 1e-4) return;
+
+        const double cursorRelX = (clientX - static_cast<double>(vpLeft)) - static_cast<double>(vpW) * 0.5;
+        const double cursorRelY = (clientY - static_cast<double>(vpTop)) - static_cast<double>(vpH) * 0.5;
+        const double ratio = newZoom / oldZoom;
+        panPxX = cursorRelX - (cursorRelX - panPxX) * ratio;
+        panPxY = cursorRelY - (cursorRelY - panPxY) * ratio;
+        zoomLevel = newZoom;
+        if (zoomLevel <= 1.001) {
+            panPxX = 0.0;
+            panPxY = 0.0;
+            panningImage = false;
+        }
+        updateSlotLayout(active(), fbW, fbH);
+        needsRender = true;
+        showToast("Zoom: " + std::to_string(static_cast<int>(std::lround(zoomLevel * 100.0))) + "%");
+    }
+
+    void resetZoom() {
+        if (thumbnailMode || showingEmptyMessage || !hasLoadedImage) return;
+        zoomLevel = 1.0;
+        panPxX = 0.0;
+        panPxY = 0.0;
+        panningImage = false;
+        updateSlotLayout(active(), active().viewportWidth, active().viewportHeight);
+        needsRender = true;
+        showToast("Zoom: 100%");
+    }
+
+    void applyTransformChange(const std::string& toastMsg, const bool dimsChanged) {
+        if (thumbnailMode || showingEmptyMessage || !hasLoadedImage || activeWindow() == nullptr) return;
+        if (dimsChanged) {
+            zoomLevel = 1.0;
+            panPxX = 0.0;
+            panPxY = 0.0;
+            panningImage = false;
+        }
+        if (dimsChanged && shown && !useMonitorBackdropWindow()) {
+            const MonitorBounds monitor = monitorForWindow(activeWindow());
+            const ViewSizeMode nonFsMode = (viewSizeMode == ViewSizeMode::Actual)
+                    ? ViewSizeMode::Actual
+                    : ViewSizeMode::Fit80;
+            const WindowRect rect = windowRectForImage(effectiveImageWidth(), effectiveImageHeight(), monitor, nonFsMode);
+            swapToStandby(rect, std::nullopt);
+        } else if (dimsChanged && shown && useMonitorBackdropWindow() && !blackBackground) {
+            const WindowRect monRect{
+                    fullscreenMonitor.x, fullscreenMonitor.y,
+                    fullscreenMonitor.width, fullscreenMonitor.height + WINDOW_ROWS_BELOW_MONITOR};
+            swapToStandby(monRect, fittedImageRectInMonitor());
+        } else {
+            updateSlotLayout(active(), active().viewportWidth, active().viewportHeight);
+            needsRender = true;
+        }
+        showToast(toastMsg);
+    }
+
+    void rotateImage(const int deltaQuad) {
+        if (thumbnailMode || showingEmptyMessage || !hasLoadedImage) return;
+        viewRotationQuad = (viewRotationQuad + deltaQuad % 4 + 4) % 4;
+        const int deg = viewRotationQuad * 90;
+        applyTransformChange(deg == 0 ? "Rotation: 0\xC2\xB0" : ("Rotated " + std::to_string(deg) + "\xC2\xB0"),
+                (deltaQuad % 2) != 0);
+    }
+
+    void flipImage(const bool horizontal) {
+        if (thumbnailMode || showingEmptyMessage || !hasLoadedImage) return;
+        if (horizontal) {
+            viewFlipH = !viewFlipH;
+            applyTransformChange(viewFlipH ? "Flipped Horizontal" : "Unflipped Horizontal", false);
+        } else {
+            viewFlipV = !viewFlipV;
+            applyTransformChange(viewFlipV ? "Flipped Vertical" : "Unflipped Vertical", false);
+        }
+    }
+
+    void adjustThumbCellSize(const int deltaPx) {
+        if (!thumbnailMode || deltaPx == 0) return;
+        const int next = std::clamp(thumbLayout.cellSize + deltaPx, 96, 384);
+        if (next == thumbLayout.cellSize) return;
+        thumbLayout.cellSize = next;
+        saveSettings();
+        ensureSelectedThumbVisible(active().viewportWidth, active().viewportHeight);
+        thumbQueueDirty = true;
+        thumbGridDirty = true;
+        starDirty = true;
+        needsRender = true;
+        showToast("Thumbnails: " + std::to_string(thumbLayout.cellSize) + "px");
+    }
+
+    void toggleFavoritesFilter() {
+        if (!thumbnailMode || showingEmptyMessage) return;
+        favorites.reloadIfChanged();
+        if (!thumbFavoritesOnly) {
+            const auto favs = favoritesInCurrentFolder();
+            if (favs.empty()) {
+                showToast("No favorites in this folder");
+                return;
+            }
+            thumbFavoritesOnly = true;
+            const std::filesystem::path focusPath = activeContextFilePath();
+            syncThumbFilesFromFolderIndex(
+                    focusPath.empty() ? std::nullopt : std::optional<std::filesystem::path>(focusPath), 0);
+            thumbScrollY = 0.0;
+            ensureSelectedThumbVisible(active().viewportWidth, active().viewportHeight);
+            thumbQueueDirty = true;
+            thumbGridDirty = true;
+            starDirty = true;
+            needsRender = true;
+            showToast("Favorites Only (" + std::to_string(thumbFiles.size()) + ")");
+        } else {
+            thumbFavoritesOnly = false;
+            const std::filesystem::path focusPath = activeContextPath();
+            syncThumbFilesFromFolderIndex(
+                    focusPath.empty() ? std::nullopt : std::optional<std::filesystem::path>(focusPath), 0);
+            ensureSelectedThumbVisible(active().viewportWidth, active().viewportHeight);
+            thumbQueueDirty = true;
+            thumbGridDirty = true;
+            starDirty = true;
+            needsRender = true;
+            showToast("Showing All Files");
+        }
+    }
+
+    void renameCurrentFile() {
+        if (transferInProgress || showingEmptyMessage) return;
+        const std::filesystem::path target = activeContextFilePath();
+        if (target.empty()) return;
+
+        const std::string oldName = utf8FromPath(target.filename());
+        windowHost.setContextMenuOpen(true);
+        resetCursorIdle(true);
+        const std::optional<std::string> newNameOpt = platform::promptTextDialog(
+                activeWindow(), "Rename Image", "Enter new filename:", oldName, /*selectStemOnly=*/true);
+        windowHost.setContextMenuOpen(false);
+        resetCursorIdle(true);
+        if (!newNameOpt.has_value()) return;
+
+        std::string newName = *newNameOpt;
+        while (!newName.empty() && (newName.front() == ' ' || newName.front() == '\t')) newName.erase(newName.begin());
+        while (!newName.empty() && (newName.back() == ' ' || newName.back() == '\t')) newName.pop_back();
+        if (newName.empty() || newName == oldName) return;
+        if (newName.find('/') != std::string::npos || newName.find('\\') != std::string::npos ||
+            newName.find(':') != std::string::npos || newName.find('*') != std::string::npos ||
+            newName.find('?') != std::string::npos || newName.find('"') != std::string::npos ||
+            newName.find('<') != std::string::npos || newName.find('>') != std::string::npos ||
+            newName.find('|') != std::string::npos) {
+            platform::showMessageDialog(activeWindow(), "Rename", "Filename contains invalid characters.", true);
+            return;
+        }
+
+        const std::filesystem::path newPath = target.parent_path() / pathFromUtf8(newName);
+        std::error_code ec;
+        if (std::filesystem::exists(newPath, ec) && !ec && !pathsEqual(target, newPath)) {
+            platform::showMessageDialog(activeWindow(), "Rename", "A file with that name already exists.", true);
+            return;
+        }
+
+        ec.clear();
+        std::filesystem::rename(target, newPath, ec);
+        if (ec) {
+            platform::showMessageDialog(activeWindow(), "Rename", "Could not rename file: " + ec.message(), true);
+            return;
+        }
+
+        const std::filesystem::path resolvedNew = resolveFullPath(newPath);
+        favorites.rename(target, resolvedNew);
+        folderIndex.renameFile(target, resolvedNew);
+        folderWatcher.clearPending();
+        if (!thumbnailMode && pathsEqual(currentFilePath, target)) {
+            currentFilePath = resolvedNew;
+            updateWindowTitle(currentFilePath);
+            prefetcher.requestNeighbors();
+        } else if (thumbnailMode) {
+            syncThumbFilesFromFolderIndex(resolvedNew, thumbSelected);
+            ensureSelectedThumbVisible(active().viewportWidth, active().viewportHeight);
+            thumbQueueDirty = true;
+            thumbGridDirty = true;
+            starDirty = true;
+            needsRender = true;
+        }
+        showToast("Renamed: " + newName);
+        log("Renamed " + oldName + " -> " + newName);
+    }
+
+    void toggleHudPinned() {
+        hudPinned = !hudPinned;
+        saveSettings();
+        needsRender = true;
+        if (!hudPinned) {
+            showToast("Status Overlay: OFF", 900);
+        }
+    }
+
+    std::string buildPinnedHudText() {
+        if (thumbnailMode) {
+            std::string label;
+            if (!thumbFiles.empty()) {
+                label = std::to_string(thumbSelected + 1) + " / " + std::to_string(thumbFiles.size());
+                if (thumbSelected < thumbFiles.size()) {
+                    label += "  |  " + utf8FromPath(thumbFiles[thumbSelected].filename());
+                }
+            } else {
+                label = "Empty";
+            }
+            if (thumbFavoritesOnly) label += "  [Favorites]";
+            label += "  (" + std::to_string(thumbLayout.cellSize) + "px)";
+            return label;
+        }
+        if (showingEmptyMessage || !hasLoadedImage) return "No image";
+        const size_t total = folderIndex.imageCount();
+        std::string label;
+        if (total > 0) {
+            label = std::to_string(folderIndex.currentIndex() + 1) + " / " + std::to_string(total) + "  |  ";
+        }
+        label += utf8FromPath(currentFilePath.filename());
+        label += "  (" + std::to_string(effectiveImageWidth()) + "x" + std::to_string(effectiveImageHeight()) + ")";
+        if (std::abs(zoomLevel - 1.0) > 0.01) {
+            label += "  " + std::to_string(static_cast<int>(std::lround(zoomLevel * 100.0))) + "%";
+        }
+        if (viewRotationQuad != 0) {
+            label += "  " + std::to_string(viewRotationQuad * 90) + "\xC2\xB0";
+        }
+        if (activeAnimation.has_value() && activeAnimation->isAnimated()) {
+            label += animPaused ? "  [Paused]" : "  [Anim]";
+        }
+        if (slideshowActive) label += "  [Slideshow]";
+        return label;
+    }
+
+    bool hasActiveToast() const {
+        return !toastText.empty() && std::chrono::steady_clock::now() < toastExpiresAt;
+    }
+
+    void updateHudOverlay(const int vpW, const int vpH) {
+        if (hudMaterialInstance == nullptr || engine == nullptr || scene == nullptr || vpW <= 0 || vpH <= 0) {
+            return;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        std::string text;
+        float opacity = 0.0f;
+
+        if (!toastText.empty() && now < toastExpiresAt) {
+            text = toastText;
+            const auto remMs = std::chrono::duration_cast<std::chrono::milliseconds>(toastExpiresAt - now).count();
+            opacity = (remMs < 300) ? std::clamp(static_cast<float>(remMs) / 300.0f, 0.0f, 1.0f) : 1.0f;
+            if (remMs <= 320) needsRender = true;
+        } else {
+            if (!toastText.empty()) {
+                toastText.clear();
+            }
+            if (hudPinned) {
+                text = buildPinnedHudText();
+                opacity = 1.0f;
+            }
+        }
+
+        if (text.empty() || opacity <= 0.005f) {
+            if (hudInScene) {
+                scene->remove(hudEntity);
+                hudInScene = false;
+            }
+            lastRenderedHudText.clear();
+            lastHudOpacity = -1.0f;
+            return;
+        }
+
+        if (text != lastRenderedHudText || vpW != lastHudVpW || vpH != lastHudVpH) {
+            const int pillH = 34;
+            const int estW = static_cast<int>(text.size()) * 9 + 36;
+            const int maxPillW = std::max(80, vpW - 24);
+            const int pillW = std::clamp(estW, 120, std::min(760, maxPillW));
+
+            std::vector<uint8_t> rgba(static_cast<size_t>(pillW) * static_cast<size_t>(pillH) * 4u, 0);
+            const float radius = 10.0f;
+            for (int y = 0; y < pillH; y++) {
+                for (int x = 0; x < pillW; x++) {
+                    const float px = static_cast<float>(x) + 0.5f;
+                    const float py = static_cast<float>(y) + 0.5f;
+                    const float rx = std::max(0.0f, std::abs(px - static_cast<float>(pillW) * 0.5f) - (static_cast<float>(pillW) * 0.5f - radius));
+                    const float ry = std::max(0.0f, std::abs(py - static_cast<float>(pillH) * 0.5f) - (static_cast<float>(pillH) * 0.5f - radius));
+                    const float dist = std::sqrt(rx * rx + ry * ry) - radius;
+                    if (dist >= 0.75f) continue;
+                    const float cov = std::clamp(0.75f - dist, 0.0f, 1.0f);
+                    const bool isBorder = (dist > -1.35f);
+                    const size_t o = (static_cast<size_t>(y) * static_cast<size_t>(pillW) + static_cast<size_t>(x)) * 4u;
+                    rgba[o + 0] = isBorder ? 86 : 16;
+                    rgba[o + 1] = isBorder ? 92 : 18;
+                    rgba[o + 2] = isBorder ? 104 : 22;
+                    rgba[o + 3] = static_cast<uint8_t>(std::lround((isBorder ? 235.0f : 212.0f) * cov));
+                }
+            }
+            platform::drawCenteredTextOnRgba(
+                    rgba.data(), pillW, pillH,
+                    12, 0, pillW - 12, pillH,
+                    text, 15, false, 240, 244, 248, false);
+
+            filament::Texture* oldTex = hudTexture;
+            hudTexture = filament::Texture::Builder()
+                    .width(static_cast<uint32_t>(pillW))
+                    .height(static_cast<uint32_t>(pillH))
+                    .levels(1)
+                    .sampler(filament::Texture::Sampler::SAMPLER_2D)
+                    .format(filament::Texture::InternalFormat::RGBA8)
+                    .build(*engine);
+            auto* kept = new std::vector<uint8_t>(std::move(rgba));
+            filament::Texture::PixelBufferDescriptor buf(
+                    kept->data(), kept->size(),
+                    filament::Texture::Format::RGBA,
+                    filament::Texture::Type::UBYTE,
+                    [](void*, size_t, void* user) { delete static_cast<std::vector<uint8_t>*>(user); },
+                    kept);
+            hudTexture->setImage(*engine, 0, std::move(buf));
+
+            filament::TextureSampler sampler(
+                    filament::TextureSampler::MinFilter::LINEAR,
+                    filament::TextureSampler::MagFilter::LINEAR,
+                    filament::TextureSampler::WrapMode::CLAMP_TO_EDGE);
+            hudMaterialInstance->setParameter("overlay", hudTexture, sampler);
+
+            const float marginBottom = 16.0f;
+            const float x0 = (static_cast<float>(vpW) - static_cast<float>(pillW)) * 0.5f;
+            const float x1 = x0 + static_cast<float>(pillW);
+            const float y1 = static_cast<float>(vpH) - marginBottom;
+            const float y0 = std::max(4.0f, y1 - static_cast<float>(pillH));
+
+            const float ndcX0 = (x0 / static_cast<float>(vpW)) * 2.0f - 1.0f;
+            const float ndcX1 = (x1 / static_cast<float>(vpW)) * 2.0f - 1.0f;
+            const float ndcY0 = 1.0f - (y0 / static_cast<float>(vpH)) * 2.0f;
+            const float ndcY1 = 1.0f - (y1 / static_cast<float>(vpH)) * 2.0f;
+
+            std::vector<QuadVertex> verts = {
+                    {ndcX0, ndcY0, 0.0f, 0.0f, 0.0f},
+                    {ndcX1, ndcY0, 0.0f, 1.0f, 0.0f},
+                    {ndcX1, ndcY1, 0.0f, 1.0f, 1.0f},
+                    {ndcX0, ndcY1, 0.0f, 0.0f, 1.0f},
+                    {0.0f,  0.0f,  0.0f, 0.0f, 0.0f},
+            };
+            std::vector<uint16_t> idxs = {0, 1, 2, 0, 2, 3};
+
+            if (hudVertexBuffer == nullptr) {
+                hudVertexBuffer = filament::VertexBuffer::Builder()
+                        .vertexCount(5)
+                        .bufferCount(1)
+                        .attribute(filament::VertexAttribute::POSITION, 0, filament::VertexBuffer::AttributeType::FLOAT3,
+                                offsetof(QuadVertex, x), sizeof(QuadVertex))
+                        .attribute(filament::VertexAttribute::UV0, 0, filament::VertexBuffer::AttributeType::FLOAT2,
+                                offsetof(QuadVertex, u), sizeof(QuadVertex))
+                        .build(*engine);
+            }
+            if (hudIndexBuffer == nullptr) {
+                hudIndexBuffer = filament::IndexBuffer::Builder()
+                        .indexCount(6)
+                        .bufferType(filament::IndexBuffer::IndexType::USHORT)
+                        .build(*engine);
+                hudIndexBuffer->setBuffer(*engine, handedOver(std::move(idxs)));
+            }
+            hudVertexBuffer->setBufferAt(*engine, 0, handedOver(std::move(verts)));
+
+            if (!hudBuilt) {
+                filament::Box bounds;
+                bounds.set({-1.0f, -1.0f, -0.01f}, {1.0f, 1.0f, 0.01f});
+                filament::RenderableManager::Builder(1)
+                        .boundingBox(bounds)
+                        .material(0, hudMaterialInstance)
+                        .geometry(0, filament::RenderableManager::PrimitiveType::TRIANGLES,
+                                hudVertexBuffer, hudIndexBuffer, 0, 6)
+                        .priority(7)
+                        .culling(false)
+                        .receiveShadows(false)
+                        .castShadows(false)
+                        .build(*engine, hudEntity);
+                hudBuilt = true;
+            }
+            if (!hudInScene) {
+                scene->addEntity(hudEntity);
+                hudInScene = true;
+            }
+            if (oldTex != nullptr) {
+                engine->flushAndWait();
+                engine->destroy(oldTex);
+            }
+            lastRenderedHudText = text;
+            lastHudVpW = vpW;
+            lastHudVpH = vpH;
+        }
+
+        if (std::abs(opacity - lastHudOpacity) > 0.005f) {
+            hudMaterialInstance->setParameter("opacity", opacity);
+            lastHudOpacity = opacity;
+        }
+    }
+
     void applyBackgroundClearColors() {
         const bool pureBlack = !thumbnailMode && !showingEmptyMessage && blackBackground;
         if (materialInstance != nullptr) {
@@ -853,11 +1608,13 @@ struct ViewerApp {
                     fullscreenMonitor.width, fullscreenMonitor.height + WINDOW_ROWS_BELOW_MONITOR};
             swapToStandby(monRect, fittedImageRectInMonitor());
         } else {
-            const int contentW = (hasLoadedImage && imageWidth > 0) ? imageWidth : DEFAULT_WINDOW_WIDTH;
-            const int contentH = (hasLoadedImage && imageHeight > 0) ? imageHeight : DEFAULT_WINDOW_HEIGHT;
+            const int contentW = (hasLoadedImage && effectiveImageWidth() > 0) ? effectiveImageWidth() : DEFAULT_WINDOW_WIDTH;
+            const int contentH = (hasLoadedImage && effectiveImageHeight() > 0) ? effectiveImageHeight() : DEFAULT_WINDOW_HEIGHT;
             const WindowRect rect = windowRectForImage(contentW, contentH, monitor, viewSizeMode);
             swapToStandby(rect, std::nullopt);
         }
+        saveSettings();
+        showToast(std::string("Black Background: ") + (blackBackground ? "ON" : "OFF"));
         log(std::string("Black background: ") + (blackBackground ? "ON" : "OFF"));
     }
 
@@ -902,33 +1659,35 @@ struct ViewerApp {
     PixelRect fittedImageRectInMonitor() const {
         const int monW = std::max(1, fullscreenMonitor.width);
         const int monH = std::max(1, fullscreenMonitor.height);
-        if (!hasLoadedImage || imageWidth <= 0 || imageHeight <= 0) {
+        const int effW = effectiveImageWidth();
+        const int effH = effectiveImageHeight();
+        if (!hasLoadedImage || effW <= 0 || effH <= 0) {
             return {0, 0, monW, monH};
         }
-        int fitW = imageWidth;
-        int fitH = imageHeight;
+        int fitW = effW;
+        int fitH = effH;
         if (viewSizeMode == ViewSizeMode::Fullscreen) {
             const double scale = std::min(
-                    static_cast<double>(monW) / static_cast<double>(imageWidth),
-                    static_cast<double>(monH) / static_cast<double>(imageHeight));
-            fitW = std::clamp(static_cast<int>(std::lround(imageWidth * scale)), 1, monW);
-            fitH = std::clamp(static_cast<int>(std::lround(imageHeight * scale)), 1, monH);
+                    static_cast<double>(monW) / static_cast<double>(effW),
+                    static_cast<double>(monH) / static_cast<double>(effH));
+            fitW = std::clamp(static_cast<int>(std::lround(effW * scale)), 1, monW);
+            fitH = std::clamp(static_cast<int>(std::lround(effH * scale)), 1, monH);
         } else if (viewSizeMode == ViewSizeMode::Fit80) {
             const double scale = std::min(
-                    (static_cast<double>(monW) * MAX_FIT_SCREEN_FRACTION) / static_cast<double>(imageWidth),
-                    (static_cast<double>(monH) * MAX_FIT_SCREEN_FRACTION) / static_cast<double>(imageHeight));
-            fitW = std::clamp(static_cast<int>(std::lround(imageWidth * scale)), 1, monW);
-            fitH = std::clamp(static_cast<int>(std::lround(imageHeight * scale)), 1, monH);
+                    (static_cast<double>(monW) * MAX_FIT_SCREEN_FRACTION) / static_cast<double>(effW),
+                    (static_cast<double>(monH) * MAX_FIT_SCREEN_FRACTION) / static_cast<double>(effH));
+            fitW = std::clamp(static_cast<int>(std::lround(effW * scale)), 1, monW);
+            fitH = std::clamp(static_cast<int>(std::lround(effH * scale)), 1, monH);
         } else {
-            if (imageWidth > monW || imageHeight > monH) {
+            if (effW > monW || effH > monH) {
                 const double scale = std::min(
-                        static_cast<double>(monW) / static_cast<double>(imageWidth),
-                        static_cast<double>(monH) / static_cast<double>(imageHeight));
-                fitW = std::clamp(static_cast<int>(std::lround(imageWidth * scale)), 1, monW);
-                fitH = std::clamp(static_cast<int>(std::lround(imageHeight * scale)), 1, monH);
+                        static_cast<double>(monW) / static_cast<double>(effW),
+                        static_cast<double>(monH) / static_cast<double>(effH));
+                fitW = std::clamp(static_cast<int>(std::lround(effW * scale)), 1, monW);
+                fitH = std::clamp(static_cast<int>(std::lround(effH * scale)), 1, monH);
             } else {
-                fitW = std::clamp(imageWidth, 1, monW);
-                fitH = std::clamp(imageHeight, 1, monH);
+                fitW = std::clamp(effW, 1, monW);
+                fitH = std::clamp(effH, 1, monH);
             }
         }
         const int left = (monW - fitW) / 2;
@@ -1501,16 +2260,17 @@ struct ViewerApp {
             float imgTop = 0.0f;
 
             if (useMonitorBackdropWindow()) {
-                const PixelRect fit = fittedImageRectInMonitor();
-                vpW = static_cast<float>(std::max(1, fit.width()));
-                vpH = static_cast<float>(std::max(1, fit.height()));
+                int vl = 0, vt = 0, vw = fbWidth, vh = fbHeight;
+                activeImageViewportSize(fbWidth, fbHeight, vl, vt, vw, vh);
+                vpW = static_cast<float>(std::max(1, vw));
+                vpH = static_cast<float>(std::max(1, vh));
                 imgW = vpW;
                 imgH = vpH;
                 imgRight = vpW;
                 imgTop = 0.0f;
-            } else if (imageWidth > 0 && imageHeight > 0) {
+            } else if (effectiveImageWidth() > 0 && effectiveImageHeight() > 0) {
                 const double windowAspect = static_cast<double>(fbWidth) / static_cast<double>(fbHeight);
-                const double imageAspect = static_cast<double>(imageWidth) / static_cast<double>(imageHeight);
+                const double imageAspect = static_cast<double>(effectiveImageWidth()) / static_cast<double>(effectiveImageHeight());
                 float scaleX = 1.0f;
                 float scaleY = 1.0f;
                 if (windowAspect > imageAspect) {
@@ -1635,35 +2395,18 @@ struct ViewerApp {
         }
 
         if (useMonitorBackdropWindow()) {
-            const PixelRect fit = fittedImageRectInMonitor();
-            const int vpBottom = std::max(0, fbHeight - fit.bottom);
-            slot.view->setViewport({fit.left, vpBottom,
-                    static_cast<uint32_t>(fit.width()), static_cast<uint32_t>(fit.height())});
-            if (quadInScene) {
-                auto& transforms = engine->getTransformManager();
-                const auto instance = transforms.getInstance(quadEntity);
-                transforms.setTransform(instance, mat4f::scaling(float3{1.0f, 1.0f, 1.0f}));
-            }
+            int vpLeft = 0, vpTop = 0, vpW = fbWidth, vpH = fbHeight;
+            activeImageViewportSize(fbWidth, fbHeight, vpLeft, vpTop, vpW, vpH);
+            const int vpBottom = std::max(0, fbHeight - (vpTop + vpH));
+            slot.view->setViewport({vpLeft, vpBottom,
+                    static_cast<uint32_t>(vpW), static_cast<uint32_t>(vpH)});
+            applyImageQuadTransform(vpW, vpH);
             rebuildStarOverlayMesh(fbWidth, fbHeight);
             return;
         }
 
         slot.view->setViewport({0, 0, static_cast<uint32_t>(fbWidth), static_cast<uint32_t>(fbHeight)});
-
-        if (quadInScene && imageWidth > 0 && imageHeight > 0) {
-            const double windowAspect = static_cast<double>(fbWidth) / static_cast<double>(fbHeight);
-            const double imageAspect = static_cast<double>(imageWidth) / static_cast<double>(imageHeight);
-            float scaleX = 1.0f;
-            float scaleY = 1.0f;
-            if (windowAspect > imageAspect) {
-                scaleX = static_cast<float>(imageAspect / windowAspect);
-            } else if (windowAspect < imageAspect) {
-                scaleY = static_cast<float>(windowAspect / imageAspect);
-            }
-            auto& transforms = engine->getTransformManager();
-            const auto instance = transforms.getInstance(quadEntity);
-            transforms.setTransform(instance, mat4f::scaling(float3{scaleX, scaleY, 1.0f}));
-        }
+        applyImageQuadTransform(fbWidth, fbHeight);
         rebuildStarOverlayMesh(fbWidth, fbHeight);
     }
 
@@ -1689,6 +2432,14 @@ struct ViewerApp {
                 rebuildStarOverlayMesh(fbWidth, fbHeight);
             }
         }
+
+        int hudVpW = fbWidth;
+        int hudVpH = fbHeight;
+        if (!thumbnailMode && useMonitorBackdropWindow()) {
+            int vl = 0, vt = 0;
+            activeImageViewportSize(fbWidth, fbHeight, vl, vt, hudVpW, hudVpH);
+        }
+        updateHudOverlay(hudVpW, hudVpH);
 
         bool presented = false;
         const int maxAttempts = waitForPresent ? 2 : 1;
@@ -1742,29 +2493,33 @@ struct ViewerApp {
     }
 
     void uploadDecodedImage(LoadedImage& decoded, const std::string& label, const bool resizeWindow) {
-        const uint32_t levels = mipLevelsFor(decoded.width, decoded.height);
+        const bool isAnim = decoded.animation.has_value() && decoded.animation->isAnimated();
+        const uint32_t levels = isAnim ? 1u : mipLevelsFor(decoded.width, decoded.height);
         filament::Texture* newTexture = filament::Texture::Builder()
                 .width(static_cast<uint32_t>(decoded.width))
                 .height(static_cast<uint32_t>(decoded.height))
                 .levels(levels)
                 .sampler(filament::Texture::Sampler::SAMPLER_2D)
                 .format(filament::Texture::InternalFormat::SRGB8_A8)
-                .usage(filament::Texture::Usage::DEFAULT | filament::Texture::Usage::GEN_MIPMAPPABLE)
+                .usage(isAnim
+                        ? filament::Texture::Usage::DEFAULT
+                        : (filament::Texture::Usage::DEFAULT | filament::Texture::Usage::GEN_MIPMAPPABLE))
                 .build(*engine);
 
         const size_t byteSize = static_cast<size_t>(decoded.width) * static_cast<size_t>(decoded.height) * 4u;
-        unsigned char* rawPixels = decoded.pixels;
+        auto* pixelOwner = new LoadedImage();
+        pixelOwner->pixels = decoded.pixels;
+        pixelOwner->allocator = decoded.allocator;
         decoded.pixels = nullptr;  // Ownership transferred to Filament.
         filament::Texture::PixelBufferDescriptor buffer(
-                rawPixels,
+                pixelOwner->pixels,
                 byteSize,
                 filament::Texture::Format::RGBA,
                 filament::Texture::Type::UBYTE,
-                [](void* data, size_t, void*) {
-                    LoadedImage holder;
-                    holder.pixels = static_cast<unsigned char*>(data);
-                    holder.release();
-                });
+                [](void*, size_t, void* user) {
+                    delete static_cast<LoadedImage*>(user);
+                },
+                pixelOwner);
 
         newTexture->setImage(*engine, 0, std::move(buffer));
         if (levels > 1) {
@@ -1786,6 +2541,14 @@ struct ViewerApp {
         imageWidth = decoded.width;
         imageHeight = decoded.height;
         hasLoadedImage = true;
+        resetImageTransform();
+        activeAnimation = std::move(decoded.animation);
+        animFrameIndex = 0;
+        animPaused = false;
+        if (activeAnimation.has_value() && activeAnimation->isAnimated()) {
+            const int delayMs = std::clamp(activeAnimation->frames[0].delayMs, 16, 10000);
+            nextAnimFrameTime = std::chrono::steady_clock::now() + std::chrono::milliseconds(delayMs);
+        }
         setSceneMode(false);
 
         bool flushed = false;
@@ -1844,7 +2607,7 @@ struct ViewerApp {
         if (std::optional<LoadedImage> prefetched = prefetcher.take(filePath)) {
             decoded = std::move(*prefetched);
         } else {
-            decoded = decodeImageFile(filePath);
+            decoded = decodeImageFile(filePath, /*decodeAnimation=*/true);
         }
         if (decoded.pixels == nullptr) {
             log(decoded.error);
@@ -1969,6 +2732,23 @@ struct ViewerApp {
             const size_t fallbackIndex = 0) {
         std::vector<std::filesystem::path> dirs = folderIndex.allDirectories();
         std::vector<std::filesystem::path> imgs = folderIndex.allFiles();
+        if (thumbFavoritesOnly) {
+            favorites.reloadIfChanged();
+            std::vector<std::filesystem::path> filtered;
+            filtered.reserve(imgs.size());
+            for (auto& f : imgs) {
+                if (favorites.contains(f)) {
+                    filtered.push_back(std::move(f));
+                }
+            }
+            if (filtered.empty()) {
+                thumbFavoritesOnly = false;
+                showToast("Favorites filter cleared");
+            } else {
+                dirs.clear();
+                imgs = std::move(filtered);
+            }
+        }
         const size_t newDirCount = dirs.size();
 
         std::vector<std::filesystem::path> combined;
@@ -2054,6 +2834,8 @@ struct ViewerApp {
             thumbGridDirty = true;
             needsRender = true;
         }
+        saveSettings();
+        showToast(std::string("Sort: ") + (order == FolderSortOrder::LastModified ? "Last Modified" : "Name"));
         log(std::string("Sort order: ") + (order == FolderSortOrder::LastModified ? "Last Modified" : "Name"));
     }
 
@@ -2064,7 +2846,7 @@ struct ViewerApp {
 
         const size_t prevThumbIdx = thumbSelected;
         if (thumbnailMode && !isThumbDirectory(thumbSelected) && thumbSelected < thumbFiles.size()) {
-            folderIndex.selectIndex(thumbSelected - thumbDirCount);
+            selectFolderIndexByPath(thumbFiles[thumbSelected]);
         }
 
         std::string err;
@@ -2179,8 +2961,15 @@ struct ViewerApp {
         const std::filesystem::path target = activeContextFilePath();
         if (target.empty()) return;
         const bool isNowFav = favorites.toggle(target);
+        if (thumbnailMode && thumbFavoritesOnly && !isNowFav) {
+            syncThumbFilesFromFolderIndex(std::nullopt, thumbSelected);
+            ensureSelectedThumbVisible(active().viewportWidth, active().viewportHeight);
+            thumbQueueDirty = true;
+            thumbGridDirty = true;
+        }
         starDirty = true;
         needsRender = true;
+        showToast(isNowFav ? "Added to Favorites" : "Removed from Favorites", 1100);
         log(std::string(isNowFav ? "Favorited: " : "Unfavorited: ") + utf8FromPath(target));
     }
 
@@ -2332,7 +3121,7 @@ struct ViewerApp {
         const bool destIsCurrentDir = !activeDir.empty() && pathsEqual(activeDir, destDir);
 
         if (thumbnailMode && !isThumbDirectory(thumbSelected) && thumbSelected < thumbFiles.size()) {
-            folderIndex.selectIndex(thumbSelected - thumbDirCount);
+            selectFolderIndexByPath(thumbFiles[thumbSelected]);
         }
 
         std::unordered_set<std::string> pendingKeys;
@@ -2572,6 +3361,8 @@ struct ViewerApp {
         std::error_code ec;
         if (!std::filesystem::is_directory(cleanDir, ec) || ec) return;
 
+        stopSlideshow(false);
+        thumbFavoritesOnly = false;
         folderIndex.setDirectory(cleanDir);
         folderWatcher.watch(cleanDir);
         const std::vector<std::filesystem::path> dirs = folderIndex.allDirectories();
@@ -2622,6 +3413,7 @@ struct ViewerApp {
     void enterThumbnailMode() {
         if (thumbnailMode || showingEmptyMessage || activeWindow() == nullptr) return;
         if (folderIndex.imageCount() == 0 && folderIndex.allDirectories().empty()) return;
+        stopSlideshow(false);
         ensureThumbResourcesInitialized();
 
         const MonitorBounds monitor = (fullscreen || blackBackground)
@@ -2632,6 +3424,7 @@ struct ViewerApp {
             viewSizeMode = ViewSizeMode::Fit80;
         }
         thumbnailMode = true;
+        panningImage = false;
         applyBackgroundClearColors();
 
         const std::optional<std::filesystem::path> focus =
@@ -2679,11 +3472,9 @@ struct ViewerApp {
             fullscreenMonitor = monitorForWindow(activeWindow());
         }
         if (thumbSelected >= thumbDirCount && thumbSelected < thumbFiles.size()) {
-            const std::optional<std::filesystem::path> chosen =
-                    folderIndex.selectIndex(thumbSelected - thumbDirCount);
-            if (chosen.has_value()) {
-                if (loadImage(*chosen, true, false)) return;
-            }
+            const std::filesystem::path chosen = thumbFiles[thumbSelected];
+            selectFolderIndexByPath(chosen);
+            if (loadImage(chosen, true, false)) return;
         }
         // Fallback if no images exist in folder or selected failed to decode.
         if (!hasLoadedImage) return;
@@ -2882,11 +3673,14 @@ struct ViewerApp {
                 swapToStandby(monRect, targetClip);
             }
         } else {
-            const int contentW = (hasLoadedImage && imageWidth > 0) ? imageWidth : DEFAULT_WINDOW_WIDTH;
-            const int contentH = (hasLoadedImage && imageHeight > 0) ? imageHeight : DEFAULT_WINDOW_HEIGHT;
+            const int contentW = (hasLoadedImage && effectiveImageWidth() > 0) ? effectiveImageWidth() : DEFAULT_WINDOW_WIDTH;
+            const int contentH = (hasLoadedImage && effectiveImageHeight() > 0) ? effectiveImageHeight() : DEFAULT_WINDOW_HEIGHT;
             const WindowRect rect = windowRectForImage(contentW, contentH, monitor, targetMode);
             swapToStandby(rect, std::nullopt);
         }
+        saveSettings();
+        showToast(targetMode == ViewSizeMode::Fullscreen ? "View: Fullscreen"
+                : (targetMode == ViewSizeMode::Actual ? "View: Actual Size" : "View: Fit 80%"));
     }
 
     void cycleViewSizeMode() {
@@ -2939,6 +3733,7 @@ struct ViewerApp {
         state.infoOpen = windowHost.isMetadataWindowOpen();
         state.isFavorite = state.hasImage && favorites.contains(targetPath);
         state.hasFolderFavorites = !favoritesInCurrentFolder().empty();
+        state.favoritesFilterActive = thumbFavoritesOnly;
         state.hasThumbItems = !showingEmptyMessage &&
                 (folderIndex.imageCount() > 0 || !folderIndex.allDirectories().empty());
         state.hasFolderImages = !showingEmptyMessage && folderIndex.imageCount() > 0;
@@ -2947,6 +3742,14 @@ struct ViewerApp {
         state.hasParentFolder = hasParentFolder();
         state.blackBackgroundEnabled = !thumbnailMode && !showingEmptyMessage;
         state.blackBackgroundChecked = blackBackground;
+        state.isZoomed = !thumbnailMode && !showingEmptyMessage && hasLoadedImage && std::abs(zoomLevel - 1.0) > 0.01;
+        state.canTransform = !thumbnailMode && !showingEmptyMessage && hasLoadedImage;
+        state.hudPinned = hudPinned;
+        state.isAnimated = activeAnimation.has_value() && activeAnimation->isAnimated();
+        state.animPaused = animPaused;
+        state.slideshowActive = slideshowActive;
+        state.slideshowIntervalMs = slideshowIntervalMs;
+        state.slideshowShuffle = slideshowShuffle;
         state.activeSizeMode = (viewSizeMode == ViewSizeMode::Fullscreen)
                 ? 1
                 : (viewSizeMode == ViewSizeMode::Actual ? 2 : 0);
@@ -2956,23 +3759,32 @@ struct ViewerApp {
         switch (chosen) {
             case platform::MenuAction::CopyFilename:
                 if (state.hasItem) {
-                    platform::copyTextToClipboard(activeWindow(), utf8FromPath(resolveFullPath(itemPath).filename()));
+                    if (platform::copyTextToClipboard(activeWindow(), utf8FromPath(resolveFullPath(itemPath).filename()))) {
+                        showToast("Copied filename");
+                    }
                 }
                 break;
             case platform::MenuAction::CopyPath:
                 if (state.hasItem) {
-                    platform::copyTextToClipboard(activeWindow(), utf8FromPath(resolveFullPath(itemPath)));
+                    if (platform::copyTextToClipboard(activeWindow(), utf8FromPath(resolveFullPath(itemPath)))) {
+                        showToast("Copied path");
+                    }
                 }
                 break;
             case platform::MenuAction::CopyImage:
                 if (state.hasImage) {
-                    copyImageToClipboard(activeWindow(), targetPath);
+                    if (copyImageToClipboard(activeWindow(), targetPath)) {
+                        showToast("Copied image");
+                    }
                 }
                 break;
             case platform::MenuAction::OpenFolder:
                 if (state.hasItem) {
                     platform::revealInFileManager(itemPath);
                 }
+                break;
+            case platform::MenuAction::Rename:
+                renameCurrentFile();
                 break;
             case platform::MenuAction::ImageInfo:
                 toggleMetadataWindow();
@@ -2991,6 +3803,9 @@ struct ViewerApp {
                 break;
             case platform::MenuAction::NextFavorite:
                 navigateFavorite(1);
+                break;
+            case platform::MenuAction::FavoritesFilter:
+                toggleFavoritesFilter();
                 break;
             case platform::MenuAction::MoveFavorites:
                 moveFavorites();
@@ -3014,8 +3829,47 @@ struct ViewerApp {
             case platform::MenuAction::SizeActual:
                 setViewSizeMode(ViewSizeMode::Actual);
                 break;
+            case platform::MenuAction::ResetZoom:
+                resetZoom();
+                break;
+            case platform::MenuAction::RotateCW:
+                rotateImage(1);
+                break;
+            case platform::MenuAction::RotateCCW:
+                rotateImage(-1);
+                break;
+            case platform::MenuAction::FlipHorizontal:
+                flipImage(true);
+                break;
+            case platform::MenuAction::FlipVertical:
+                flipImage(false);
+                break;
             case platform::MenuAction::BlackBackground:
                 toggleBlackBackground();
+                break;
+            case platform::MenuAction::ToggleHud:
+                toggleHudPinned();
+                break;
+            case platform::MenuAction::AnimPlayPause:
+                toggleAnimPause();
+                break;
+            case platform::MenuAction::SlideshowToggle:
+                toggleSlideshow();
+                break;
+            case platform::MenuAction::SlideshowInterval2s:
+                setSlideshowInterval(2000);
+                break;
+            case platform::MenuAction::SlideshowInterval4s:
+                setSlideshowInterval(4000);
+                break;
+            case platform::MenuAction::SlideshowInterval6s:
+                setSlideshowInterval(6000);
+                break;
+            case platform::MenuAction::SlideshowInterval10s:
+                setSlideshowInterval(10000);
+                break;
+            case platform::MenuAction::SlideshowShuffle:
+                toggleSlideshowShuffle();
                 break;
             case platform::MenuAction::SortLastModified:
                 applySortOrder(FolderSortOrder::LastModified);
@@ -3040,6 +3894,39 @@ struct ViewerApp {
         thumbCache.stop();
         if (engine != nullptr) {
             engine->flushAndWait();
+            if (hudInScene) {
+                scene->remove(hudEntity);
+                hudInScene = false;
+            }
+            if (hudBuilt) {
+                engine->destroy(hudEntity);
+                utils::EntityManager::get().destroy(hudEntity);
+                hudEntity = {};
+                hudBuilt = false;
+            } else if (hudEntity) {
+                utils::EntityManager::get().destroy(hudEntity);
+                hudEntity = {};
+            }
+            if (hudTexture != nullptr) {
+                engine->destroy(hudTexture);
+                hudTexture = nullptr;
+            }
+            if (hudVertexBuffer != nullptr) {
+                engine->destroy(hudVertexBuffer);
+                hudVertexBuffer = nullptr;
+            }
+            if (hudIndexBuffer != nullptr) {
+                engine->destroy(hudIndexBuffer);
+                hudIndexBuffer = nullptr;
+            }
+            if (hudMaterialInstance != nullptr) {
+                engine->destroy(hudMaterialInstance);
+                hudMaterialInstance = nullptr;
+            }
+            if (hudMaterial != nullptr) {
+                engine->destroy(hudMaterial);
+                hudMaterial = nullptr;
+            }
             if (starInScene) {
                 scene->remove(starEntity);
                 starInScene = false;
@@ -3214,7 +4101,7 @@ void ViewerApp::checkForDuplicates() {
         return;
     }
 
-    // Stage 2: Compute SHA-256 checksums for all size-matched candidates on a background thread.
+    // Stage 2: Compute SHA-256 checksums across CPU cores for all size-matched candidates.
     struct DuplicateItem {
         std::filesystem::path path;
         std::filesystem::path keptPath;
@@ -3223,9 +4110,9 @@ void ViewerApp::checkForDuplicates() {
 
     std::mutex scanMutex;
     std::string scanFilename;
-    std::atomic<size_t> scanIndex{0};
-    std::atomic<int> scanSubProgress{0};
-    std::atomic<bool> scanDone{false};
+    std::atomic<size_t> nextCandidate{0};
+    std::atomic<size_t> scanCompleted{0};
+    std::atomic<size_t> activeWorkers{0};
     std::unordered_map<std::string, std::vector<FileMeta>> byHash;
 
     transferInProgress = true;
@@ -3234,44 +4121,54 @@ void ViewerApp::checkForDuplicates() {
     const MonitorBounds mon = monitorForWindow(activeWindow());
     windowHost.openProgressDialog(toPlatformRect(mon), "Checking for Duplicates", candidates.size(), moveCancelRequested);
 
-    std::thread scanWorker([&]() {
-        for (size_t i = 0; i < candidates.size(); i++) {
-            if (moveCancelRequested.load(std::memory_order_relaxed)) break;
-            scanIndex.store(i, std::memory_order_relaxed);
-            scanSubProgress.store(0, std::memory_order_relaxed);
-            {
-                const std::lock_guard<std::mutex> lock(scanMutex);
-                scanFilename = utf8FromPath(candidates[i].path.filename());
+    const unsigned int hw = std::thread::hardware_concurrency();
+    const size_t threadCount = std::min<size_t>(
+            candidates.size(),
+            static_cast<size_t>(std::clamp(hw == 0 ? 4u : hw, 2u, 8u)));
+    activeWorkers.store(threadCount, std::memory_order_release);
+
+    std::vector<std::thread> scanWorkers;
+    scanWorkers.reserve(threadCount);
+    for (size_t t = 0; t < threadCount; t++) {
+        scanWorkers.emplace_back([&]() {
+            for (;;) {
+                if (moveCancelRequested.load(std::memory_order_relaxed)) break;
+                const size_t i = nextCandidate.fetch_add(1, std::memory_order_relaxed);
+                if (i >= candidates.size()) break;
+                {
+                    const std::lock_guard<std::mutex> lock(scanMutex);
+                    scanFilename = utf8FromPath(candidates[i].path.filename());
+                }
+                if (auto digest = platform::computeFileSha256(candidates[i].path, &moveCancelRequested, nullptr)) {
+                    std::string key(reinterpret_cast<const char*>(digest->data()), digest->size());
+                    const std::lock_guard<std::mutex> lock(scanMutex);
+                    byHash[std::move(key)].push_back(candidates[i]);
+                }
+                scanCompleted.fetch_add(1, std::memory_order_relaxed);
             }
-            if (auto digest = platform::computeFileSha256(candidates[i].path, &moveCancelRequested, &scanSubProgress)) {
-                std::string key(reinterpret_cast<const char*>(digest->data()), digest->size());
-                byHash[std::move(key)].push_back(candidates[i]);
-            }
-        }
-        scanDone.store(true, std::memory_order_release);
-    });
+            activeWorkers.fetch_sub(1, std::memory_order_acq_rel);
+        });
+    }
 
     size_t lastScanDisp = static_cast<size_t>(-1);
     int lastScanBar = -1;
-    while (!scanDone.load(std::memory_order_acquire)) {
+    while (activeWorkers.load(std::memory_order_acquire) > 0) {
         windowHost.pumpDialogEvents(0);
         const bool canceling = moveCancelRequested.load(std::memory_order_relaxed);
-        const size_t idx = scanIndex.load(std::memory_order_relaxed);
+        const size_t doneCount = scanCompleted.load(std::memory_order_relaxed);
+        const size_t shownIdx = std::min(doneCount + 1, candidates.size());
         std::string statusText;
-        if (!canceling && idx != lastScanDisp && idx < candidates.size()) {
-            lastScanDisp = idx;
+        if (!canceling && doneCount != lastScanDisp) {
+            lastScanDisp = doneCount;
             std::string name;
             {
                 const std::lock_guard<std::mutex> lock(scanMutex);
                 name = scanFilename;
             }
-            statusText = "Checking " + std::to_string(idx + 1) + " of "
-                    + std::to_string(candidates.size()) + ": " + name;
+            statusText = "Checking " + std::to_string(shownIdx) + " of "
+                    + std::to_string(candidates.size()) + (name.empty() ? "" : (": " + name));
         }
-        const int sub = std::clamp(scanSubProgress.load(std::memory_order_relaxed), 0, 1000);
-        const int barPos = std::min(
-                static_cast<int>(candidates.size() * 1000u),
-                static_cast<int>(idx * 1000u) + sub);
+        const int barPos = static_cast<int>(std::min(doneCount, candidates.size()) * 1000u);
         const int updateBar = (barPos != lastScanBar) ? (lastScanBar = barPos) : -1;
         if (!statusText.empty() || updateBar >= 0) {
             windowHost.updateProgressDialog(statusText, updateBar);
@@ -3279,7 +4176,9 @@ void ViewerApp::checkForDuplicates() {
         windowHost.pumpDialogEvents(15);
     }
 
-    if (scanWorker.joinable()) scanWorker.join();
+    for (std::thread& w : scanWorkers) {
+        if (w.joinable()) w.join();
+    }
     const bool scanCancelled = moveCancelRequested.load(std::memory_order_relaxed);
     windowHost.closeProgressDialog();
     transferInProgress = false;
@@ -3343,7 +4242,7 @@ void ViewerApp::checkForDuplicates() {
 
     // Stage 3: Send duplicates to Recycle Bin in a single batched OS operation on a background thread.
     if (thumbnailMode && !isThumbDirectory(thumbSelected) && thumbSelected < thumbFiles.size()) {
-        folderIndex.selectIndex(thumbSelected - thumbDirCount);
+        selectFolderIndexByPath(thumbFiles[thumbSelected]);
     }
 
     struct RecycledEvent {
@@ -3519,40 +4418,86 @@ void onKey(GLFWwindow* window, const int key, int, const int action, const int m
     auto* app = static_cast<ViewerApp*>(glfwGetWindowUserPointer(window));
     if (app == nullptr) return;
     if (app->transferInProgress) return;
+    const bool noMods = (mods & (GLFW_MOD_CONTROL | GLFW_MOD_ALT | GLFW_MOD_SUPER)) == 0;
+    const bool ctrlOnly = (mods & GLFW_MOD_CONTROL) != 0 && (mods & (GLFW_MOD_ALT | GLFW_MOD_SUPER)) == 0;
     if (action == GLFW_PRESS) {
-        if (key == GLFW_KEY_Q) {
+        if (key == GLFW_KEY_Q && noMods) {
             app->closeRequested = true;
             return;
         }
-        if (key == GLFW_KEY_T) {
+        if (ctrlOnly && key == GLFW_KEY_C) {
+            if ((mods & GLFW_MOD_SHIFT) != 0) {
+                app->copyPathRequested = true;
+            } else {
+                app->copyImageRequested = true;
+            }
+            return;
+        }
+        if (key == GLFW_KEY_F2 && noMods) {
+            app->renameRequested = true;
+            return;
+        }
+        if (key == GLFW_KEY_T && noMods) {
             app->toggleThumbnailModeRequested = true;
             return;
         }
-        if (key == GLFW_KEY_B && (mods & (GLFW_MOD_CONTROL | GLFW_MOD_ALT | GLFW_MOD_SUPER)) == 0) {
+        if (key == GLFW_KEY_B && noMods) {
             app->toggleBlackBackgroundRequested = true;
             return;
         }
-        if (key == GLFW_KEY_S && (mods & (GLFW_MOD_CONTROL | GLFW_MOD_ALT | GLFW_MOD_SUPER)) == 0) {
+        if (key == GLFW_KEY_S && noMods) {
             app->cycleSortRequested = true;
             return;
         }
-        if (key == GLFW_KEY_SPACE && (mods & (GLFW_MOD_CONTROL | GLFW_MOD_ALT | GLFW_MOD_SUPER)) == 0) {
+        if (key == GLFW_KEY_SPACE && noMods) {
             app->toggleFavoriteRequested = true;
             return;
         }
-        if (key == GLFW_KEY_M && (mods & (GLFW_MOD_CONTROL | GLFW_MOD_ALT | GLFW_MOD_SUPER)) == 0) {
+        if (key == GLFW_KEY_M && noMods) {
             app->moveFavoritesRequested = true;
             return;
         }
-        if (key == GLFW_KEY_I && (mods & (GLFW_MOD_CONTROL | GLFW_MOD_ALT | GLFW_MOD_SUPER)) == 0) {
+        if (key == GLFW_KEY_I && noMods) {
             app->toggleInfoRequested = true;
             return;
         }
-        if (key == GLFW_KEY_D && (mods & (GLFW_MOD_CONTROL | GLFW_MOD_ALT | GLFW_MOD_SUPER)) == 0) {
+        if (key == GLFW_KEY_D && noMods) {
             app->deleteRequested = true;
             return;
         }
-        if ((key == GLFW_KEY_BACKSPACE && (mods & (GLFW_MOD_CONTROL | GLFW_MOD_ALT | GLFW_MOD_SUPER)) == 0) ||
+        if (key == GLFW_KEY_F && noMods && app->thumbnailMode) {
+            app->toggleFavoritesFilterRequested = true;
+            return;
+        }
+        if (key == GLFW_KEY_TAB && noMods) {
+            app->toggleHudRequested = true;
+            return;
+        }
+        if (key == GLFW_KEY_P && noMods) {
+            app->toggleSlideshowRequested = true;
+            return;
+        }
+        if (key == GLFW_KEY_K && noMods && !app->thumbnailMode) {
+            app->toggleAnimPauseRequested = true;
+            return;
+        }
+        if (key == GLFW_KEY_R && noMods && !app->thumbnailMode) {
+            app->pendingRotateDelta += ((mods & GLFW_MOD_SHIFT) != 0) ? -1 : 1;
+            return;
+        }
+        if (key == GLFW_KEY_H && noMods && !app->thumbnailMode) {
+            app->flipHRequested = true;
+            return;
+        }
+        if (key == GLFW_KEY_V && noMods && !app->thumbnailMode) {
+            app->flipVRequested = true;
+            return;
+        }
+        if ((key == GLFW_KEY_0 || key == GLFW_KEY_KP_0) && (noMods || ctrlOnly) && !app->thumbnailMode) {
+            app->resetZoomRequested = true;
+            return;
+        }
+        if ((key == GLFW_KEY_BACKSPACE && noMods) ||
             (key == GLFW_KEY_UP && (mods & GLFW_MOD_ALT) != 0)) {
             app->parentFolderRequested = true;
             return;
@@ -3563,8 +4508,12 @@ void onKey(GLFWwindow* window, const int key, int, const int action, const int m
             return;
         }
         if (key == GLFW_KEY_ESCAPE) {
-            if (app->thumbnailMode) {
+            if (app->slideshowActive) {
+                app->stopSlideshow(true);
+            } else if (app->thumbnailMode) {
                 app->toggleThumbnailModeRequested = true;
+            } else if (app->isImageZoomed()) {
+                app->resetZoomRequested = true;
             } else {
                 app->exitFullscreenRequested = true;
             }
@@ -3576,7 +4525,7 @@ void onKey(GLFWwindow* window, const int key, int, const int action, const int m
         }
     }
     if (action == GLFW_PRESS || action == GLFW_REPEAT) {
-        if ((mods & (GLFW_MOD_CONTROL | GLFW_MOD_ALT | GLFW_MOD_SUPER)) == 0) {
+        if (noMods) {
             if (key == GLFW_KEY_RIGHT_BRACKET) {
                 app->pendingFavStep += 1;
                 return;
@@ -3585,6 +4534,36 @@ void onKey(GLFWwindow* window, const int key, int, const int action, const int m
                 app->pendingFavStep -= 1;
                 return;
             }
+            if (!app->thumbnailMode && key == GLFW_KEY_PERIOD) {
+                app->pendingAnimFrameStep += 1;
+                return;
+            }
+            if (!app->thumbnailMode && key == GLFW_KEY_COMMA) {
+                app->pendingAnimFrameStep -= 1;
+                return;
+            }
+        }
+        if (key == GLFW_KEY_EQUAL || key == GLFW_KEY_KP_ADD) {
+            if (app->thumbnailMode) {
+                app->pendingThumbSizeDelta += 24;
+            } else {
+                app->pendingImageZoomFactor *= 1.2;
+                app->pendingImageZoomCursorX = static_cast<double>(app->active().viewportWidth) * 0.5;
+                app->pendingImageZoomCursorY = static_cast<double>(app->active().viewportHeight) * 0.5;
+                app->hasPendingImageZoom = true;
+            }
+            return;
+        }
+        if (key == GLFW_KEY_MINUS || key == GLFW_KEY_KP_SUBTRACT) {
+            if (app->thumbnailMode) {
+                app->pendingThumbSizeDelta -= 24;
+            } else {
+                app->pendingImageZoomFactor /= 1.2;
+                app->pendingImageZoomCursorX = static_cast<double>(app->active().viewportWidth) * 0.5;
+                app->pendingImageZoomCursorY = static_cast<double>(app->active().viewportHeight) * 0.5;
+                app->hasPendingImageZoom = true;
+            }
+            return;
         }
         if (app->thumbnailMode) {
             if (key == GLFW_KEY_RIGHT) app->pendingThumbMoveX += 1;
@@ -3606,9 +4585,26 @@ void onKey(GLFWwindow* window, const int key, int, const int action, const int m
 }
 
 void onMouseButton(GLFWwindow* window, const int button, const int action, int) {
-    if (button != GLFW_MOUSE_BUTTON_LEFT || action != GLFW_PRESS) return;
     auto* app = static_cast<ViewerApp*>(glfwGetWindowUserPointer(window));
-    if (app == nullptr || app->transferInProgress || !app->thumbnailMode || window != app->activeWindow()) return;
+    if (app == nullptr || app->transferInProgress || window != app->activeWindow()) return;
+
+    if (!app->thumbnailMode) {
+        if (button == GLFW_MOUSE_BUTTON_MIDDLE && action == GLFW_PRESS) {
+            app->resetZoomRequested = true;
+            return;
+        }
+        if (button == GLFW_MOUSE_BUTTON_LEFT) {
+            if (action == GLFW_PRESS && app->isImageZoomed()) {
+                glfwGetCursorPos(window, &app->panLastCursorX, &app->panLastCursorY);
+                app->panningImage = true;
+            } else if (action == GLFW_RELEASE) {
+                app->panningImage = false;
+            }
+        }
+        return;
+    }
+
+    if (button != GLFW_MOUSE_BUTTON_LEFT || action != GLFW_PRESS) return;
 
     double cx = 0.0;
     double cy = 0.0;
@@ -3630,11 +4626,52 @@ void onMouseButton(GLFWwindow* window, const int button, const int action, int) 
     }
 }
 
+void onCursorPos(GLFWwindow* window, const double xpos, const double ypos) {
+    auto* app = static_cast<ViewerApp*>(glfwGetWindowUserPointer(window));
+    if (app == nullptr || !app->panningImage || window != app->activeWindow()) return;
+    if (glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) != GLFW_PRESS || !app->isImageZoomed()) {
+        app->panningImage = false;
+        return;
+    }
+    const double dx = xpos - app->panLastCursorX;
+    const double dy = ypos - app->panLastCursorY;
+    app->panLastCursorX = xpos;
+    app->panLastCursorY = ypos;
+    if (dx != 0.0 || dy != 0.0) {
+        app->panPxX += dx;
+        app->panPxY += dy;
+        app->updateSlotLayout(app->active(), app->active().viewportWidth, app->active().viewportHeight);
+        app->needsRender = true;
+    }
+}
+
 void onScroll(GLFWwindow* window, double, const double yoffset) {
     auto* app = static_cast<ViewerApp*>(glfwGetWindowUserPointer(window));
-    if (app == nullptr || app->transferInProgress || !app->thumbnailMode || window != app->activeWindow()) return;
-    const int step = std::max(1, app->thumbLayout.cellSize + app->thumbLayout.thumbGap);
-    app->pendingThumbScrollDelta -= yoffset * static_cast<double>(step) * 0.5;
+    if (app == nullptr || app->transferInProgress || window != app->activeWindow() || yoffset == 0.0) return;
+
+    const bool ctrlHeld = glfwGetKey(window, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS ||
+            glfwGetKey(window, GLFW_KEY_RIGHT_CONTROL) == GLFW_PRESS;
+
+    if (app->thumbnailMode) {
+        if (ctrlHeld) {
+            app->pendingThumbSizeDelta += (yoffset > 0.0) ? 24 : -24;
+        } else {
+            const int step = std::max(1, app->thumbLayout.cellSize + app->thumbLayout.thumbGap);
+            app->pendingThumbScrollDelta -= yoffset * static_cast<double>(step) * 0.5;
+        }
+        return;
+    }
+
+    if (!app->showingEmptyMessage && app->hasLoadedImage) {
+        double cx = 0.0;
+        double cy = 0.0;
+        glfwGetCursorPos(window, &cx, &cy);
+        const double stepFactor = std::pow(1.15, yoffset);
+        app->pendingImageZoomFactor *= stepFactor;
+        app->pendingImageZoomCursorX = cx;
+        app->pendingImageZoomCursorY = cy;
+        app->hasPendingImageZoom = true;
+    }
 }
 
 void onFramebufferSize(GLFWwindow* window, const int width, const int height) {
@@ -3675,15 +4712,35 @@ void run(StartupTarget target) {
     app.slots[1].index = 1;
 
     try {
+        const AppSettings savedSettings = SettingsStore::load();
+        app.thumbLayout.cellSize = std::clamp(savedSettings.thumbCellSize, 96, 384);
+        app.folderIndex.setSortOrder(savedSettings.sortOrder == 1 ? FolderSortOrder::Name : FolderSortOrder::LastModified);
+        app.viewSizeMode = (savedSettings.viewSizeMode == 1) ? ViewSizeMode::Fullscreen
+                : (savedSettings.viewSizeMode == 2 ? ViewSizeMode::Actual : ViewSizeMode::Fit80);
+        app.blackBackground = savedSettings.blackBackground;
+        app.slideshowIntervalMs = savedSettings.slideshowIntervalMs;
+        app.slideshowShuffle = savedSettings.slideshowShuffle;
+        app.hudPinned = savedSettings.hudPinned;
+
         const MonitorBounds primary = boundsOfMonitor(glfwGetPrimaryMonitor());
         const size_t initialThumbCount = target.folderDirs.size() + target.folderFiles.size();
-        WindowRect initialRect = target.isDirectory
-                ? centeredThumbWindowRect(initialThumbCount, primary, app.thumbLayout)
-                : windowRectForImage(target.image.width, target.image.height, primary, app.viewSizeMode);
+        WindowRect initialRect;
+        if (target.isDirectory) {
+            initialRect = centeredThumbWindowRect(initialThumbCount, primary, app.thumbLayout);
+        } else {
+            app.fullscreen = (app.viewSizeMode == ViewSizeMode::Fullscreen);
+            if (app.fullscreen || app.blackBackground) {
+                app.fullscreenMonitor = primary;
+                initialRect = {primary.x, primary.y, primary.width, primary.height + WINDOW_ROWS_BELOW_MONITOR};
+            } else {
+                initialRect = windowRectForImage(target.image.width, target.image.height, primary, app.viewSizeMode);
+            }
+        }
 
         platform::WindowHostCallbacks hostCallbacks;
         hostCallbacks.isMonitorBackdropActive = [&app]() { return app.useMonitorBackdropWindow(); };
         hostCallbacks.isThumbnailMode = [&app]() { return app.thumbnailMode; };
+        hostCallbacks.isImageZoomed = [&app]() { return app.isImageZoomed(); };
         hostCallbacks.isTransferInProgress = [&app]() { return app.transferInProgress; };
         hostCallbacks.hitTestThumbnail = [&app](const int x, const int y) { return app.hitTestThumbnail(x, y); };
         hostCallbacks.onCloseRequested = [&app]() { app.closeRequested = true; };
@@ -3713,6 +4770,7 @@ void run(StartupTarget target) {
             glfwSetWindowUserPointer(slot.window, &app);
             glfwSetKeyCallback(slot.window, onKey);
             glfwSetMouseButtonCallback(slot.window, onMouseButton);
+            glfwSetCursorPosCallback(slot.window, onCursorPos);
             glfwSetScrollCallback(slot.window, onScroll);
             glfwSetFramebufferSizeCallback(slot.window, onFramebufferSize);
             glfwSetWindowRefreshCallback(slot.window, onWindowRefresh);
@@ -3798,6 +4856,13 @@ void run(StartupTarget target) {
                 .build(*app.engine);
         app.starMaterialInstance = app.starMaterial->createInstance();
         app.starEntity = utils::EntityManager::get().create();
+
+        app.hudMaterial = filament::Material::Builder()
+                .package(HUD_MATERIAL, sizeof(HUD_MATERIAL))
+                .build(*app.engine);
+        app.hudMaterialInstance = app.hudMaterial->createInstance();
+        app.hudMaterialInstance->setParameter("opacity", 1.0f);
+        app.hudEntity = utils::EntityManager::get().create();
         app.favorites.load();
 
         app.prefetcher.start(app.folderIndex);
@@ -3825,6 +4890,9 @@ void run(StartupTarget target) {
         } else {
             app.currentFilePath = resolveFullPath(target.path);
             app.uploadDecodedImage(target.image, utf8FromPath(target.path), false);
+            if (app.fullscreen && !app.blackBackground) {
+                app.windowHost.applyClipRegion(app.activeSlot, app.fittedImageRectInMonitor(), false);
+            }
             app.updateWindowTitle(app.currentFilePath);
             app.folderIndex.setCurrentFile(app.currentFilePath);
             app.folderWatcher.watch(app.currentFilePath.parent_path());
@@ -3840,6 +4908,30 @@ void run(StartupTarget target) {
                !glfwWindowShouldClose(app.slots[1].window)) {
             if (std::exchange(app.pendingContextMenu, false)) {
                 app.showContextMenu(app.pendingContextMenuX, app.pendingContextMenuY);
+            }
+            if (std::exchange(app.copyImageRequested, false)) {
+                const std::filesystem::path imgPath = app.activeContextFilePath();
+                const std::filesystem::path itemPath = app.activeContextPath();
+                if (!imgPath.empty()) {
+                    if (copyImageToClipboard(app.activeWindow(), imgPath)) {
+                        app.showToast("Copied image");
+                    }
+                } else if (!itemPath.empty()) {
+                    if (platform::copyTextToClipboard(app.activeWindow(), utf8FromPath(resolveFullPath(itemPath).filename()))) {
+                        app.showToast("Copied filename");
+                    }
+                }
+            }
+            if (std::exchange(app.copyPathRequested, false)) {
+                const std::filesystem::path itemPath = app.activeContextPath();
+                if (!itemPath.empty()) {
+                    if (platform::copyTextToClipboard(app.activeWindow(), utf8FromPath(resolveFullPath(itemPath)))) {
+                        app.showToast("Copied path");
+                    }
+                }
+            }
+            if (std::exchange(app.renameRequested, false)) {
+                app.renameCurrentFile();
             }
             if (std::exchange(app.toggleThumbnailModeRequested, false)) {
                 if (app.thumbnailMode) {
@@ -3857,6 +4949,9 @@ void run(StartupTarget target) {
             if (std::exchange(app.toggleFavoriteRequested, false)) {
                 app.toggleFavorite();
             }
+            if (std::exchange(app.toggleFavoritesFilterRequested, false)) {
+                app.toggleFavoritesFilter();
+            }
             if (std::exchange(app.moveFavoritesRequested, false)) {
                 app.moveFavorites();
             }
@@ -3865,6 +4960,37 @@ void run(StartupTarget target) {
             }
             if (std::exchange(app.deleteRequested, false)) {
                 app.deleteCurrentImage();
+            }
+            if (std::exchange(app.toggleHudRequested, false)) {
+                app.toggleHudPinned();
+            }
+            if (std::exchange(app.toggleSlideshowRequested, false)) {
+                app.toggleSlideshow();
+            }
+            if (std::exchange(app.toggleAnimPauseRequested, false)) {
+                app.toggleAnimPause();
+            }
+            if (const int animStep = std::exchange(app.pendingAnimFrameStep, 0); animStep != 0) {
+                app.stepAnimationFrame(animStep);
+            }
+            if (std::exchange(app.resetZoomRequested, false)) {
+                app.resetZoom();
+            }
+            if (const int rotDelta = std::exchange(app.pendingRotateDelta, 0); rotDelta != 0) {
+                app.rotateImage(rotDelta);
+            }
+            if (std::exchange(app.flipHRequested, false)) {
+                app.flipImage(true);
+            }
+            if (std::exchange(app.flipVRequested, false)) {
+                app.flipImage(false);
+            }
+            if (std::exchange(app.hasPendingImageZoom, false)) {
+                const double factor = std::exchange(app.pendingImageZoomFactor, 1.0);
+                app.zoomImageAt(factor, app.pendingImageZoomCursorX, app.pendingImageZoomCursorY);
+            }
+            if (const int thumbDelta = std::exchange(app.pendingThumbSizeDelta, 0); thumbDelta != 0) {
+                app.adjustThumbCellSize(thumbDelta);
             }
             if (std::exchange(app.openSelectedThumbRequested, false)) {
                 app.exitThumbnailModeAndOpenSelected();
@@ -3894,14 +5020,38 @@ void run(StartupTarget target) {
                     app.thumbGridDirty = true;
                     app.needsRender = true;
                 }
-            } else if (const int step = std::exchange(app.pendingStep, 0); step != 0) {
-                app.navigateFolder(step);
+            } else {
+                if (const int step = std::exchange(app.pendingStep, 0); step != 0) {
+                    app.navigateFolder(step);
+                    if (app.slideshowActive) {
+                        app.nextSlideshowTime = std::chrono::steady_clock::now() +
+                                std::chrono::milliseconds(app.slideshowIntervalMs);
+                    }
+                }
+                app.advanceAnimationIfDue();
+                app.advanceSlideshowIfDue();
             }
             app.updateCursorAutoHide();
+            if (app.hasActiveToast()) {
+                const auto now = std::chrono::steady_clock::now();
+                const auto remMs = std::chrono::duration_cast<std::chrono::milliseconds>(app.toastExpiresAt - now).count();
+                if (remMs <= 340) app.needsRender = true;
+            } else if (!app.toastText.empty()) {
+                app.needsRender = true;
+            }
             if (app.needsRender) {
                 app.renderSlot(app.active());
             }
-            const double waitSeconds = (app.thumbnailMode && app.thumbCache.hasPendingWork()) ? 0.012 : 0.05;
+            double waitSeconds = (app.thumbnailMode && app.thumbCache.hasPendingWork()) ? 0.012 : 0.05;
+            if (!app.thumbnailMode && !app.animPaused &&
+                app.activeAnimation.has_value() && app.activeAnimation->isAnimated()) {
+                const auto now = std::chrono::steady_clock::now();
+                const auto remMs = std::chrono::duration_cast<std::chrono::milliseconds>(app.nextAnimFrameTime - now).count();
+                waitSeconds = std::min(waitSeconds, std::max(0.004, static_cast<double>(remMs) * 0.001));
+            }
+            if (app.hasActiveToast()) {
+                waitSeconds = std::min(waitSeconds, 0.016);
+            }
             glfwWaitEventsTimeout(waitSeconds);
         }
     } catch (...) {
@@ -3948,7 +5098,9 @@ int main(int argc, char** argv) {
     target.path = cleanTarget;
     if (std::filesystem::is_directory(cleanTarget, fsEc) && !fsEc) {
         target.isDirectory = true;
+        const AppSettings initSettings = SettingsStore::load();
         FolderIndex probe;
+        probe.setSortOrder(initSettings.sortOrder == 1 ? FolderSortOrder::Name : FolderSortOrder::LastModified);
         probe.setDirectory(cleanTarget);
         target.folderDirs = probe.allDirectories();
         target.folderFiles = probe.allFiles();
@@ -3962,7 +5114,7 @@ int main(int argc, char** argv) {
             showUserMessage("Image file is empty: " + utf8FromPath(cleanTarget), true);
             return 1;
         }
-        target.image = decodeImageFile(cleanTarget);
+        target.image = decodeImageFile(cleanTarget, /*decodeAnimation=*/true);
         if (target.image.pixels == nullptr) {
             showUserMessage(target.image.error, true);
             return 1;

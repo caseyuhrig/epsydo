@@ -19,6 +19,7 @@ public:
     bool toggle(const std::filesystem::path& path);
     bool remove(const std::filesystem::path& path);
     size_t removeBatch(const std::vector<std::filesystem::path>& paths);
+    bool rename(const std::filesystem::path& oldPath, const std::filesystem::path& newPath);
 
     std::vector<std::filesystem::path> entries() const { return ordered_; }
     bool empty() const { return ordered_.empty(); }
