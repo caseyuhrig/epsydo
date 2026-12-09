@@ -18,6 +18,7 @@
 //   [ / ]                            Previous / next favorite in current folder
 //   M                                Move all favorites in current folder to a chosen folder
 //   T                                Toggle between Image View and Thumbnail View
+//   B                                Toggle solid black / transparent background (Image View)
 //   S                                Cycle sort order (Last Modified / Name)
 //   Enter / Double-click             Open selected thumbnail in Image View
 //   Alt+Enter / F11                  Cycle view size (80% fit -> Fullscreen -> Actual size)
@@ -128,7 +129,8 @@ constexpr float CLEAR_SRGB = 0.08f;
 constexpr float CLEAR_LINEAR = 0.007f;
 
 // Thumbnail grid GPU cache sizing & runtime-configurable layout (borders/insets default to 0).
-constexpr uint32_t THUMB_GPU_SLOTS = 256;
+// 1024 layers keeps ~15-25 full pages resident in VRAM so paging back and forth never reloads.
+constexpr uint32_t THUMB_GPU_SLOTS = 1024;
 
 enum class ThumbScaleMode {
     Contain,  // Fit entire image inside the square cell (letterboxed/pillarboxed)
@@ -167,6 +169,7 @@ constexpr UINT CMD_SIZE_FIT80 = 1014;
 constexpr UINT CMD_SIZE_FULLSCREEN = 1015;
 constexpr UINT CMD_SIZE_ACTUAL = 1016;
 constexpr UINT CMD_QUIT = 1017;
+constexpr UINT CMD_BLACK_BACKGROUND = 1018;
 
 enum class ViewSizeMode {
     Fit80,       // Scale up or down maintaining aspect ratio to fill 80% of monitor (default)
@@ -175,6 +178,7 @@ enum class ViewSizeMode {
 };
 
 constexpr wchar_t OWNER_WINDOW_CLASS[] = L"epsydo_owner_window";
+constexpr wchar_t BACKDROP_WINDOW_CLASS[] = L"epsydo_backdrop_window";
 constexpr wchar_t METADATA_WINDOW_CLASS[] = L"epsydo_metadata_window";
 constexpr wchar_t MOVE_PROGRESS_WINDOW_CLASS[] = L"epsydo_move_progress_window";
 constexpr int ID_MOVE_PROGRESS_LABEL = 2001;
@@ -1121,6 +1125,7 @@ struct WindowSlot {
 
 struct ViewerApp {
     HWND ownerHwnd = nullptr;
+    HWND backdropHwnd = nullptr;
     HICON appIconBig = nullptr;
     HICON appIconSmall = nullptr;
     std::wstring currentTitle = L"epsydo";
@@ -1222,8 +1227,10 @@ struct ViewerApp {
     bool needsRender = true;
     bool closeRequested = false;
     bool fullscreen = false;
+    bool blackBackground = false;
     ViewSizeMode viewSizeMode = ViewSizeMode::Fit80;
     bool toggleFullscreenRequested = false;
+    bool toggleBlackBackgroundRequested = false;
     bool exitFullscreenRequested = false;
     bool suppressResizeRender = false;
     int pendingStep = 0;
@@ -1272,6 +1279,11 @@ struct ViewerApp {
             if (!filename.empty()) title = filename;
         }
         currentTitle = std::move(title);
+        if (backdropHwnd != nullptr) {
+            DestroyWindow(backdropHwnd);
+            backdropHwnd = nullptr;
+            UnregisterClassW(BACKDROP_WINDOW_CLASS, GetModuleHandleW(nullptr));
+        }
         if (ownerHwnd != nullptr) {
             SetWindowTextW(ownerHwnd, currentTitle.c_str());
         }
@@ -1299,7 +1311,12 @@ struct ViewerApp {
     }
 
     bool isPointOverImageBody(HWND hwnd, const POINT screenPt) const {
-        if (hwnd == nullptr || WindowFromPoint(screenPt) != hwnd) return false;
+        if (hwnd == nullptr) return false;
+        HWND hit = WindowFromPoint(screenPt);
+        if (backdropHwnd != nullptr && IsWindowVisible(backdropHwnd) && hit == backdropHwnd) {
+            return true;
+        }
+        if (hit != hwnd) return false;
         if (fullscreen) return true;
         RECT rc{};
         if (!GetWindowRect(hwnd, &rc)) return false;
@@ -1324,8 +1341,11 @@ struct ViewerApp {
             lastCursorMoveTime = now;
             if (cursorHidden) {
                 cursorHidden = false;
-                PostMessageW(active().hwnd, WM_SETCURSOR,
-                        reinterpret_cast<WPARAM>(active().hwnd), MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
+                HWND target = WindowFromPoint(pt);
+                if (target != nullptr) {
+                    PostMessageW(target, WM_SETCURSOR,
+                            reinterpret_cast<WPARAM>(target), MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
+                }
             }
             return;
         }
@@ -1339,9 +1359,21 @@ struct ViewerApp {
         if (!cursorHidden && (now - lastCursorMoveTime) >= CURSOR_HIDE_DELAY) {
             cursorHidden = true;
             SetCursor(nullptr);
-            PostMessageW(active().hwnd, WM_SETCURSOR,
-                    reinterpret_cast<WPARAM>(active().hwnd), MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
+            HWND target = WindowFromPoint(pt);
+            if (target != nullptr) {
+                PostMessageW(target, WM_SETCURSOR,
+                        reinterpret_cast<WPARAM>(target), MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
+            }
         }
+    }
+
+    void updateBackdropWindow();
+    void toggleBlackBackground() {
+        if (thumbnailMode || showingEmptyMessage) return;
+        blackBackground = !blackBackground;
+        updateBackdropWindow();
+        needsRender = true;
+        log(std::string("Black background: ") + (blackBackground ? "ON" : "OFF"));
     }
 
     void refreshMetadataWindow();
@@ -1542,30 +1574,44 @@ struct ViewerApp {
         const int lastVisibleRow = std::clamp(
                 static_cast<int>((thumbScrollY + m.fbHeight - thumbLayout.pageMargin) / m.stepY), 0, std::max(0, m.rows - 1));
 
-        const int lookaheadRows = 2;
+        // Preload more than a full page ahead and behind so PgDn/PgUp lands on already-uploaded GPU tiles.
+        const int lookaheadRows = std::max(4, m.visibleRows + 2);
         const int preFirstRow = std::max(0, firstVisibleRow - lookaheadRows);
         const int preLastRow = std::min(std::max(0, m.rows - 1), lastVisibleRow + lookaheadRows);
 
-        thumbLruTick++;
         std::vector<size_t> missingVisible;
         std::vector<size_t> missingLookahead;
 
-        for (int row = preFirstRow; row <= preLastRow; row++) {
-            const bool isVisible = (row >= firstVisibleRow && row <= lastVisibleRow);
+        auto inspectRow = [&](const int row, const uint64_t tick, std::vector<size_t>& outMissing) {
             const size_t rowStart = static_cast<size_t>(row) * static_cast<size_t>(m.cols);
             const size_t rowEnd = std::min(thumbFiles.size(), rowStart + static_cast<size_t>(m.cols));
             for (size_t idx = rowStart; idx < rowEnd; idx++) {
                 if (const auto it = thumbFileToSlot.find(idx); it != thumbFileToSlot.end()) {
-                    thumbGpuSlots[it->second].lastUsedTick = thumbLruTick;
+                    thumbGpuSlots[it->second].lastUsedTick = tick;
                     continue;
                 }
                 if (thumbFailedIndices.find(idx) != thumbFailedIndices.end()) continue;
-                if (isVisible) {
-                    missingVisible.push_back(idx);
-                } else {
-                    missingLookahead.push_back(idx);
-                }
+                outMissing.push_back(idx);
             }
+        };
+
+        // Touch lookahead rows with an earlier tick, then visible rows with the newest tick so LRU
+        // eviction always preserves the visible page first, then adjacent pages.
+        const uint64_t lookaheadTick = ++thumbLruTick;
+        for (int dist = 1; dist <= lookaheadRows; dist++) {
+            const int belowRow = lastVisibleRow + dist;
+            if (belowRow <= preLastRow) {
+                inspectRow(belowRow, lookaheadTick, missingLookahead);
+            }
+            const int aboveRow = firstVisibleRow - dist;
+            if (aboveRow >= preFirstRow) {
+                inspectRow(aboveRow, lookaheadTick, missingLookahead);
+            }
+        }
+
+        const uint64_t visibleTick = ++thumbLruTick;
+        for (int row = firstVisibleRow; row <= lastVisibleRow; row++) {
+            inspectRow(row, visibleTick, missingVisible);
         }
 
         missingVisible.insert(missingVisible.end(), missingLookahead.begin(), missingLookahead.end());
@@ -1576,8 +1622,8 @@ struct ViewerApp {
     bool pollAndUploadCompletedThumbs() {
         if (!thumbnailMode || thumbArrayTexture == nullptr) return false;
         std::vector<CompletedThumb> ready;
-        ready.reserve(16);
-        if (thumbCache.pollCompleted(ready, 16) == 0) return false;
+        ready.reserve(64);
+        if (thumbCache.pollCompleted(ready, 64) == 0) return false;
 
         bool changed = false;
         for (CompletedThumb& done : ready) {
@@ -2186,7 +2232,12 @@ struct ViewerApp {
             flushed = true;
         }
         if (revealIfFirst && !shown) {
-            if (ownerHwnd != nullptr) {
+            if (backdropHwnd != nullptr) {
+            DestroyWindow(backdropHwnd);
+            backdropHwnd = nullptr;
+            UnregisterClassW(BACKDROP_WINDOW_CLASS, GetModuleHandleW(nullptr));
+        }
+        if (ownerHwnd != nullptr) {
                 ShowWindow(ownerHwnd, SW_SHOWNOACTIVATE);
             }
             glfwShowWindow(slot.window);
@@ -2222,6 +2273,7 @@ struct ViewerApp {
         ShowWindow(front.hwnd, SW_HIDE);
 
         activeSlot = 1 - activeSlot;
+        updateBackdropWindow();
         return flushed;
     }
 
@@ -2675,6 +2727,7 @@ struct ViewerApp {
 
         setSceneMode(false);
         starDirty = true;
+        updateBackdropWindow();
 
         const MonitorBounds monitor = monitorForWindow(activeWindow());
         const WindowRect targetRect = centeredWindowRect(CARD_W, CARD_H, monitor);
@@ -3273,6 +3326,8 @@ struct ViewerApp {
         const bool hasFolderImages = !showingEmptyMessage && folderIndex.imageCount() > 0;
         const UINT thumbFlags = MF_STRING | (hasFolderImages ? MF_ENABLED : MF_GRAYED) |
                 (thumbnailMode ? MF_CHECKED : MF_UNCHECKED);
+        const UINT blackBgFlags = MF_STRING | ((!thumbnailMode && !showingEmptyMessage) ? MF_ENABLED : MF_GRAYED) |
+                (blackBackground ? MF_CHECKED : MF_UNCHECKED);
         const UINT sizePopupFlags = MF_POPUP | (hasFolderImages ? MF_ENABLED : MF_GRAYED);
         const UINT activeSizeCmd = (viewSizeMode == ViewSizeMode::Fullscreen)
                 ? CMD_SIZE_FULLSCREEN
@@ -3308,6 +3363,7 @@ struct ViewerApp {
                 DestroyMenu(sizeMenu);
             }
         }
+        AppendMenuW(menu, blackBgFlags, CMD_BLACK_BACKGROUND, L"Black Background\tB");
         if (HMENU sortMenu = CreatePopupMenu()) {
             AppendMenuW(sortMenu, MF_STRING, CMD_SORT_LAST_MODIFIED, L"Last Modified");
             AppendMenuW(sortMenu, MF_STRING, CMD_SORT_NAME, L"Name");
@@ -3383,6 +3439,9 @@ struct ViewerApp {
                 break;
             case CMD_SIZE_ACTUAL:
                 setViewSizeMode(ViewSizeMode::Actual);
+                break;
+            case CMD_BLACK_BACKGROUND:
+                toggleBlackBackground();
                 break;
             case CMD_SORT_LAST_MODIFIED:
                 applySortOrder(FolderSortOrder::LastModified);
@@ -3542,6 +3601,11 @@ struct ViewerApp {
                 slot.window = nullptr;
                 slot.hwnd = nullptr;
             }
+        }
+        if (backdropHwnd != nullptr) {
+            DestroyWindow(backdropHwnd);
+            backdropHwnd = nullptr;
+            UnregisterClassW(BACKDROP_WINDOW_CLASS, GetModuleHandleW(nullptr));
         }
         if (ownerHwnd != nullptr) {
             DestroyWindow(ownerHwnd);
@@ -3890,6 +3954,131 @@ void ViewerApp::closeMoveProgressDialog() {
     DestroyWindow(toDestroy);
 }
 
+LRESULT CALLBACK backdropWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_MOUSEACTIVATE) {
+        if (activeApp != nullptr && activeApp->active().hwnd != nullptr && IsWindow(activeApp->active().hwnd)) {
+            SetForegroundWindow(activeApp->active().hwnd);
+            SetFocus(activeApp->active().hwnd);
+        }
+        return MA_NOACTIVATE;
+    }
+    if (msg == WM_MOUSEMOVE && activeApp != nullptr) {
+        POINT pt{};
+        GetCursorPos(&pt);
+        if (pt.x != activeApp->lastCursorPos.x || pt.y != activeApp->lastCursorPos.y) {
+            activeApp->lastCursorPos = pt;
+            activeApp->lastCursorMoveTime = std::chrono::steady_clock::now();
+            activeApp->cursorHidden = false;
+        }
+    }
+    if (msg == WM_SETCURSOR && activeApp != nullptr &&
+        activeApp->cursorHidden && !activeApp->thumbnailMode && !activeApp->contextMenuOpen) {
+        SetCursor(nullptr);
+        return TRUE;
+    }
+    if (msg == WM_RBUTTONUP && activeApp != nullptr && !activeApp->transferInProgress) {
+        POINT pt{};
+        GetCursorPos(&pt);
+        activeApp->pendingContextMenu = true;
+        activeApp->pendingContextMenuPos = pt;
+        return 0;
+    }
+    if (msg == WM_LBUTTONDOWN && activeApp != nullptr) {
+        activeApp->resetCursorIdle(true);
+        if (activeApp->active().hwnd != nullptr && IsWindow(activeApp->active().hwnd)) {
+            SetForegroundWindow(activeApp->active().hwnd);
+            SetFocus(activeApp->active().hwnd);
+        }
+        return 0;
+    }
+    if (msg == WM_CLOSE) {
+        if (activeApp != nullptr && !activeApp->transferInProgress) {
+            activeApp->closeRequested = true;
+        }
+        return 0;
+    }
+    if (msg == WM_ERASEBKGND) {
+        HDC hdc = reinterpret_cast<HDC>(wParam);
+        RECT rc{};
+        GetClientRect(hwnd, &rc);
+        FillRect(hdc, &rc, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
+        return 1;
+    }
+    if (msg == WM_PAINT) {
+        PAINTSTRUCT ps{};
+        HDC hdc = BeginPaint(hwnd, &ps);
+        FillRect(hdc, &ps.rcPaint, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+void ViewerApp::updateBackdropWindow() {
+    const bool wantBackdrop = shown && blackBackground && !thumbnailMode && !showingEmptyMessage &&
+            active().hwnd != nullptr;
+
+    if (materialInstance != nullptr) {
+        if (wantBackdrop) {
+            materialInstance->setParameter("background", float3{0.0f, 0.0f, 0.0f});
+        } else {
+            materialInstance->setParameter("background", float3{CLEAR_LINEAR, CLEAR_LINEAR, CLEAR_LINEAR});
+        }
+    }
+    filament::Renderer::ClearOptions clear;
+    clear.clearColor = wantBackdrop
+            ? filament::math::float4{0.0f, 0.0f, 0.0f, 1.0f}
+            : filament::math::float4{CLEAR_SRGB, CLEAR_SRGB, CLEAR_SRGB, 1.0f};
+    clear.clear = true;
+    for (WindowSlot& slot : slots) {
+        if (slot.renderer != nullptr) {
+            slot.renderer->setClearOptions(clear);
+        }
+    }
+
+    if (!wantBackdrop) {
+        if (backdropHwnd != nullptr && IsWindowVisible(backdropHwnd)) {
+            ShowWindow(backdropHwnd, SW_HIDE);
+        }
+        return;
+    }
+
+    if (backdropHwnd == nullptr) {
+        HINSTANCE instance = GetModuleHandleW(nullptr);
+        WNDCLASSEXW wc{};
+        wc.cbSize = sizeof(wc);
+        wc.lpfnWndProc = backdropWindowProc;
+        wc.hInstance = instance;
+        wc.hCursor = LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_ARROW));
+        wc.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
+        wc.lpszClassName = BACKDROP_WINDOW_CLASS;
+        RegisterClassExW(&wc);
+
+        backdropHwnd = CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                BACKDROP_WINDOW_CLASS,
+                L"",
+                WS_POPUP,
+                0, 0, 1, 1,
+                ownerHwnd,
+                nullptr,
+                instance,
+                nullptr);
+        if (backdropHwnd != nullptr) {
+            const BOOL disableTransitions = TRUE;
+            DwmSetWindowAttribute(backdropHwnd, DWMWA_TRANSITIONS_FORCEDISABLED,
+                    &disableTransitions, sizeof(disableTransitions));
+        }
+    }
+
+    if (backdropHwnd != nullptr) {
+        const MonitorBounds mon = fullscreen ? fullscreenMonitor : monitorForWindow(activeWindow());
+        SetWindowPos(backdropHwnd, active().hwnd,
+                mon.x, mon.y, mon.width, mon.height,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    }
+}
+
 LRESULT CALLBACK ownerWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     if (msg == WM_CLOSE) {
         if (activeApp != nullptr) {
@@ -3908,6 +4097,7 @@ LRESULT CALLBACK ownerWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         if (activeApp != nullptr && activeApp->shown && activeApp->active().hwnd != nullptr) {
             SetForegroundWindow(activeApp->active().hwnd);
             SetFocus(activeApp->active().hwnd);
+            activeApp->updateBackdropWindow();
         }
         return 0;
     }
@@ -3920,6 +4110,7 @@ LRESULT CALLBACK ownerWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
     if (msg == WM_SIZE && wParam == SIZE_RESTORED) {
         if (activeApp != nullptr && activeApp->shown && activeApp->active().hwnd != nullptr) {
             SetFocus(activeApp->active().hwnd);
+            activeApp->updateBackdropWindow();
             activeApp->needsRender = true;
         }
         return 0;
@@ -4057,6 +4248,12 @@ LRESULT CALLBACK borderlessWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         }
         return 0;
     }
+    if (msg == WM_ACTIVATE && LOWORD(wParam) != WA_INACTIVE && activeApp != nullptr && activeApp->blackBackground) {
+        activeApp->updateBackdropWindow();
+    }
+    if (msg == WM_EXITSIZEMOVE && activeApp != nullptr && activeApp->blackBackground) {
+        activeApp->updateBackdropWindow();
+    }
     if (msg == WM_WINDOWPOSCHANGING) {
         auto* pos = reinterpret_cast<WINDOWPOS*>(lParam);
         pos->flags |= SWP_NOCOPYBITS;
@@ -4098,6 +4295,10 @@ void onKey(GLFWwindow* window, const int key, int, const int action, const int m
         }
         if (key == GLFW_KEY_T) {
             app->toggleThumbnailModeRequested = true;
+            return;
+        }
+        if (key == GLFW_KEY_B && (mods & (GLFW_MOD_CONTROL | GLFW_MOD_ALT | GLFW_MOD_SUPER)) == 0) {
+            app->toggleBlackBackgroundRequested = true;
             return;
         }
         if (key == GLFW_KEY_S && (mods & (GLFW_MOD_CONTROL | GLFW_MOD_ALT | GLFW_MOD_SUPER)) == 0) {
@@ -4442,6 +4643,9 @@ void run(StartupTarget target) {
             }
             if (std::exchange(app.toggleFullscreenRequested, false)) {
                 app.cycleViewSizeMode();
+            }
+            if (std::exchange(app.toggleBlackBackgroundRequested, false)) {
+                app.toggleBlackBackground();
             }
             if (std::exchange(app.exitFullscreenRequested, false)) {
                 app.exitFullscreen();

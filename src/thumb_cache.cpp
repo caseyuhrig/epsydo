@@ -88,6 +88,7 @@ void ThumbCache::stop() {
     workers_.clear();
     const std::lock_guard<std::mutex> lock(mutex_);
     completed_.clear();
+    completedIndices_.clear();
     inFlight_.clear();
     files_.clear();
     running_ = false;
@@ -101,6 +102,7 @@ void ThumbCache::setFolder(const uint64_t folderGeneration, std::vector<std::fil
         files_ = std::move(files);
         pending_.clear();
         inFlight_.clear();
+        completedIndices_.clear();
         completed_.clear();
     }
     cv_.notify_all();
@@ -112,7 +114,9 @@ void ThumbCache::setPriorityQueue(const uint64_t folderGeneration, const std::ve
         if (folderGeneration != folderGeneration_) return;
         pending_.clear();
         for (const size_t idx : indices) {
-            if (idx < files_.size() && inFlight_.find(idx) == inFlight_.end()) {
+            if (idx < files_.size() &&
+                inFlight_.find(idx) == inFlight_.end() &&
+                completedIndices_.find(idx) == completedIndices_.end()) {
                 pending_.push_back(idx);
             }
         }
@@ -124,6 +128,7 @@ size_t ThumbCache::pollCompleted(std::vector<CompletedThumb>& out, const size_t 
     const std::lock_guard<std::mutex> lock(mutex_);
     size_t count = 0;
     while (count < maxCount && !completed_.empty()) {
+        completedIndices_.erase(completed_.front().fileIndex);
         out.push_back(std::move(completed_.front()));
         completed_.pop_front();
         count++;
@@ -238,6 +243,7 @@ void ThumbCache::workerLoop() {
             if (jobGen == folderGeneration_) {
                 inFlight_.erase(jobIndex);
                 if (!stopping_) {
+                    completedIndices_.insert(jobIndex);
                     completed_.push_back(std::move(done));
                 }
             }

@@ -62,6 +62,7 @@ private:
     std::vector<std::filesystem::path> files_;
     std::deque<size_t> pending_;
     std::unordered_set<size_t> inFlight_;
+    std::unordered_set<size_t> completedIndices_;
     std::deque<CompletedThumb> completed_;
     std::vector<std::thread> workers_;
 };

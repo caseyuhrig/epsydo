@@ -93,6 +93,7 @@ You can also **drag and drop** an image file or folder directly onto the window.
 | `M` | Move favorites to a chosen folder | Move favorites to a chosen folder |
 | `Enter` | — | Open selected image in Image View |
 | `Alt+Enter` / `F11` | Cycle size: 80% fit → Fullscreen → Actual Size | Open selected image in Fullscreen |
+| `B` | Toggle solid black / transparent background | — |
 | `Esc` | Exit fullscreen back to 80% fit | Return to Image View |
 | `Q` / `Alt+F4` | Quit | Quit |
 
@@ -109,8 +110,9 @@ You can also **drag and drop** an image file or folder directly onto the window.
 9. **Move Favorites** (`M`) — opens the system folder picker and a progress dialog (with **Cancel** and exit protection) to move the current folder's favorited files in insertion order while preserving original timestamps, removing each entry as it moves and updating the open view live (jumping to the next non-favorite image or displaying a "No images in this folder" screen if emptied).
 10. **Thumbnails** (`T`) — toggles between Image View and Thumbnail View.
 11. **View Size** (`F11`) — choose or cycle between **Fit 80%** (default), **Fullscreen**, and **Actual Size**.
-12. **Sort** (`S`) — choose **Last Modified** (default, newest first) or **Name** (natural order).
-13. **Quit** (`Q`) — close `epsydo`.
+12. **Black Background** (`B`) — toggles a solid black vs. transparent background on the single-image screen (works across 80% fit, Fullscreen, and Actual Size, as well as transparent PNGs).
+13. **Sort** (`S`) — choose **Last Modified** (default, newest first) or **Name** (natural order).
+14. **Quit** (`Q`) — close `epsydo`.
 
 ---
 
