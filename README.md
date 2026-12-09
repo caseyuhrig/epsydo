@@ -16,7 +16,7 @@
 - **Borderless, flicker-free window** — opens images fitted to **80% of the monitor** (maintaining aspect ratio, centered) and cycles cleanly between **80% fit → Fullscreen → Actual Size (1:1)** via `F11` / `Alt+Enter`. Double-buffered window swaps and DWM VBlank sync eliminate resize stretch and taskbar button flicker.
 - **Instant folder browsing & live watching** — indexes folders asynchronously on a background thread using portable C++20 STL, monitors the open folder in real time (`ReadDirectoryChangesW`) to automatically pick up copied-in, renamed, or deleted images, sorts by **Last Modified** (newest first, default) or **Name** (natural sort), and pre-decodes adjacent images in the background.
 - **Fullscreen'ish mode** — monitor-sized borderless window with transparent margins outside the image's aspect ratio (never triggers OS-level exclusive fullscreen).
-- **Multi-threaded Thumbnail View** — single-draw-call Vulkan `SAMPLER_2D_ARRAY` grid with 1 px black grid lines, 1 px selection highlight, `Cover` (fill-square) scaling, snug auto-sized window for small folders, and a multi-threaded SIMD (`stb_image_resize2`) disk cache stored under `~/.epsydo/thumbs/<path>/<filename>.thumb.png`.
+- **Multi-threaded Thumbnail View & Folder Browsing** — single-draw-call Vulkan `SAMPLER_2D_ARRAY` grid (1,024 GPU slots with full-page+ lookahead) showing subfolders (antialiased folder outline + name) and images, with `Backspace` / mouse Back button / `Alt+Up` to go up a folder, 1 px black grid lines, 1 px selection highlight, `Cover` (fill-square) scaling, row/column-snapped window sizing, and a multi-threaded SIMD (`stb_image_resize2`) disk cache stored under `~/.epsydo/thumbs/<path>/<filename>.thumb.png`.
 - **Favorites & batch move** — press `Space` to flag/unflag images as favorites (stored in insertion order in `~/.epsydo/favorites.txt`, shown with a top-right yellow star in both Image View and Thumbnail View), and press `M` (or **Move Favorites**) to move the current folder's favorites in order to a chosen folder while preserving original modification timestamps.
 - **Image metadata viewer (`I`)** — opens a copy-pasteable system window displaying file details, PNG text/AI chunks (`tEXt`, `zTXt`, `iTXt`, `eXIf`), JPEG EXIF/GPS/XMP/`UserComment`, GIF comments, and BMP headers, updating live as you browse.
 - **Auto-hiding cursor** — automatically hides the mouse pointer after 3 seconds of stillness over the image and restores it immediately on movement.
@@ -74,7 +74,8 @@ You can also **drag and drop** an image file or folder directly onto the window.
 | **Right-Click** | Open context menu |
 | **Mouse Wheel** (Thumbnail View) | Scroll thumbnail grid |
 | **Single-Click** (Thumbnail View) | Select thumbnail |
-| **Double-Click** (Thumbnail View) | Open selected thumbnail in Image View |
+| **Double-Click** (Thumbnail View) | Open selected image or subfolder |
+| **Mouse Back Button** (Thumbnail View) | Go up one folder |
 
 ### Keyboard
 
@@ -91,7 +92,8 @@ You can also **drag and drop** an image file or folder directly onto the window.
 | `Space` | Toggle favorite (star indicator, `~/.epsydo/favorites.txt`) | Toggle favorite on selected thumbnail |
 | `[` / `]` | Previous / next favorite in current folder | Jump selection to previous / next favorite |
 | `M` | Move favorites to a chosen folder | Move favorites to a chosen folder |
-| `Enter` | — | Open selected image in Image View |
+| `Enter` | — | Open selected image or subfolder |
+| `Backspace` / `Alt+Up` | — | Go up one folder (selects previous subfolder) |
 | `Alt+Enter` / `F11` | Cycle size: 80% fit → Fullscreen → Actual Size | Open selected image in Fullscreen |
 | `B` | Toggle solid black / transparent background | — |
 | `Esc` | Exit fullscreen back to 80% fit | Return to Image View |
@@ -109,10 +111,11 @@ You can also **drag and drop** an image file or folder directly onto the window.
 8. **Previous Favorite** (`[`) / **Next Favorite** (`]`) — jump to the previous or next favorited image in the current folder.
 9. **Move Favorites** (`M`) — opens the system folder picker and a progress dialog (with **Cancel** and exit protection) to move the current folder's favorited files in insertion order while preserving original timestamps, removing each entry as it moves and updating the open view live (jumping to the next non-favorite image or displaying a "No images in this folder" screen if emptied).
 10. **Thumbnails** (`T`) — toggles between Image View and Thumbnail View.
-11. **View Size** (`F11`) — choose or cycle between **Fit 80%** (default), **Fullscreen**, and **Actual Size**.
-12. **Black Background** (`B`) — toggles a solid black vs. transparent background on the single-image screen (works across 80% fit, Fullscreen, and Actual Size, as well as transparent PNGs).
-13. **Sort** (`S`) — choose **Last Modified** (default, newest first) or **Name** (natural order).
-14. **Quit** (`Q`) — close `epsydo`.
+11. **Parent Folder** (`Backspace`) — goes up one folder in Thumbnail View (also bound to the mouse Back button and `Alt+Up`).
+12. **View Size** (`F11`) — choose or cycle between **Fit 80%** (default), **Fullscreen**, and **Actual Size**.
+13. **Black Background** (`B`) — toggles a solid black vs. transparent background on the single-image screen (works across 80% fit, Fullscreen, and Actual Size, as well as transparent PNGs).
+14. **Sort** (`S`) — choose **Last Modified** (default, newest first) or **Name** (natural order).
+15. **Quit** (`Q`) — close `epsydo`.
 
 ---
 

@@ -20,7 +20,8 @@
 //   T                                Toggle between Image View and Thumbnail View
 //   B                                Toggle solid black / transparent background (Image View)
 //   S                                Cycle sort order (Last Modified / Name)
-//   Enter / Double-click             Open selected thumbnail in Image View
+//   Enter / Double-click             Open selected thumbnail or subfolder
+//   Backspace / Mouse Back / Alt+Up  Go up one folder (Thumbnail View)
 //   Alt+Enter / F11                  Cycle view size (80% fit -> Fullscreen -> Actual size)
 //   Esc                              Return to normal Image View
 //   Q                                Close
@@ -170,6 +171,7 @@ constexpr UINT CMD_SIZE_FULLSCREEN = 1015;
 constexpr UINT CMD_SIZE_ACTUAL = 1016;
 constexpr UINT CMD_QUIT = 1017;
 constexpr UINT CMD_BLACK_BACKGROUND = 1018;
+constexpr UINT CMD_PARENT_FOLDER = 1019;
 
 enum class ViewSizeMode {
     Fit80,       // Scale up or down maintaining aspect ratio to fill 80% of monitor (default)
@@ -358,6 +360,7 @@ struct StartupTarget {
     bool isDirectory = false;
     std::filesystem::path path;
     LoadedImage image;
+    std::vector<std::filesystem::path> folderDirs;
     std::vector<std::filesystem::path> folderFiles;
 };
 
@@ -683,7 +686,8 @@ std::vector<uint8_t> renderEmptyFolderCardRgba(const int width, const int height
     if (subFont != nullptr) SelectObject(memDc, subFont);
     SetTextColor(memDc, RGB(152, 158, 168));
     RECT subRect{24, height / 2 + 8, width - 24, height / 2 + 40};
-    DrawTextW(memDc, L"Drop an image or folder here, or press Q to close", -1, &subRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    DrawTextW(memDc, L"Drop an image or folder, press Backspace to go up, or Q to close",
+            -1, &subRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
     if (oldFont != nullptr) SelectObject(memDc, oldFont);
     if (titleFont != nullptr) DeleteObject(titleFont);
@@ -1184,6 +1188,7 @@ struct ViewerApp {
     POINT thumbDragStart{};
     bool toggleThumbnailModeRequested = false;
     bool openSelectedThumbRequested = false;
+    bool parentFolderRequested = false;
     bool cycleSortRequested = false;
     bool toggleFavoriteRequested = false;
     bool moveFavoritesRequested = false;
@@ -1218,6 +1223,7 @@ struct ViewerApp {
     uint64_t thumbFolderGen = 0;
     uint64_t thumbLruTick = 0;
     std::vector<std::filesystem::path> thumbFiles;
+    size_t thumbDirCount = 0;
     size_t thumbSelected = 0;
     double thumbScrollY = 0.0;
     std::array<ThumbGpuSlot, THUMB_GPU_SLOTS> thumbGpuSlots{};
@@ -1268,13 +1274,35 @@ struct ViewerApp {
         return nullptr;
     }
 
-    std::filesystem::path activeContextFilePath() const {
+    bool isThumbDirectory(const size_t idx) const {
+        return idx < thumbDirCount && idx < thumbFiles.size();
+    }
+
+    std::filesystem::path activeContextPath() const {
         if (showingEmptyMessage) return {};
         if (thumbnailMode) {
             if (thumbSelected < thumbFiles.size()) return thumbFiles[thumbSelected];
             return {};
         }
         return currentFilePath;
+    }
+
+    std::filesystem::path activeContextFilePath() const {
+        if (showingEmptyMessage) return {};
+        if (thumbnailMode) {
+            if (thumbSelected < thumbFiles.size() && !isThumbDirectory(thumbSelected)) {
+                return thumbFiles[thumbSelected];
+            }
+            return {};
+        }
+        return currentFilePath;
+    }
+
+    bool hasParentFolder() const {
+        const std::filesystem::path curDir = activeFolderPath();
+        if (curDir.empty()) return false;
+        const std::filesystem::path parent = stripTrailingSeparators(curDir.parent_path());
+        return !parent.empty() && !pathsEqual(parent, curDir);
     }
 
     void updateWindowTitle(const std::filesystem::path& filePath) {
@@ -2042,6 +2070,7 @@ struct ViewerApp {
                     const size_t rowStart = static_cast<size_t>(row) * static_cast<size_t>(m.cols);
                     const size_t rowEnd = std::min(thumbFiles.size(), rowStart + static_cast<size_t>(m.cols));
                     for (size_t idx = rowStart; idx < rowEnd; idx++) {
+                        if (isThumbDirectory(idx)) continue;
                         if (!favorites.contains(thumbFiles[idx])) continue;
                         const int col = static_cast<int>(idx - rowStart);
                         const float cellX = static_cast<float>(m.gridLeft + col * m.stepX);
@@ -2453,15 +2482,48 @@ struct ViewerApp {
     void navigateFavorite(const int delta) {
         if (delta == 0 || showingEmptyMessage) return;
         favorites.reloadIfChanged();
+        if (favorites.empty()) return;
+
+        if (thumbnailMode) {
+            if (thumbFiles.size() <= thumbDirCount) return;
+            const size_t imgCount = thumbFiles.size() - thumbDirCount;
+            const int direction = delta > 0 ? 1 : -1;
+            const int steps = std::abs(delta);
+            size_t cur = (thumbSelected >= thumbDirCount)
+                    ? (thumbSelected - thumbDirCount)
+                    : (direction > 0 ? imgCount - 1 : 0);
+
+            size_t targetImgIdx = cur;
+            bool foundAny = false;
+            for (int s = 0; s < steps; s++) {
+                bool stepFound = false;
+                for (size_t offset = 1; offset <= imgCount; offset++) {
+                    const auto idx = static_cast<size_t>(
+                            (static_cast<std::ptrdiff_t>(cur) + direction * static_cast<std::ptrdiff_t>(offset) +
+                             static_cast<std::ptrdiff_t>(imgCount)) % static_cast<std::ptrdiff_t>(imgCount));
+                    if (favorites.contains(thumbFiles[thumbDirCount + idx])) {
+                        cur = idx;
+                        targetImgIdx = idx;
+                        stepFound = true;
+                        foundAny = true;
+                        break;
+                    }
+                }
+                if (!stepFound) return;
+            }
+            if (foundAny) {
+                selectThumbnailIndex(thumbDirCount + targetImgIdx, true);
+            }
+            return;
+        }
+
         const std::vector<std::filesystem::path> files = folderIndex.allFiles();
-        if (files.empty() || favorites.empty()) return;
+        if (files.empty()) return;
 
         const size_t total = files.size();
         const int direction = delta > 0 ? 1 : -1;
         const int steps = std::abs(delta);
-        size_t cur = thumbnailMode
-                ? std::min(thumbSelected, total - 1)
-                : std::min(folderIndex.currentIndex(), total - 1);
+        size_t cur = std::min(folderIndex.currentIndex(), total - 1);
 
         size_t targetIdx = cur;
         bool foundAny = false;
@@ -2483,11 +2545,6 @@ struct ViewerApp {
         }
 
         if (!foundAny) return;
-
-        if (thumbnailMode) {
-            selectThumbnailIndex(targetIdx, true);
-            return;
-        }
 
         if (hasLoadedImage && !currentFilePath.empty() && pathsEqual(files[targetIdx], currentFilePath)) {
             return;
@@ -2523,11 +2580,21 @@ struct ViewerApp {
         }
     }
 
-    void syncThumbFilesFromFolderIndex(const size_t newSelectedIndex) {
-        std::vector<std::filesystem::path> files = folderIndex.allFiles();
-        if (files != thumbFiles) {
-            // Preserve already-uploaded GPU thumbnail layers across re-sorts so cycling
-            // sort order in Thumbnail View is instant with zero flicker or re-decode.
+    void syncThumbFilesFromFolderIndex(
+            const std::optional<std::filesystem::path>& focusPath = std::nullopt,
+            const size_t fallbackIndex = 0) {
+        std::vector<std::filesystem::path> dirs = folderIndex.allDirectories();
+        std::vector<std::filesystem::path> imgs = folderIndex.allFiles();
+        const size_t newDirCount = dirs.size();
+
+        std::vector<std::filesystem::path> combined;
+        combined.reserve(dirs.size() + imgs.size());
+        for (auto& d : dirs) combined.push_back(std::move(d));
+        for (auto& f : imgs) combined.push_back(std::move(f));
+
+        if (combined != thumbFiles || newDirCount != thumbDirCount) {
+            // Preserve already-uploaded GPU thumbnail layers across re-sorts/updates so
+            // Thumbnail View stays instant with zero flicker or re-decode.
             std::unordered_map<std::wstring, uint32_t> pathToSlot;
             pathToSlot.reserve(thumbFileToSlot.size());
             for (const auto& [oldIdx, slotIdx] : thumbFileToSlot) {
@@ -2544,7 +2611,8 @@ struct ViewerApp {
             }
 
             thumbFolderGen++;
-            thumbFiles = std::move(files);
+            thumbFiles = std::move(combined);
+            thumbDirCount = newDirCount;
             thumbFileToSlot.clear();
             thumbFailedIndices.clear();
 
@@ -2570,7 +2638,16 @@ struct ViewerApp {
             thumbCache.setFolder(thumbFolderGen, thumbFiles);
         }
 
-        thumbSelected = thumbFiles.empty() ? 0 : std::min(newSelectedIndex, thumbFiles.size() - 1);
+        size_t nextSel = fallbackIndex;
+        if (focusPath.has_value() && !focusPath->empty()) {
+            for (size_t i = 0; i < thumbFiles.size(); i++) {
+                if (pathsEqual(thumbFiles[i], *focusPath)) {
+                    nextSel = i;
+                    break;
+                }
+            }
+        }
+        thumbSelected = thumbFiles.empty() ? 0 : std::min(nextSel, thumbFiles.size() - 1);
         if (thumbSelected < thumbFiles.size()) {
             updateWindowTitle(thumbFiles[thumbSelected]);
         }
@@ -2578,13 +2655,16 @@ struct ViewerApp {
 
     void applySortOrder(const FolderSortOrder order) {
         if (folderIndex.sortOrder() == order) return;
-        const std::filesystem::path focusPath = activeContextFilePath();
-        const std::optional<std::filesystem::path> focus =
-                focusPath.empty() ? std::nullopt : std::optional<std::filesystem::path>(focusPath);
-        folderIndex.setSortOrder(order, focus);
+        const std::filesystem::path prevItemPath = activeContextPath();
+        const std::filesystem::path focusImgPath = activeContextFilePath();
+        const std::optional<std::filesystem::path> focusImg =
+                focusImgPath.empty() ? std::nullopt : std::optional<std::filesystem::path>(focusImgPath);
+        folderIndex.setSortOrder(order, focusImg);
         prefetcher.requestNeighbors();
         if (thumbnailMode) {
-            syncThumbFilesFromFolderIndex(folderIndex.currentIndex());
+            const std::optional<std::filesystem::path> thumbFocus =
+                    prevItemPath.empty() ? std::nullopt : std::optional<std::filesystem::path>(prevItemPath);
+            syncThumbFilesFromFolderIndex(thumbFocus, thumbSelected);
             ensureSelectedThumbVisible(active().viewportWidth, active().viewportHeight);
             thumbQueueDirty = true;
             thumbGridDirty = true;
@@ -2598,8 +2678,9 @@ struct ViewerApp {
         const std::filesystem::path target = activeContextFilePath();
         if (target.empty()) return;
 
-        if (thumbnailMode && thumbSelected < thumbFiles.size()) {
-            folderIndex.selectIndex(thumbSelected);
+        const size_t prevThumbIdx = thumbSelected;
+        if (thumbnailMode && !isThumbDirectory(thumbSelected) && thumbSelected < thumbFiles.size()) {
+            folderIndex.selectIndex(thumbSelected - thumbDirCount);
         }
 
         std::string err;
@@ -2613,14 +2694,15 @@ struct ViewerApp {
         folderWatcher.clearPending();
         log("Deleted to Recycle Bin: " + utf8FromPath(target));
 
-        const size_t remaining = folderIndex.imageCount();
-        if (remaining == 0) {
+        const size_t remainingImgs = folderIndex.imageCount();
+        const size_t remainingDirs = folderIndex.allDirectories().size();
+        if (remainingImgs == 0 && (!thumbnailMode || remainingDirs == 0)) {
             showEmptyFolderMessage();
             return;
         }
 
         if (thumbnailMode) {
-            syncThumbFilesFromFolderIndex(folderIndex.currentIndex());
+            syncThumbFilesFromFolderIndex(std::nullopt, prevThumbIdx);
             ensureSelectedThumbVisible(active().viewportWidth, active().viewportHeight);
             thumbQueueDirty = true;
             thumbGridDirty = true;
@@ -2630,8 +2712,8 @@ struct ViewerApp {
         }
 
         size_t idx = folderIndex.currentIndex();
-        for (size_t attempt = 0; attempt < remaining; attempt++) {
-            const std::optional<std::filesystem::path> nextPath = folderIndex.selectIndex(idx % remaining);
+        for (size_t attempt = 0; attempt < remainingImgs; attempt++) {
+            const std::optional<std::filesystem::path> nextPath = folderIndex.selectIndex(idx % remainingImgs);
             if (nextPath.has_value() && loadImage(*nextPath, !fullscreen, false)) {
                 return;
             }
@@ -2645,39 +2727,46 @@ struct ViewerApp {
         const std::filesystem::path watchedDir = activeFolderPath();
         if (watchedDir.empty()) return;
 
-        const std::filesystem::path prevFocus = activeContextFilePath();
+        const std::filesystem::path prevItemPath = activeContextPath();
+        const std::filesystem::path prevImgFocus = activeContextFilePath();
         const std::optional<std::filesystem::path> focus =
-                prevFocus.empty() ? std::nullopt : std::optional<std::filesystem::path>(prevFocus);
+                prevImgFocus.empty() ? std::nullopt : std::optional<std::filesystem::path>(prevImgFocus);
         folderIndex.refresh(focus);
+        const std::vector<std::filesystem::path> latestDirs = folderIndex.allDirectories();
         const std::vector<std::filesystem::path> latest = folderIndex.allFiles();
         favorites.reloadIfChanged();
 
-        if (latest.empty()) {
-            if (!showingEmptyMessage) {
+        if (latest.empty() && (!thumbnailMode || latestDirs.empty())) {
+            if (!showingEmptyMessage && (latestDirs.empty() || !thumbnailMode)) {
                 showEmptyFolderMessage();
             }
             return;
         }
 
         if (showingEmptyMessage) {
-            for (size_t i = 0; i < latest.size(); i++) {
-                if (const std::optional<std::filesystem::path> chosen = folderIndex.selectIndex(i);
-                    chosen.has_value() && loadImage(*chosen, true, false)) {
-                    return;
+            if (!latest.empty()) {
+                for (size_t i = 0; i < latest.size(); i++) {
+                    if (const std::optional<std::filesystem::path> chosen = folderIndex.selectIndex(i);
+                        chosen.has_value() && loadImage(*chosen, true, false)) {
+                        return;
+                    }
                 }
+            }
+            if (!latestDirs.empty()) {
+                navigateThumbnailDirectory(watchedDir);
             }
             return;
         }
 
         if (thumbnailMode) {
-            if (latest != thumbFiles) {
-                syncThumbFilesFromFolderIndex(folderIndex.currentIndex());
-                ensureSelectedThumbVisible(active().viewportWidth, active().viewportHeight);
-                thumbQueueDirty = true;
-                thumbGridDirty = true;
-                starDirty = true;
-                needsRender = true;
-            }
+            const std::optional<std::filesystem::path> thumbFocus =
+                    prevItemPath.empty() ? std::nullopt : std::optional<std::filesystem::path>(prevItemPath);
+            syncThumbFilesFromFolderIndex(thumbFocus, thumbSelected);
+            ensureSelectedThumbVisible(active().viewportWidth, active().viewportHeight);
+            thumbQueueDirty = true;
+            thumbGridDirty = true;
+            starDirty = true;
+            needsRender = true;
             return;
         }
 
@@ -2872,8 +2961,8 @@ struct ViewerApp {
         const std::filesystem::path activeDir = activeFolderPath();
         const bool destIsCurrentDir = !activeDir.empty() && pathsEqual(activeDir, destDir);
 
-        if (thumbnailMode && thumbSelected < thumbFiles.size()) {
-            folderIndex.selectIndex(thumbSelected);
+        if (thumbnailMode && !isThumbDirectory(thumbSelected) && thumbSelected < thumbFiles.size()) {
+            folderIndex.selectIndex(thumbSelected - thumbDirCount);
         }
 
         std::unordered_set<std::string> pendingKeys;
@@ -3012,7 +3101,7 @@ struct ViewerApp {
             }
 
             if (thumbNeedsUpdate && thumbnailMode) {
-                syncThumbFilesFromFolderIndex(folderIndex.currentIndex());
+                syncThumbFilesFromFolderIndex(std::nullopt, thumbDirCount + folderIndex.currentIndex());
                 if (thumbFiles.empty()) {
                     updateWindowTitle({});
                 }
@@ -3074,7 +3163,8 @@ struct ViewerApp {
         }
 
         const size_t remainingCount = folderIndex.imageCount();
-        if (remainingCount == 0) {
+        const size_t remainingDirs = folderIndex.allDirectories().size();
+        if (remainingCount == 0 && (!thumbnailMode || remainingDirs == 0)) {
             showEmptyFolderMessage();
         } else if (!thumbnailMode) {
             if (currentImageMoved) {
@@ -3097,7 +3187,7 @@ struct ViewerApp {
                 needsRender = true;
             }
         } else {
-            syncThumbFilesFromFolderIndex(folderIndex.currentIndex());
+            syncThumbFilesFromFolderIndex(std::nullopt, thumbDirCount + folderIndex.currentIndex());
             ensureSelectedThumbVisible(active().viewportWidth, active().viewportHeight);
             thumbQueueDirty = true;
             thumbGridDirty = true;
@@ -3122,9 +3212,57 @@ struct ViewerApp {
         applySortOrder(next);
     }
 
+    void navigateThumbnailDirectory(
+            const std::filesystem::path& dirPath,
+            const std::optional<std::filesystem::path>& focusChildPath = std::nullopt) {
+        if (activeWindow() == nullptr) return;
+        const std::filesystem::path cleanDir = resolveFullPath(stripTrailingSeparators(dirPath));
+        std::error_code ec;
+        if (!std::filesystem::is_directory(cleanDir, ec) || ec) return;
+
+        folderIndex.setDirectory(cleanDir);
+        folderWatcher.watch(cleanDir);
+        const std::vector<std::filesystem::path> dirs = folderIndex.allDirectories();
+        const std::vector<std::filesystem::path> imgs = folderIndex.allFiles();
+        if (dirs.empty() && imgs.empty()) {
+            showEmptyFolderMessage();
+            return;
+        }
+
+        ensureThumbResourcesInitialized();
+        const MonitorBounds monitor = (fullscreen || blackBackground)
+                ? fullscreenMonitor
+                : monitorForWindow(activeWindow());
+        showingEmptyMessage = false;
+        fullscreen = false;
+        if (viewSizeMode == ViewSizeMode::Fullscreen) {
+            viewSizeMode = ViewSizeMode::Fit80;
+        }
+        thumbnailMode = true;
+        applyBackgroundClearColors();
+
+        syncThumbFilesFromFolderIndex(focusChildPath, 0);
+
+        const WindowRect targetRect = centeredThumbWindowRect(thumbFiles.size(), monitor, thumbLayout);
+        thumbScrollY = 0.0;
+        ensureSelectedThumbVisible(targetRect.width, targetRect.height);
+        rebuildThumbGridMesh(targetRect.width, targetRect.height);
+        setSceneMode(true);
+        swapToStandby(targetRect, std::nullopt);
+    }
+
+    void navigateToParentFolder() {
+        if (transferInProgress || (!thumbnailMode && !showingEmptyMessage)) return;
+        const std::filesystem::path curDir = activeFolderPath();
+        if (curDir.empty()) return;
+        const std::filesystem::path parent = stripTrailingSeparators(curDir.parent_path());
+        if (parent.empty() || pathsEqual(parent, curDir)) return;
+        navigateThumbnailDirectory(parent, curDir);
+    }
+
     void enterThumbnailMode() {
         if (thumbnailMode || showingEmptyMessage || activeWindow() == nullptr) return;
-        if (folderIndex.imageCount() == 0) return;
+        if (folderIndex.imageCount() == 0 && folderIndex.allDirectories().empty()) return;
         ensureThumbResourcesInitialized();
 
         const MonitorBounds monitor = (fullscreen || blackBackground)
@@ -3137,7 +3275,9 @@ struct ViewerApp {
         thumbnailMode = true;
         applyBackgroundClearColors();
 
-        syncThumbFilesFromFolderIndex(folderIndex.currentIndex());
+        const std::optional<std::filesystem::path> focus =
+                currentFilePath.empty() ? std::nullopt : std::optional<std::filesystem::path>(currentFilePath);
+        syncThumbFilesFromFolderIndex(focus, thumbDirCount + folderIndex.currentIndex());
 
         const WindowRect targetRect = centeredThumbWindowRect(thumbFiles.size(), monitor, thumbLayout);
         thumbScrollY = 0.0;
@@ -3147,18 +3287,47 @@ struct ViewerApp {
         swapToStandby(targetRect, std::nullopt);
     }
 
-    void exitThumbnailModeAndOpenSelected() {
+    void exitThumbnailModeAndOpenSelected(const bool toggledByKey = false) {
         if (!thumbnailMode) return;
+        if (thumbSelected < thumbFiles.size() && isThumbDirectory(thumbSelected)) {
+            if (!toggledByKey || !hasLoadedImage) {
+                navigateThumbnailDirectory(thumbFiles[thumbSelected]);
+                return;
+            }
+            // Pressed T while hovering a folder tile -> return to previously open image cleanly.
+            thumbnailMode = false;
+            setSceneMode(false);
+            applyBackgroundClearColors();
+            const MonitorBounds monitor = blackBackground ? monitorForWindow(activeWindow()) : monitorForWindow(activeWindow());
+            if (blackBackground) {
+                fullscreenMonitor = monitor;
+                const WindowRect monRect{
+                        monitor.x, monitor.y,
+                        monitor.width, monitor.height + WINDOW_ROWS_BELOW_MONITOR};
+                swapToStandby(monRect, std::nullopt);
+                return;
+            }
+            const int contentW = imageWidth > 0 ? imageWidth : DEFAULT_WINDOW_WIDTH;
+            const int contentH = imageHeight > 0 ? imageHeight : DEFAULT_WINDOW_HEIGHT;
+            const ViewSizeMode nonFsMode = (viewSizeMode == ViewSizeMode::Actual)
+                    ? ViewSizeMode::Actual
+                    : ViewSizeMode::Fit80;
+            const WindowRect rect = windowRectForImage(contentW, contentH, monitor, nonFsMode);
+            swapToStandby(rect, std::nullopt);
+            return;
+        }
         if (blackBackground) {
             fullscreenMonitor = monitorForWindow(activeWindow());
         }
-        if (thumbSelected < thumbFiles.size()) {
-            const std::optional<std::filesystem::path> chosen = folderIndex.selectIndex(thumbSelected);
+        if (thumbSelected >= thumbDirCount && thumbSelected < thumbFiles.size()) {
+            const std::optional<std::filesystem::path> chosen =
+                    folderIndex.selectIndex(thumbSelected - thumbDirCount);
             if (chosen.has_value()) {
                 if (loadImage(*chosen, true, false)) return;
             }
         }
         // Fallback if no images exist in folder or selected failed to decode.
+        if (!hasLoadedImage) return;
         thumbnailMode = false;
         setSceneMode(false);
         applyBackgroundClearColors();
@@ -3285,34 +3454,11 @@ struct ViewerApp {
         FolderIndex probe;
         probe.setSortOrder(folderIndex.sortOrder());
         probe.setDirectory(cleanDir);
-        std::vector<std::filesystem::path> files = probe.allFiles();
-        if (files.empty()) {
-            showUserMessage("No supported images found in folder: " + utf8FromPath(cleanDir), true);
+        if (probe.allDirectories().empty() && probe.allFiles().empty()) {
+            showUserMessage("No supported images or folders found in: " + utf8FromPath(cleanDir), true);
             return;
         }
-        folderIndex.setDirectory(cleanDir);
-        folderWatcher.watch(cleanDir);
-        showingEmptyMessage = false;
-        if (thumbnailMode) {
-            thumbFolderGen++;
-            thumbFiles = std::move(files);
-            thumbFileToSlot.clear();
-            thumbFailedIndices.clear();
-            for (ThumbGpuSlot& gpuSlot : thumbGpuSlots) {
-                gpuSlot.occupied = false;
-            }
-            thumbCache.setFolder(thumbFolderGen, thumbFiles);
-            thumbSelected = 0;
-            updateWindowTitle(thumbFiles[0]);
-            const MonitorBounds monitor = monitorForWindow(activeWindow());
-            const WindowRect targetRect = centeredThumbWindowRect(thumbFiles.size(), monitor, thumbLayout);
-            thumbScrollY = 0.0;
-            ensureSelectedThumbVisible(targetRect.width, targetRect.height);
-            rebuildThumbGridMesh(targetRect.width, targetRect.height);
-            swapToStandby(targetRect, std::nullopt);
-            return;
-        }
-        enterThumbnailMode();
+        navigateThumbnailDirectory(cleanDir);
     }
 
     void handleDroppedPath(const std::filesystem::path& droppedPath) {
@@ -3339,6 +3485,10 @@ struct ViewerApp {
     void setViewSizeMode(const ViewSizeMode targetMode) {
         if (showingEmptyMessage || activeWindow() == nullptr) return;
         if (thumbnailMode) {
+            if (isThumbDirectory(thumbSelected)) {
+                navigateThumbnailDirectory(thumbFiles[thumbSelected]);
+                return;
+            }
             viewSizeMode = (targetMode == ViewSizeMode::Actual) ? ViewSizeMode::Actual : ViewSizeMode::Fit80;
             exitThumbnailModeAndOpenSelected();
             if (targetMode != ViewSizeMode::Fullscreen) {
@@ -3422,8 +3572,11 @@ struct ViewerApp {
         }
 
         favorites.reloadIfChanged();
+        const std::filesystem::path itemPath = activeContextPath();
         const std::filesystem::path targetPath = activeContextFilePath();
+        const bool hasItem = !itemPath.empty();
         const bool hasFile = !targetPath.empty();
+        const UINT itemFlags = MF_STRING | (hasItem ? MF_ENABLED : MF_GRAYED);
         const UINT fileFlags = MF_STRING | (hasFile ? MF_ENABLED : MF_GRAYED);
         const UINT infoFlags = MF_STRING | (hasFile ? MF_ENABLED : MF_GRAYED) |
                 (infoHwnd != nullptr ? MF_CHECKED : MF_UNCHECKED);
@@ -3431,9 +3584,13 @@ struct ViewerApp {
         const UINT favFlags = MF_STRING | (hasFile ? MF_ENABLED : MF_GRAYED) | (isFav ? MF_CHECKED : MF_UNCHECKED);
         const bool hasFolderFavs = !favoritesInCurrentFolder().empty();
         const UINT folderFavFlags = MF_STRING | (hasFolderFavs ? MF_ENABLED : MF_GRAYED);
+        const bool hasThumbItems = !showingEmptyMessage &&
+                (folderIndex.imageCount() > 0 || !folderIndex.allDirectories().empty());
         const bool hasFolderImages = !showingEmptyMessage && folderIndex.imageCount() > 0;
-        const UINT thumbFlags = MF_STRING | (hasFolderImages ? MF_ENABLED : MF_GRAYED) |
+        const UINT thumbFlags = MF_STRING | (hasThumbItems ? MF_ENABLED : MF_GRAYED) |
                 (thumbnailMode ? MF_CHECKED : MF_UNCHECKED);
+        const UINT parentFlags = MF_STRING |
+                (((thumbnailMode || showingEmptyMessage) && hasParentFolder()) ? MF_ENABLED : MF_GRAYED);
         const UINT blackBgFlags = MF_STRING | ((!thumbnailMode && !showingEmptyMessage) ? MF_ENABLED : MF_GRAYED) |
                 (blackBackground ? MF_CHECKED : MF_UNCHECKED);
         const UINT sizePopupFlags = MF_POPUP | (hasFolderImages ? MF_ENABLED : MF_GRAYED);
@@ -3447,10 +3604,10 @@ struct ViewerApp {
 
         HMENU menu = CreatePopupMenu();
         if (menu == nullptr) return;
-        AppendMenuW(menu, fileFlags, CMD_COPY_FILENAME, L"Copy Filename");
-        AppendMenuW(menu, fileFlags, CMD_COPY_PATH, L"Copy Path");
+        AppendMenuW(menu, itemFlags, CMD_COPY_FILENAME, L"Copy Filename");
+        AppendMenuW(menu, itemFlags, CMD_COPY_PATH, L"Copy Path");
         AppendMenuW(menu, fileFlags, CMD_COPY_IMAGE, L"Copy Image");
-        AppendMenuW(menu, fileFlags, CMD_OPEN_FOLDER, L"Open Folder");
+        AppendMenuW(menu, itemFlags, CMD_OPEN_FOLDER, L"Open Folder");
         AppendMenuW(menu, infoFlags, CMD_IMAGE_INFO, L"Image Info\tI");
         AppendMenuW(menu, fileFlags, CMD_DELETE, L"Delete\tD");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
@@ -3460,6 +3617,7 @@ struct ViewerApp {
         AppendMenuW(menu, folderFavFlags, CMD_MOVE_FAVORITES, L"Move Favorites\tM");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu, thumbFlags, CMD_THUMBNAILS, L"Thumbnails\tT");
+        AppendMenuW(menu, parentFlags, CMD_PARENT_FOLDER, L"Parent Folder\tBackspace");
         if (HMENU sizeMenu = CreatePopupMenu()) {
             AppendMenuW(sizeMenu, MF_STRING, CMD_SIZE_FIT80, L"Fit 80%");
             AppendMenuW(sizeMenu, MF_STRING, CMD_SIZE_FULLSCREEN, L"Fullscreen");
@@ -3495,13 +3653,13 @@ struct ViewerApp {
 
         switch (chosen) {
             case CMD_COPY_FILENAME:
-                if (hasFile) {
-                    copyTextToClipboard(hwnd, resolveFullPath(targetPath).filename().wstring());
+                if (hasItem) {
+                    copyTextToClipboard(hwnd, resolveFullPath(itemPath).filename().wstring());
                 }
                 break;
             case CMD_COPY_PATH:
-                if (hasFile) {
-                    copyTextToClipboard(hwnd, resolveFullPath(targetPath).wstring());
+                if (hasItem) {
+                    copyTextToClipboard(hwnd, resolveFullPath(itemPath).wstring());
                 }
                 break;
             case CMD_COPY_IMAGE:
@@ -3510,8 +3668,8 @@ struct ViewerApp {
                 }
                 break;
             case CMD_OPEN_FOLDER:
-                if (hasFile) {
-                    openFolderSelectingFile(targetPath);
+                if (hasItem) {
+                    openFolderSelectingFile(itemPath);
                 }
                 break;
             case CMD_IMAGE_INFO:
@@ -3534,10 +3692,13 @@ struct ViewerApp {
                 break;
             case CMD_THUMBNAILS:
                 if (thumbnailMode) {
-                    exitThumbnailModeAndOpenSelected();
+                    exitThumbnailModeAndOpenSelected(true);
                 } else {
                     enterThumbnailMode();
                 }
+                break;
+            case CMD_PARENT_FOLDER:
+                navigateToParentFolder();
                 break;
             case CMD_SIZE_FIT80:
                 setViewSizeMode(ViewSizeMode::Fit80);
@@ -4264,6 +4425,12 @@ LRESULT CALLBACK borderlessWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
     if ((msg == WM_LBUTTONUP || msg == WM_CAPTURECHANGED || msg == WM_CANCELMODE) && activeApp != nullptr) {
         activeApp->thumbDragTracking = false;
     }
+    if ((msg == WM_XBUTTONUP || msg == WM_NCXBUTTONUP) && activeApp != nullptr && !activeApp->transferInProgress) {
+        if (GET_XBUTTON_WPARAM(wParam) == XBUTTON1 && (activeApp->thumbnailMode || activeApp->showingEmptyMessage)) {
+            activeApp->parentFolderRequested = true;
+            return TRUE;
+        }
+    }
     if (msg == WM_NCRBUTTONDOWN) {
         return 0;
     }
@@ -4345,6 +4512,13 @@ void onKey(GLFWwindow* window, const int key, int, const int action, const int m
         if (key == GLFW_KEY_D && (mods & (GLFW_MOD_CONTROL | GLFW_MOD_ALT | GLFW_MOD_SUPER)) == 0) {
             app->deleteRequested = true;
             return;
+        }
+        if ((key == GLFW_KEY_BACKSPACE && (mods & (GLFW_MOD_CONTROL | GLFW_MOD_ALT | GLFW_MOD_SUPER)) == 0) ||
+            (key == GLFW_KEY_UP && (mods & GLFW_MOD_ALT) != 0)) {
+            if (app->thumbnailMode || app->showingEmptyMessage) {
+                app->parentFolderRequested = true;
+                return;
+            }
         }
         if (key == GLFW_KEY_F11 ||
             ((key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER) && (mods & GLFW_MOD_ALT))) {
@@ -4464,8 +4638,9 @@ void run(StartupTarget target) {
 
     try {
         const MonitorBounds primary = boundsOfMonitor(glfwGetPrimaryMonitor());
+        const size_t initialThumbCount = target.folderDirs.size() + target.folderFiles.size();
         WindowRect initialRect = target.isDirectory
-                ? centeredThumbWindowRect(target.folderFiles.size(), primary, app.thumbLayout)
+                ? centeredThumbWindowRect(initialThumbCount, primary, app.thumbLayout)
                 : windowRectForImage(target.image.width, target.image.height, primary, app.viewSizeMode);
 
         HINSTANCE instance = GetModuleHandleW(nullptr);
@@ -4607,7 +4782,11 @@ void run(StartupTarget target) {
             app.ensureThumbResourcesInitialized();
             app.thumbnailMode = true;
             app.thumbFolderGen = 1;
-            app.thumbFiles = std::move(target.folderFiles);
+            app.thumbDirCount = target.folderDirs.size();
+            app.thumbFiles.clear();
+            app.thumbFiles.reserve(target.folderDirs.size() + target.folderFiles.size());
+            for (auto& d : target.folderDirs) app.thumbFiles.push_back(std::move(d));
+            for (auto& f : target.folderFiles) app.thumbFiles.push_back(std::move(f));
             app.thumbSelected = 0;
             app.thumbScrollY = 0.0;
             app.folderIndex.setDirectory(target.path);
@@ -4639,14 +4818,14 @@ void run(StartupTarget target) {
                 app.showContextMenu(app.pendingContextMenuPos);
             }
             if (std::exchange(app.toggleThumbnailModeRequested, false)) {
-                if (const int favStep = std::exchange(app.pendingFavStep, 0); favStep != 0) {
-                app.navigateFavorite(favStep);
-            }
-            if (app.thumbnailMode) {
-                    app.exitThumbnailModeAndOpenSelected();
+                if (app.thumbnailMode) {
+                    app.exitThumbnailModeAndOpenSelected(true);
                 } else {
                     app.enterThumbnailMode();
                 }
+            }
+            if (std::exchange(app.parentFolderRequested, false)) {
+                app.navigateToParentFolder();
             }
             if (std::exchange(app.cycleSortRequested, false)) {
                 app.cycleSortOrder();
@@ -4751,9 +4930,10 @@ int main(int, char**) {
         target.isDirectory = true;
         FolderIndex probe;
         probe.setDirectory(cleanTarget);
+        target.folderDirs = probe.allDirectories();
         target.folderFiles = probe.allFiles();
-        if (target.folderFiles.empty()) {
-            showUserMessage("No supported images found in folder: " + utf8FromPath(cleanTarget), true);
+        if (target.folderDirs.empty() && target.folderFiles.empty()) {
+            showUserMessage("No supported images or folders found in: " + utf8FromPath(cleanTarget), true);
             return 1;
         }
     } else {

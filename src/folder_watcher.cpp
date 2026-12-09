@@ -150,6 +150,7 @@ void FolderWatcher::runLoop(std::filesystem::path dir) {
 
     std::vector<uint8_t> buffer(64u * 1024u);
     constexpr DWORD FILTER = FILE_NOTIFY_CHANGE_FILE_NAME |
+                             FILE_NOTIFY_CHANGE_DIR_NAME |
                              FILE_NOTIFY_CHANGE_LAST_WRITE |
                              FILE_NOTIFY_CHANGE_SIZE;
 
@@ -207,7 +208,12 @@ void FolderWatcher::runLoop(std::filesystem::path dir) {
                 const size_t nameBytesEnd = offset + offsetof(FILE_NOTIFY_INFORMATION, FileName) + info->FileNameLength;
                 if (nameBytesEnd <= bytesReturned && nameChars > 0) {
                     const std::wstring filename(info->FileName, nameChars);
-                    if (FolderIndex::isSupportedImageExtension(std::filesystem::path(filename))) {
+                    const std::filesystem::path namePath(filename);
+                    std::error_code dirEc;
+                    const bool isDir = std::filesystem::is_directory(dir / namePath, dirEc) && !dirEc;
+                    if (FolderIndex::isSupportedImageExtension(namePath) ||
+                        isDir ||
+                        namePath.extension().empty()) {
                         relevantImageChange = true;
                         break;
                     }

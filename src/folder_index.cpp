@@ -1,5 +1,9 @@
 #include "folder_index.h"
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -101,6 +105,20 @@ bool sameDirectory(const std::filesystem::path& a, const std::filesystem::path& 
 #endif
 }
 
+bool isHiddenOrSystemDirectory(const std::filesystem::path& dirPath) {
+#ifdef _WIN32
+    const DWORD attrs = GetFileAttributesW(dirPath.c_str());
+    if (attrs != INVALID_FILE_ATTRIBUTES &&
+        (attrs & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) != 0) {
+        return true;
+    }
+#else
+    const std::string name = pathToUtf8(dirPath.filename());
+    if (!name.empty() && name[0] == '.') return true;
+#endif
+    return false;
+}
+
 }  // namespace
 
 FolderIndex::~FolderIndex() {
@@ -171,6 +189,7 @@ void FolderIndex::setSortOrder(
     }
 
     sortOrder_ = order;
+    sortEntries(directories_, sortOrder_);
     if (entries_.empty()) {
         currentIndex_ = 0;
         return;
@@ -230,6 +249,7 @@ void FolderIndex::startScan(
         const std::lock_guard<std::mutex> lock(mutex_);
         directory_ = dir;
         entries_.clear();
+        directories_.clear();
         currentIndex_ = 0;
         ready_ = false;
         initialOrder = sortOrder_;
@@ -237,6 +257,7 @@ void FolderIndex::startScan(
 
     worker_ = std::thread([this, dir, focusFile, initialOrder]() {
         std::vector<Entry> found;
+        std::vector<Entry> foundDirs;
 
         std::error_code ec;
         std::filesystem::directory_iterator it(
@@ -249,7 +270,14 @@ void FolderIndex::startScan(
             }
             const std::filesystem::directory_entry& entry = *it;
             const std::filesystem::path entryPath = entry.path();
-            if (isSupportedImageExtension(entryPath)) {
+            std::error_code dirEc;
+            if (entry.is_directory(dirEc) && !dirEc) {
+                if (!isHiddenOrSystemDirectory(entryPath)) {
+                    std::error_code timeEc;
+                    const auto writeTime = entry.last_write_time(timeEc);
+                    foundDirs.push_back({entryPath, pathToUtf8(entryPath.filename()), writeTime, !timeEc});
+                }
+            } else if (isSupportedImageExtension(entryPath)) {
                 std::error_code typeEc;
                 if (entry.is_regular_file(typeEc) && !typeEc) {
                     std::error_code timeEc;
@@ -280,11 +308,13 @@ void FolderIndex::startScan(
         }
 
         sortEntries(found, initialOrder);
+        sortEntries(foundDirs, initialOrder);
 
         {
             const std::lock_guard<std::mutex> lock(mutex_);
             if (sortOrder_ != initialOrder) {
                 sortEntries(found, sortOrder_);
+                sortEntries(foundDirs, sortOrder_);
             }
             size_t activeIndex = 0;
             if (focusFile.has_value()) {
@@ -296,6 +326,7 @@ void FolderIndex::startScan(
                 }
             }
             entries_ = std::move(found);
+            directories_ = std::move(foundDirs);
             currentIndex_ = activeIndex;
             ready_ = true;
         }
@@ -329,6 +360,18 @@ std::vector<std::filesystem::path> FolderIndex::allFiles() {
     std::vector<std::filesystem::path> paths;
     paths.reserve(entries_.size());
     for (const Entry& entry : entries_) {
+        paths.push_back(entry.path);
+    }
+    return paths;
+}
+
+std::vector<std::filesystem::path> FolderIndex::allDirectories() {
+    std::unique_lock<std::mutex> lock(mutex_);
+    readyCv_.wait(lock, [this]() { return ready_ || stopping_; });
+    if (stopping_) return {};
+    std::vector<std::filesystem::path> paths;
+    paths.reserve(directories_.size());
+    for (const Entry& entry : directories_) {
         paths.push_back(entry.path);
     }
     return paths;
