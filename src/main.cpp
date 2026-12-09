@@ -883,10 +883,16 @@ WindowRect centeredThumbWindowRect(
     const int maxRows = std::max(1, (maxH - 2 * layout.pageMargin + layout.thumbGap) / stepY);
     const size_t maxCapacity = static_cast<size_t>(maxCols) * static_cast<size_t>(maxRows);
 
-    if (itemCount >= maxCapacity) {
+    if (itemCount > maxCapacity) {
+        const int scrollCols = std::max(
+                1, (maxW - 2 * layout.pageMargin - layout.scrollbarSpace() + layout.thumbGap) / stepX);
         WindowRect rect;
-        rect.width = maxW;
-        rect.height = maxH;
+        rect.width = std::clamp(
+                2 * layout.pageMargin + scrollCols * layout.cellSize + (scrollCols - 1) * layout.thumbGap + layout.scrollbarSpace(),
+                MIN_WINDOW_SIZE, maxW);
+        rect.height = std::clamp(
+                2 * layout.pageMargin + maxRows * layout.cellSize + (maxRows - 1) * layout.thumbGap,
+                MIN_WINDOW_SIZE, maxH);
         rect.x = monitor.x + (monitor.width - rect.width) / 2;
         rect.y = monitor.y + (monitor.height - rect.height) / 2;
         return rect;
@@ -3240,9 +3246,33 @@ struct ViewerApp {
             moved = true;
         }
         if (const int page = std::exchange(pendingThumbPage, 0); page != 0) {
-            const ptrdiff_t pageStep = static_cast<ptrdiff_t>(m.visibleRows) * m.cols;
-            idx = std::clamp<ptrdiff_t>(idx + static_cast<ptrdiff_t>(page) * pageStep, 0, maxIdx);
-            moved = true;
+            const int pageRows = std::max(1, m.visibleRows);
+            const int curRow = static_cast<int>(idx / static_cast<ptrdiff_t>(m.cols));
+            const int curCol = static_cast<int>(idx % static_cast<ptrdiff_t>(m.cols));
+            const int curTopRow = std::clamp(
+                    static_cast<int>(std::floor((thumbScrollY + 0.5) / static_cast<double>(m.stepY))),
+                    0, std::max(0, m.rows - 1));
+            const int maxTopRow = std::max(0, m.rows - pageRows);
+            const int nextTopRow = std::clamp(curTopRow + page * pageRows, 0, maxTopRow);
+            const int nextRow = std::clamp(curRow + page * pageRows, 0, std::max(0, m.rows - 1));
+            idx = std::clamp<ptrdiff_t>(
+                    static_cast<ptrdiff_t>(nextRow) * m.cols + curCol, 0, maxIdx);
+
+            // Advance the page viewport directly in whole-row steps so grid lines never shift.
+            const double targetScrollY = std::clamp(
+                    static_cast<double>(nextTopRow) * static_cast<double>(m.stepY), 0.0, m.maxScrollY);
+            if (targetScrollY != thumbScrollY) {
+                thumbScrollY = targetScrollY;
+                thumbQueueDirty = true;
+                thumbGridDirty = true;
+                needsRender = true;
+            }
+            selectThumbnailIndex(static_cast<size_t>(idx), false);
+            ensureSelectedThumbVisible(fbW, fbH);
+            thumbQueueDirty = true;
+            thumbGridDirty = true;
+            needsRender = true;
+            moved = false;
         }
         if (moved) {
             selectThumbnailIndex(static_cast<size_t>(idx), true);
