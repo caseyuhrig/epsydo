@@ -3252,11 +3252,18 @@ struct ViewerApp {
     }
 
     void navigateToParentFolder() {
-        if (transferInProgress || (!thumbnailMode && !showingEmptyMessage)) return;
+        if (transferInProgress) return;
         const std::filesystem::path curDir = activeFolderPath();
-        if (curDir.empty()) return;
+        if (curDir.empty()) {
+            log("Navigate to parent skipped: active folder is empty");
+            return;
+        }
         const std::filesystem::path parent = stripTrailingSeparators(curDir.parent_path());
-        if (parent.empty() || pathsEqual(parent, curDir)) return;
+        if (parent.empty() || pathsEqual(parent, curDir)) {
+            log("Navigate to parent skipped: already at root (" + utf8FromPath(curDir) + ")");
+            return;
+        }
+        log("Navigate to parent: " + utf8FromPath(curDir) + " -> " + utf8FromPath(parent));
         navigateThumbnailDirectory(parent, curDir);
     }
 
@@ -3589,8 +3596,7 @@ struct ViewerApp {
         const bool hasFolderImages = !showingEmptyMessage && folderIndex.imageCount() > 0;
         const UINT thumbFlags = MF_STRING | (hasThumbItems ? MF_ENABLED : MF_GRAYED) |
                 (thumbnailMode ? MF_CHECKED : MF_UNCHECKED);
-        const UINT parentFlags = MF_STRING |
-                (((thumbnailMode || showingEmptyMessage) && hasParentFolder()) ? MF_ENABLED : MF_GRAYED);
+        const UINT parentFlags = MF_STRING | (hasParentFolder() ? MF_ENABLED : MF_GRAYED);
         const UINT blackBgFlags = MF_STRING | ((!thumbnailMode && !showingEmptyMessage) ? MF_ENABLED : MF_GRAYED) |
                 (blackBackground ? MF_CHECKED : MF_UNCHECKED);
         const UINT sizePopupFlags = MF_POPUP | (hasFolderImages ? MF_ENABLED : MF_GRAYED);
@@ -4425,11 +4431,26 @@ LRESULT CALLBACK borderlessWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
     if ((msg == WM_LBUTTONUP || msg == WM_CAPTURECHANGED || msg == WM_CANCELMODE) && activeApp != nullptr) {
         activeApp->thumbDragTracking = false;
     }
+    if ((msg == WM_XBUTTONDOWN || msg == WM_NCXBUTTONDOWN) && activeApp != nullptr && !activeApp->transferInProgress) {
+        if (GET_XBUTTON_WPARAM(wParam) == XBUTTON1) {
+            return TRUE;
+        }
+    }
     if ((msg == WM_XBUTTONUP || msg == WM_NCXBUTTONUP) && activeApp != nullptr && !activeApp->transferInProgress) {
-        if (GET_XBUTTON_WPARAM(wParam) == XBUTTON1 && (activeApp->thumbnailMode || activeApp->showingEmptyMessage)) {
+        if (GET_XBUTTON_WPARAM(wParam) == XBUTTON1) {
             activeApp->parentFolderRequested = true;
             return TRUE;
         }
+    }
+    if (msg == WM_APPCOMMAND && activeApp != nullptr && !activeApp->transferInProgress) {
+        if (GET_APPCOMMAND_LPARAM(lParam) == APPCOMMAND_BROWSER_BACKWARD) {
+            activeApp->parentFolderRequested = true;
+            return TRUE;
+        }
+    }
+    if (msg == WM_KEYDOWN && wParam == VK_BROWSER_BACK && activeApp != nullptr && !activeApp->transferInProgress) {
+        activeApp->parentFolderRequested = true;
+        return 0;
     }
     if (msg == WM_NCRBUTTONDOWN) {
         return 0;
@@ -4515,10 +4536,8 @@ void onKey(GLFWwindow* window, const int key, int, const int action, const int m
         }
         if ((key == GLFW_KEY_BACKSPACE && (mods & (GLFW_MOD_CONTROL | GLFW_MOD_ALT | GLFW_MOD_SUPER)) == 0) ||
             (key == GLFW_KEY_UP && (mods & GLFW_MOD_ALT) != 0)) {
-            if (app->thumbnailMode || app->showingEmptyMessage) {
-                app->parentFolderRequested = true;
-                return;
-            }
+            app->parentFolderRequested = true;
+            return;
         }
         if (key == GLFW_KEY_F11 ||
             ((key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER) && (mods & GLFW_MOD_ALT))) {
