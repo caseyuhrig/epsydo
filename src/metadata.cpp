@@ -1,9 +1,6 @@
 #include "metadata.h"
 #include "image_io.h"
-
-#ifdef _WIN32
-#include <windows.h>
-#endif
+#include "platform.h"
 
 #include <algorithm>
 #include <cmath>
@@ -111,57 +108,6 @@ std::string formatFileSize(const uint64_t bytes) {
     }
     return human + " (" + formatWithCommas(bytes) + " bytes)";
 }
-
-#ifdef _WIN32
-std::string formatWinFileTime(const FILETIME& ft) {
-    FILETIME localFt{};
-    SYSTEMTIME st{};
-    if (!FileTimeToLocalFileTime(&ft, &localFt) || !FileTimeToSystemTime(&localFt, &st)) {
-        return {};
-    }
-    char buf[64];
-    std::snprintf(buf, sizeof buf, "%04u-%02u-%02u %02u:%02u:%02u",
-            st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
-    return buf;
-}
-
-std::wstring utf8ToWide(const std::string& utf8) {
-    if (utf8.empty()) return {};
-    int needed = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
-    UINT codePage = CP_UTF8;
-    DWORD flags = MB_ERR_INVALID_CHARS;
-    if (needed <= 0) {
-        // Fall back to Windows-1252/ACP for legacy Latin-1 PNG tEXt / EXIF strings.
-        codePage = CP_ACP;
-        flags = 0;
-        needed = MultiByteToWideChar(codePage, flags, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
-    }
-    if (needed <= 0) return {};
-    std::wstring out(static_cast<size_t>(needed), L'\0');
-    MultiByteToWideChar(codePage, flags, utf8.data(), static_cast<int>(utf8.size()), out.data(), needed);
-    return out;
-}
-
-std::string utf16BytesToUtf8(const uint8_t* data, const size_t byteLen, const bool littleEndian) {
-    const size_t wcharCount = byteLen / 2u;
-    if (wcharCount == 0) return {};
-    std::wstring wide;
-    wide.reserve(wcharCount);
-    for (size_t i = 0; i < wcharCount; i++) {
-        const wchar_t ch = static_cast<wchar_t>(readU16(data + i * 2u, littleEndian));
-        if (ch == L'\0') break;
-        wide.push_back(ch);
-    }
-    if (wide.empty()) return {};
-    const int needed = WideCharToMultiByte(
-            CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), nullptr, 0, nullptr, nullptr);
-    if (needed <= 0) return {};
-    std::string out(static_cast<size_t>(needed), '\0');
-    WideCharToMultiByte(
-            CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), out.data(), needed, nullptr, nullptr);
-    return out;
-}
-#endif
 
 // ---- EXIF / TIFF IFD Parser ----
 
@@ -383,7 +329,6 @@ void parseExifSubIfd(const ExifState& ex, const size_t ifdOffset, ParsedMetadata
                         decoded = trimNullsAndWhitespace(stripNullBytes(
                                 std::string_view(reinterpret_cast<const char*>(p + 8), payloadLen)));
                     } else if (std::memcmp(p, "UNICODE\0", 8) == 0) {
-#ifdef _WIN32
                         // Detect UTF-16LE vs UTF-16BE heuristically from BOM or null-byte lane.
                         bool useLe = ex.le;
                         size_t startOff = 0;
@@ -399,8 +344,7 @@ void parseExifSubIfd(const ExifState& ex, const size_t ifdOffset, ParsedMetadata
                             useLe = true;
                         }
                         decoded = trimNullsAndWhitespace(
-                                utf16BytesToUtf8(p + 8 + startOff, payloadLen - startOff, useLe));
-#endif
+                                platform::utf16BytesToUtf8(p + 8 + startOff, payloadLen - startOff, useLe));
                     } else {
                         decoded = trimNullsAndWhitespace(stripNullBytes(
                                 std::string_view(reinterpret_cast<const char*>(p), static_cast<size_t>(count))));
@@ -840,22 +784,6 @@ void parseBmpMetadata(std::ifstream& file, ParsedMetadata& out) {
     }
 }
 
-std::string normalizeNewlinesToCrlf(const std::string& s) {
-    std::string out;
-    out.reserve(s.size() + 32);
-    for (size_t i = 0; i < s.size(); i++) {
-        if (s[i] == '\r') {
-            out += "\r\n";
-            if (i + 1 < s.size() && s[i + 1] == '\n') i++;
-        } else if (s[i] == '\n') {
-            out += "\r\n";
-        } else {
-            out.push_back(s[i]);
-        }
-    }
-    return out;
-}
-
 void appendKeyValueSection(std::ostringstream& ss, const char* title, const EntryList& entries) {
     if (entries.empty()) return;
     ss << "=== " << title << " ===\n";
@@ -881,10 +809,10 @@ void appendKeyValueSection(std::ostringstream& ss, const char* title, const Entr
 
 }  // namespace
 
-std::wstring formatImageMetadataReport(
+std::string formatImageMetadataReport(
         const std::filesystem::path& filePath, int knownWidth, int knownHeight) {
     if (filePath.empty()) {
-        return L"No image selected.";
+        return "No image selected.";
     }
 
     const std::filesystem::path full = resolveFullPath(filePath);
@@ -967,17 +895,15 @@ std::wstring formatImageMetadataReport(
         fileEntries.push_back(std::move(extra));
     }
 
-#ifdef _WIN32
-    WIN32_FILE_ATTRIBUTE_DATA attr{};
-    if (GetFileAttributesExW(full.c_str(), GetFileExInfoStandard, &attr)) {
-        if (std::string mod = formatWinFileTime(attr.ftLastWriteTime); !mod.empty()) {
-            fileEntries.push_back({"Modified", std::move(mod)});
+    const platform::FileTimes times = platform::queryFileTimes(full);
+    if (times.valid) {
+        if (!times.modifiedLocalText.empty()) {
+            fileEntries.push_back({"Modified", times.modifiedLocalText});
         }
-        if (std::string cre = formatWinFileTime(attr.ftCreationTime); !cre.empty()) {
-            fileEntries.push_back({"Created", std::move(cre)});
+        if (!times.createdLocalText.empty()) {
+            fileEntries.push_back({"Created", times.createdLocalText});
         }
     }
-#endif
 
     std::ostringstream ss;
     appendKeyValueSection(ss, "File", fileEntries);
@@ -994,11 +920,5 @@ std::wstring formatImageMetadataReport(
     while (!report.empty() && (report.back() == '\n' || report.back() == '\r')) {
         report.pop_back();
     }
-    report = normalizeNewlinesToCrlf(report);
-
-#ifdef _WIN32
-    return utf8ToWide(report);
-#else
-    return std::wstring(report.begin(), report.end());
-#endif
+    return report;
 }

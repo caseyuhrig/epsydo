@@ -1,8 +1,5 @@
 #include "folder_index.h"
-
-#ifdef _WIN32
-#include <windows.h>
-#endif
+#include "platform.h"
 
 #include <algorithm>
 #include <array>
@@ -103,21 +100,6 @@ bool sameDirectory(const std::filesystem::path& a, const std::filesystem::path& 
 #else
     return a == b;
 #endif
-}
-
-bool isHiddenDirectory(const std::filesystem::path& dirPath) {
-#ifdef _WIN32
-    const DWORD attrs = GetFileAttributesW(dirPath.c_str());
-    // Check HIDDEN only (not SYSTEM) so folders with custom icons/desktop.ini stay visible,
-    // while OS noise like $RECYCLE.BIN and System Volume Information (both HIDDEN+SYSTEM) stay hidden.
-    if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_HIDDEN) != 0) {
-        return true;
-    }
-#else
-    const std::string name = pathToUtf8(dirPath.filename());
-    if (!name.empty() && name[0] == '.') return true;
-#endif
-    return false;
 }
 
 }  // namespace
@@ -273,7 +255,7 @@ void FolderIndex::startScan(
             const std::filesystem::path entryPath = entry.path();
             std::error_code dirEc;
             if (entry.is_directory(dirEc) && !dirEc) {
-                if (!isHiddenDirectory(entryPath)) {
+                if (!platform::isHiddenDirectory(entryPath)) {
                     std::error_code timeEc;
                     const auto writeTime = entry.last_write_time(timeEc);
                     foundDirs.push_back({entryPath, pathToUtf8(entryPath.filename()), writeTime, !timeEc});

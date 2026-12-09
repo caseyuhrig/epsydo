@@ -1,39 +1,11 @@
 #include "favorites.h"
 #include "image_io.h"
-
-#ifdef _WIN32
-#include <windows.h>
-#endif
+#include "platform.h"
 
 #include <algorithm>
-#include <cstdlib>
 #include <fstream>
 
 namespace {
-
-std::filesystem::path epsydoHomeDir() {
-    std::filesystem::path home;
-#ifdef _WIN32
-    if (const wchar_t* profile = _wgetenv(L"USERPROFILE"); profile != nullptr && *profile != L'\0') {
-        home = std::filesystem::path(profile);
-    } else {
-        const wchar_t* drive = _wgetenv(L"HOMEDRIVE");
-        const wchar_t* path = _wgetenv(L"HOMEPATH");
-        if (drive != nullptr && path != nullptr) {
-            home = std::filesystem::path(std::wstring(drive) + std::wstring(path));
-        }
-    }
-#else
-    if (const char* envHome = std::getenv("HOME"); envHome != nullptr && *envHome != '\0') {
-        home = std::filesystem::path(envHome);
-    }
-#endif
-    if (home.empty()) {
-        std::error_code ec;
-        home = std::filesystem::temp_directory_path(ec);
-    }
-    return home / ".epsydo";
-}
 
 std::string lowerAscii(std::string text) {
     for (char& ch : text) {
@@ -47,7 +19,7 @@ std::string lowerAscii(std::string text) {
 }  // namespace
 
 std::filesystem::path FavoritesStore::filePath() {
-    return epsydoHomeDir() / "favorites.txt";
+    return platform::epsydoHomeDir() / "favorites.txt";
 }
 
 std::string FavoritesStore::normalizeKey(const std::filesystem::path& path) {
@@ -121,12 +93,13 @@ void FavoritesStore::reloadIfChanged() {
 }
 
 bool FavoritesStore::save() const {
-    const std::filesystem::path dir = epsydoHomeDir();
+    const std::filesystem::path dir = platform::epsydoHomeDir();
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
 
     const std::filesystem::path path = filePath();
-    const std::filesystem::path tmpPath = path.wstring() + L".tmp";
+    std::filesystem::path tmpPath = path;
+    tmpPath += ".tmp";
     {
         std::ofstream out(tmpPath, std::ios::binary | std::ios::trunc);
         if (!out) return false;
@@ -142,19 +115,7 @@ bool FavoritesStore::save() const {
         }
     }
 
-#ifdef _WIN32
-    if (!MoveFileExW(tmpPath.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        std::filesystem::remove(tmpPath, ec);
-        return false;
-    }
-#else
-    std::filesystem::rename(tmpPath, path, ec);
-    if (ec) {
-        std::filesystem::remove(tmpPath, ec);
-        return false;
-    }
-#endif
-    return true;
+    return platform::replaceFileAtomic(tmpPath, path);
 }
 
 bool FavoritesStore::contains(const std::filesystem::path& path) const {

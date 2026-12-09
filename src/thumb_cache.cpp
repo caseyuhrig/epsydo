@@ -1,10 +1,7 @@
 #include "thumb_cache.h"
 
 #include "image_io.h"
-
-#ifdef _WIN32
-#include <windows.h>
-#endif
+#include "platform.h"
 
 #include <algorithm>
 #include <cmath>
@@ -13,25 +10,6 @@
 #include <string>
 
 namespace {
-
-std::filesystem::path homeDirectory() {
-#ifdef _WIN32
-    if (const wchar_t* profile = _wgetenv(L"USERPROFILE"); profile != nullptr && *profile != L'\0') {
-        return std::filesystem::path(profile);
-    }
-    const wchar_t* drive = _wgetenv(L"HOMEDRIVE");
-    const wchar_t* path = _wgetenv(L"HOMEPATH");
-    if (drive != nullptr && path != nullptr) {
-        return std::filesystem::path(std::wstring(drive) + std::wstring(path));
-    }
-    return std::filesystem::temp_directory_path();
-#else
-    if (const char* home = std::getenv("HOME"); home != nullptr && *home != '\0') {
-        return std::filesystem::path(home);
-    }
-    return std::filesystem::temp_directory_path();
-#endif
-}
 
 std::string sanitizeComponentUtf8(std::string text) {
     // Strip leading UNC slashes and trailing Windows drive colon (e.g. "C:" -> "C", "\\wsl.localhost" -> "wsl.localhost").
@@ -75,32 +53,7 @@ float smoothstepf(const float edge0, const float edge1, const float x) {
 
 std::vector<uint8_t> renderFolderTileRgba(const std::filesystem::path& folderPath, const int dim) {
     std::vector<uint8_t> rgba(static_cast<size_t>(dim) * static_cast<size_t>(dim) * 4u, 255);
-#ifdef _WIN32
-    HDC screenDc = GetDC(nullptr);
-    HDC memDc = CreateCompatibleDC(screenDc);
-    if (screenDc != nullptr) ReleaseDC(nullptr, screenDc);
-    if (memDc == nullptr) return rgba;
 
-    BITMAPINFO bmi{};
-    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth = dim;
-    bmi.bmiHeader.biHeight = -dim;  // Top-down 32-bit BGRA
-    bmi.bmiHeader.biPlanes = 1;
-    bmi.bmiHeader.biBitCount = 32;
-    bmi.bmiHeader.biCompression = BI_RGB;
-
-    void* dibBits = nullptr;
-    HBITMAP bmp = CreateDIBSection(memDc, &bmi, DIB_RGB_COLORS, &dibBits, nullptr, 0);
-    if (bmp == nullptr || dibBits == nullptr) {
-        if (bmp != nullptr) DeleteObject(bmp);
-        DeleteDC(memDc);
-        return rgba;
-    }
-
-    HGDIOBJ oldBmp = SelectObject(memDc, bmp);
-    auto* bgra = static_cast<uint8_t*>(dibBits);
-
-    // Draw dark slate background + antialiased SDF folder outline icon into the DIB.
     const float scale = static_cast<float>(dim) / 256.0f;
     constexpr float bgR = 22.0f, bgG = 24.0f, bgB = 29.0f;
     constexpr float strokeR = 232.0f, strokeG = 192.0f, strokeB = 102.0f;
@@ -128,50 +81,23 @@ std::vector<uint8_t> renderFolderTileRgba(const std::filesystem::path& folderPat
             b = b * (1.0f - borderMask) + strokeB * borderMask;
 
             const size_t idx = (static_cast<size_t>(y) * static_cast<size_t>(dim) + static_cast<size_t>(x)) * 4u;
-            bgra[idx + 0] = static_cast<uint8_t>(std::clamp(std::lround(b), 0l, 255l));
-            bgra[idx + 1] = static_cast<uint8_t>(std::clamp(std::lround(g), 0l, 255l));
-            bgra[idx + 2] = static_cast<uint8_t>(std::clamp(std::lround(r), 0l, 255l));
-            bgra[idx + 3] = 255;
+            rgba[idx + 0] = static_cast<uint8_t>(std::clamp(std::lround(r), 0l, 255l));
+            rgba[idx + 1] = static_cast<uint8_t>(std::clamp(std::lround(g), 0l, 255l));
+            rgba[idx + 2] = static_cast<uint8_t>(std::clamp(std::lround(b), 0l, 255l));
+            rgba[idx + 3] = 255;
         }
     }
 
-    // Draw folder name centered cleanly underneath the folder outline.
-    std::wstring label = folderPath.filename().wstring();
-    if (label.empty()) label = folderPath.wstring();
-
-    SetBkMode(memDc, TRANSPARENT);
-    SetTextColor(memDc, RGB(238, 241, 246));
-    HFONT font = CreateFontW(
-            -static_cast<int>(std::lround(22.0f * scale)), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
-            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-            CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
-    HGDIOBJ oldFont = font != nullptr ? SelectObject(memDc, font) : nullptr;
-
-    RECT textRect{
+    std::string label = utf8FromPath(folderPath.filename());
+    if (label.empty()) label = utf8FromPath(folderPath);
+    platform::drawCenteredTextOnRgba(
+            rgba.data(), dim, dim,
             static_cast<int>(std::lround(14.0f * scale)),
             static_cast<int>(std::lround(172.0f * scale)),
             static_cast<int>(std::lround(242.0f * scale)),
-            static_cast<int>(std::lround(244.0f * scale))};
-    DrawTextW(memDc, label.c_str(), -1, &textRect,
-            DT_CENTER | DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS | DT_NOPREFIX);
-
-    if (oldFont != nullptr) SelectObject(memDc, oldFont);
-    if (font != nullptr) DeleteObject(font);
-    SelectObject(memDc, oldBmp);
-
-    const size_t pixels = static_cast<size_t>(dim) * static_cast<size_t>(dim);
-    for (size_t i = 0; i < pixels; i++) {
-        rgba[i * 4 + 0] = bgra[i * 4 + 2];
-        rgba[i * 4 + 1] = bgra[i * 4 + 1];
-        rgba[i * 4 + 2] = bgra[i * 4 + 0];
-        rgba[i * 4 + 3] = 255;
-    }
-
-    DeleteObject(bmp);
-    DeleteDC(memDc);
-#else
-    (void)folderPath;
-#endif
+            static_cast<int>(std::lround(244.0f * scale)),
+            label, static_cast<int>(std::lround(22.0f * scale)), true,
+            238, 241, 246, true);
     return rgba;
 }
 
@@ -263,7 +189,7 @@ bool ThumbCache::hasPendingWork() const {
 
 std::filesystem::path ThumbCache::cachePathFor(const std::filesystem::path& sourcePath) {
     const std::filesystem::path full = resolveFullPath(sourcePath);
-    std::filesystem::path out = homeDirectory() / ".epsydo" / "thumbs";
+    std::filesystem::path out = platform::epsydoHomeDir() / "thumbs";
 
     const std::filesystem::path parent = full.parent_path();
     for (const std::filesystem::path& part : parent) {

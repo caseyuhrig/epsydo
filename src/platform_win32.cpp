@@ -1,0 +1,1871 @@
+#include "platform.h"
+#include "image_io.h"
+
+#include <GLFW/glfw3.h>
+#define GLFW_EXPOSE_NATIVE_WIN32
+#include <GLFW/glfw3native.h>
+
+#include <windows.h>
+#include <bcrypt.h>
+#include <commctrl.h>
+#include <dwmapi.h>
+#include <shellapi.h>
+#include <shobjidl.h>
+#include <timeapi.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <csignal>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <utility>
+#include <vector>
+
+#ifndef FOFX_RECYCLEONDELETE
+#define FOFX_RECYCLEONDELETE 0x00080000
+#endif
+
+namespace platform {
+
+namespace {
+
+constexpr int MIN_WINDOW_SIZE = 64;
+constexpr int RESIZE_BORDER_PX = 8;
+constexpr WORD IDI_APP_ICON = 101;
+constexpr auto CURSOR_HIDE_DELAY = std::chrono::seconds(3);
+
+constexpr wchar_t OWNER_WINDOW_CLASS[] = L"epsydo_owner_window";
+constexpr wchar_t METADATA_WINDOW_CLASS[] = L"epsydo_metadata_window";
+constexpr wchar_t MOVE_PROGRESS_WINDOW_CLASS[] = L"epsydo_move_progress_window";
+
+constexpr int ID_MOVE_PROGRESS_LABEL = 2001;
+constexpr int ID_MOVE_PROGRESS_BAR = 2002;
+constexpr int ID_MOVE_PROGRESS_CANCEL = 2003;
+
+constexpr UINT CMD_COPY_FILENAME = 1001;
+constexpr UINT CMD_COPY_PATH = 1002;
+constexpr UINT CMD_COPY_IMAGE = 1003;
+constexpr UINT CMD_OPEN_FOLDER = 1004;
+constexpr UINT CMD_THUMBNAILS = 1005;
+constexpr UINT CMD_SORT_LAST_MODIFIED = 1006;
+constexpr UINT CMD_SORT_NAME = 1007;
+constexpr UINT CMD_TOGGLE_FAVORITE = 1008;
+constexpr UINT CMD_MOVE_FAVORITES = 1009;
+constexpr UINT CMD_IMAGE_INFO = 1010;
+constexpr UINT CMD_DELETE = 1011;
+constexpr UINT CMD_PREV_FAVORITE = 1012;
+constexpr UINT CMD_NEXT_FAVORITE = 1013;
+constexpr UINT CMD_SIZE_FIT80 = 1014;
+constexpr UINT CMD_SIZE_FULLSCREEN = 1015;
+constexpr UINT CMD_SIZE_ACTUAL = 1016;
+constexpr UINT CMD_QUIT = 1017;
+constexpr UINT CMD_BLACK_BACKGROUND = 1018;
+constexpr UINT CMD_PARENT_FOLDER = 1019;
+constexpr UINT CMD_CHECK_DUPLICATES = 1020;
+
+bool gHasInheritedStderr = false;
+void (*gFatalCallback)(const char*) = nullptr;
+std::filesystem::path gStderrLogPath;
+
+std::wstring utf8ToWide(const std::string& utf8) {
+    if (utf8.empty()) return {};
+    int needed = MultiByteToWideChar(
+            CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
+    UINT codePage = CP_UTF8;
+    DWORD flags = MB_ERR_INVALID_CHARS;
+    if (needed <= 0) {
+        codePage = CP_ACP;
+        flags = 0;
+        needed = MultiByteToWideChar(codePage, flags, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
+    }
+    if (needed <= 0) return {};
+    std::wstring out(static_cast<size_t>(needed), L'\0');
+    MultiByteToWideChar(codePage, flags, utf8.data(), static_cast<int>(utf8.size()), out.data(), needed);
+    return out;
+}
+
+std::string wideToUtf8(const std::wstring& wide) {
+    if (wide.empty()) return {};
+    const int needed = WideCharToMultiByte(
+            CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), nullptr, 0, nullptr, nullptr);
+    if (needed <= 0) return {};
+    std::string out(static_cast<size_t>(needed), '\0');
+    WideCharToMultiByte(
+            CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), out.data(), needed, nullptr, nullptr);
+    return out;
+}
+
+std::string formatWinFileTime(const FILETIME& ft) {
+    FILETIME localFt{};
+    SYSTEMTIME st{};
+    if (!FileTimeToLocalFileTime(&ft, &localFt) || !FileTimeToSystemTime(&localFt, &st)) {
+        return {};
+    }
+    char buf[64];
+    std::snprintf(buf, sizeof buf, "%04u-%02u-%02u %02u:%02u:%02u",
+            st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+    return buf;
+}
+
+uint64_t fileTimeToU64(const FILETIME& ft) {
+    return (static_cast<uint64_t>(ft.dwHighDateTime) << 32) | static_cast<uint64_t>(ft.dwLowDateTime);
+}
+
+void onAbortSignal(int) {
+    if (gFatalCallback != nullptr) {
+        gFatalCallback(nullptr);
+    }
+    std::_Exit(1);
+}
+
+LONG WINAPI onUnhandledException(EXCEPTION_POINTERS* info) {
+    std::string message = readCapturedStderr(gStderrLogPath);
+    if (message.empty()) {
+        char code[64];
+        const unsigned long exceptionCode = info != nullptr && info->ExceptionRecord != nullptr
+                ? info->ExceptionRecord->ExceptionCode
+                : 0UL;
+        std::snprintf(code, sizeof code, "Unhandled Windows exception 0x%08lX", exceptionCode);
+        message = code;
+    }
+    if (gFatalCallback != nullptr) {
+        gFatalCallback(message.c_str());
+    }
+    std::_Exit(1);
+}
+
+DWORD CALLBACK moveFileProgressCallback(
+        LARGE_INTEGER totalFileSize,
+        LARGE_INTEGER totalBytesTransferred,
+        LARGE_INTEGER,
+        LARGE_INTEGER,
+        DWORD,
+        DWORD,
+        HANDLE,
+        HANDLE,
+        LPVOID lpData) {
+    auto* ctx = static_cast<MoveProgressCallbacks*>(lpData);
+    if (ctx != nullptr) {
+        if (ctx->cancelRequested != nullptr && ctx->cancelRequested->load(std::memory_order_relaxed)) {
+            return PROGRESS_CANCEL;
+        }
+        if (ctx->subProgress0To1000 != nullptr && totalFileSize.QuadPart > 0) {
+            const double frac = std::clamp(
+                    static_cast<double>(totalBytesTransferred.QuadPart) /
+                    static_cast<double>(totalFileSize.QuadPart),
+                    0.0, 1.0);
+            ctx->subProgress0To1000->store(static_cast<int>(std::lround(frac * 1000.0)), std::memory_order_relaxed);
+        }
+    }
+    return PROGRESS_CONTINUE;
+}
+
+void applyImmersiveDarkTitleBar(HWND hwnd, const bool darkMode) {
+    if (hwnd == nullptr) return;
+    const BOOL useDark = darkMode ? TRUE : FALSE;
+    if (FAILED(DwmSetWindowAttribute(hwnd, 20, &useDark, sizeof(useDark)))) {
+        DwmSetWindowAttribute(hwnd, 19, &useDark, sizeof(useDark));
+    }
+}
+
+HWND hwndOf(GLFWwindow* window) {
+    return window != nullptr ? glfwGetWin32Window(window) : nullptr;
+}
+
+}  // namespace
+
+// ---- Paths, Arguments, Console, & Crash Handling ----
+
+std::filesystem::path epsydoHomeDir() {
+    std::filesystem::path home;
+    if (const wchar_t* profile = _wgetenv(L"USERPROFILE"); profile != nullptr && *profile != L'\0') {
+        home = std::filesystem::path(profile);
+    } else {
+        const wchar_t* drive = _wgetenv(L"HOMEDRIVE");
+        const wchar_t* path = _wgetenv(L"HOMEPATH");
+        if (drive != nullptr && path != nullptr) {
+            home = std::filesystem::path(std::wstring(drive) + std::wstring(path));
+        } else {
+            std::error_code ec;
+            home = std::filesystem::temp_directory_path(ec);
+        }
+    }
+    return home / L".epsydo";
+}
+
+std::filesystem::path epsydoLogDir() {
+    const std::filesystem::path dir = epsydoHomeDir() / L"log";
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    return dir;
+}
+
+std::vector<std::string> commandLineArgs(int, char**) {
+    std::vector<std::string> args;
+    int wargc = 0;
+    LPWSTR* wargv = CommandLineToArgvW(GetCommandLineW(), &wargc);
+    if (wargv == nullptr) return args;
+    for (int i = 1; i < wargc; i++) {
+        if (wargv[i] != nullptr) {
+            args.push_back(wideToUtf8(std::wstring(wargv[i])));
+        }
+    }
+    LocalFree(wargv);
+    return args;
+}
+
+void initConsoleState() {
+    HANDLE inheritedStderr = GetStdHandle(STD_ERROR_HANDLE);
+    gHasInheritedStderr = inheritedStderr != nullptr && inheritedStderr != INVALID_HANDLE_VALUE;
+}
+
+void installCrashHandlers(const std::filesystem::path& stderrLogPath, void (*onFatalMessage)(const char*)) {
+    gStderrLogPath = stderrLogPath;
+    gFatalCallback = onFatalMessage;
+    if (!gHasInheritedStderr && !stderrLogPath.empty()) {
+        _wfreopen(stderrLogPath.c_str(), L"w", stderr);
+    }
+    std::setvbuf(stderr, nullptr, _IONBF, 0);
+    _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+    std::signal(SIGABRT, onAbortSignal);
+    SetUnhandledExceptionFilter(onUnhandledException);
+}
+
+std::string readCapturedStderr(const std::filesystem::path& stderrLogPath) {
+    if (gHasInheritedStderr || stderrLogPath.empty()) return "";
+    std::fflush(stderr);
+    std::ifstream in(stderrLogPath);
+    if (!in) return "";
+    std::ostringstream buffer;
+    buffer << in.rdbuf();
+    std::string text = buffer.str();
+    while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == ' ')) {
+        text.pop_back();
+    }
+    return text;
+}
+
+std::string toPlatformLineEndings(const std::string& text) {
+    std::string out;
+    out.reserve(text.size() + 32);
+    for (size_t i = 0; i < text.size(); i++) {
+        if (text[i] == '\r') {
+            out += "\r\n";
+            if (i + 1 < text.size() && text[i + 1] == '\n') i++;
+        } else if (text[i] == '\n') {
+            out += "\r\n";
+        } else {
+            out.push_back(text[i]);
+        }
+    }
+    return out;
+}
+
+bool writeConsole(const std::string& text) {
+    std::string formatted = toPlatformLineEndings(text);
+    // Always terminate console messages with a CRLF so the terminal prompt never runs onto the same line.
+    if (!formatted.empty() && (formatted.size() < 2 || formatted.compare(formatted.size() - 2, 2, "\r\n") != 0)) {
+        formatted += "\r\n";
+    }
+    if (gHasInheritedStderr) {
+        HANDLE handle = GetStdHandle(STD_ERROR_HANDLE);
+        if (handle != nullptr && handle != INVALID_HANDLE_VALUE) {
+            DWORD written = 0;
+            if (WriteFile(handle, formatted.data(), static_cast<DWORD>(formatted.size()), &written, nullptr) &&
+                written > 0) {
+                return true;
+            }
+        }
+    }
+    if (AttachConsole(ATTACH_PARENT_PROCESS)) {
+        bool wrote = false;
+        HWND consoleWnd = GetConsoleWindow();
+        if (consoleWnd != nullptr && IsWindowVisible(consoleWnd)) {
+            HANDLE console = CreateFileA("CONOUT$", GENERIC_WRITE, FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+            if (console != INVALID_HANDLE_VALUE) {
+                DWORD written = 0;
+                wrote = WriteFile(console, formatted.data(), static_cast<DWORD>(formatted.size()), &written, nullptr) != 0
+                        && written > 0;
+                CloseHandle(console);
+            }
+        }
+        FreeConsole();
+        return wrote;
+    }
+    return false;
+}
+
+void showMessageDialog(GLFWwindow* ownerWindow, const std::string& title, const std::string& message, const bool isError) {
+    const std::wstring wTitle = utf8ToWide(title);
+    const std::wstring wMsg = utf8ToWide(message);
+    UINT flags = MB_OK | (isError ? MB_ICONERROR : MB_ICONINFORMATION);
+    if (ownerWindow == nullptr) flags |= MB_TOPMOST;
+    MessageBoxW(hwndOf(ownerWindow), wMsg.c_str(), wTitle.c_str(), flags);
+}
+
+bool showConfirmYesNoDialog(GLFWwindow* ownerWindow, const std::string& title, const std::string& message) {
+    const std::wstring wTitle = utf8ToWide(title);
+    const std::wstring wMsg = utf8ToWide(message);
+    return MessageBoxW(hwndOf(ownerWindow), wMsg.c_str(), wTitle.c_str(),
+            MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES;
+}
+
+// ---- System & Filesystem Utilities ----
+
+bool isSystemDarkMode() {
+    DWORD value = 1;
+    DWORD size = sizeof(value);
+    const LONG status = RegGetValueW(
+            HKEY_CURRENT_USER,
+            L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+            L"AppsUseLightTheme",
+            RRF_RT_REG_DWORD,
+            nullptr,
+            &value,
+            &size);
+    return status == ERROR_SUCCESS && value == 0;
+}
+
+bool isHiddenDirectory(const std::filesystem::path& dirPath) {
+    const DWORD attrs = GetFileAttributesW(dirPath.c_str());
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_HIDDEN) != 0;
+}
+
+bool replaceFileAtomic(const std::filesystem::path& tempPath, const std::filesystem::path& targetPath) {
+    if (!MoveFileExW(tempPath.c_str(), targetPath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        std::error_code ec;
+        std::filesystem::remove(tempPath, ec);
+        return false;
+    }
+    return true;
+}
+
+FileTimes queryFileTimes(const std::filesystem::path& filePath) {
+    FileTimes result;
+    WIN32_FILE_ATTRIBUTE_DATA attr{};
+    if (!GetFileAttributesExW(filePath.c_str(), GetFileExInfoStandard, &attr)) {
+        return result;
+    }
+    if ((attr.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        return result;
+    }
+    result.valid = true;
+    result.sizeBytes = (static_cast<uint64_t>(attr.nFileSizeHigh) << 32) | static_cast<uint64_t>(attr.nFileSizeLow);
+    result.lastWriteTicks = fileTimeToU64(attr.ftLastWriteTime);
+    result.creationTicks = fileTimeToU64(attr.ftCreationTime);
+    result.modifiedLocalText = formatWinFileTime(attr.ftLastWriteTime);
+    result.createdLocalText = formatWinFileTime(attr.ftCreationTime);
+    return result;
+}
+
+std::string utf16BytesToUtf8(const uint8_t* data, const size_t byteLen, const bool littleEndian) {
+    const size_t wcharCount = byteLen / 2u;
+    if (data == nullptr || wcharCount == 0) return {};
+    std::wstring wide;
+    wide.reserve(wcharCount);
+    for (size_t i = 0; i < wcharCount; i++) {
+        const uint16_t code = littleEndian
+                ? static_cast<uint16_t>(data[i * 2u] | (static_cast<uint16_t>(data[i * 2u + 1u]) << 8))
+                : static_cast<uint16_t>((static_cast<uint16_t>(data[i * 2u]) << 8) | data[i * 2u + 1u]);
+        if (code == 0) break;
+        wide.push_back(static_cast<wchar_t>(code));
+    }
+    return wideToUtf8(wide);
+}
+
+int caseInsensitiveCompare(const std::string& a, const std::string& b) {
+    const std::wstring wa = utf8ToWide(a);
+    const std::wstring wb = utf8ToWide(b);
+    return _wcsicmp(wa.c_str(), wb.c_str());
+}
+
+// ---- Clipboard, Shell, & File Operations ----
+
+bool copyTextToClipboard(GLFWwindow* window, const std::string& utf8Text) {
+    const std::wstring text = utf8ToWide(utf8Text);
+    if (!OpenClipboard(hwndOf(window))) return false;
+    EmptyClipboard();
+    const size_t bytes = (text.size() + 1) * sizeof(wchar_t);
+    HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    if (mem == nullptr) {
+        CloseClipboard();
+        return false;
+    }
+    if (void* dst = GlobalLock(mem)) {
+        std::memcpy(dst, text.c_str(), bytes);
+        GlobalUnlock(mem);
+        if (SetClipboardData(CF_UNICODETEXT, mem) == nullptr) {
+            GlobalFree(mem);
+            CloseClipboard();
+            return false;
+        }
+    } else {
+        GlobalFree(mem);
+        CloseClipboard();
+        return false;
+    }
+    CloseClipboard();
+    return true;
+}
+
+bool copyRgbaImageToClipboard(GLFWwindow* window, const uint8_t* rgba, const int width, const int height) {
+    if (rgba == nullptr || width <= 0 || height <= 0) return false;
+    const size_t pixelBytes = static_cast<size_t>(width) * static_cast<size_t>(height) * 4u;
+    const size_t totalBytes = sizeof(BITMAPINFOHEADER) + pixelBytes;
+    HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, totalBytes);
+    if (mem == nullptr) return false;
+
+    auto* base = static_cast<uint8_t*>(GlobalLock(mem));
+    if (base == nullptr) {
+        GlobalFree(mem);
+        return false;
+    }
+
+    BITMAPINFOHEADER header{};
+    header.biSize = sizeof(BITMAPINFOHEADER);
+    header.biWidth = width;
+    header.biHeight = height;  // Bottom-up 32-bit BGRA DIB
+    header.biPlanes = 1;
+    header.biBitCount = 32;
+    header.biCompression = BI_RGB;
+    header.biSizeImage = static_cast<DWORD>(pixelBytes);
+    std::memcpy(base, &header, sizeof(header));
+
+    uint8_t* dstPixels = base + sizeof(header);
+    const size_t rowBytes = static_cast<size_t>(width) * 4u;
+    for (int y = 0; y < height; y++) {
+        const uint8_t* srcRow = rgba + static_cast<size_t>(height - 1 - y) * rowBytes;
+        uint8_t* dstRow = dstPixels + static_cast<size_t>(y) * rowBytes;
+        for (int x = 0; x < width; x++) {
+            const size_t o = static_cast<size_t>(x) * 4u;
+            dstRow[o + 0] = srcRow[o + 2];  // B
+            dstRow[o + 1] = srcRow[o + 1];  // G
+            dstRow[o + 2] = srcRow[o + 0];  // R
+            dstRow[o + 3] = srcRow[o + 3];  // A
+        }
+    }
+    GlobalUnlock(mem);
+
+    if (!OpenClipboard(hwndOf(window))) {
+        GlobalFree(mem);
+        return false;
+    }
+    EmptyClipboard();
+    if (SetClipboardData(CF_DIB, mem) == nullptr) {
+        GlobalFree(mem);
+        CloseClipboard();
+        return false;
+    }
+    CloseClipboard();
+    return true;
+}
+
+void revealInFileManager(const std::filesystem::path& filePath) {
+    if (filePath.empty()) return;
+    const std::filesystem::path full = resolveFullPath(filePath);
+    const std::wstring args = L"/select,\"" + full.wstring() + L"\"";
+    ShellExecuteW(nullptr, L"open", L"explorer.exe", args.c_str(), nullptr, SW_SHOWNORMAL);
+}
+
+std::optional<std::filesystem::path> pickFolderDialog(
+        GLFWwindow* ownerWindow, const std::string& title, const std::string& okButtonLabel) {
+    const HRESULT comHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    const bool shouldUninit = SUCCEEDED(comHr);
+    if (FAILED(comHr) && comHr != RPC_E_CHANGED_MODE) {
+        return std::nullopt;
+    }
+
+    std::optional<std::filesystem::path> selected;
+    IFileOpenDialog* dialog = nullptr;
+    const HRESULT hr = CoCreateInstance(
+            CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+            IID_IFileOpenDialog, reinterpret_cast<void**>(&dialog));
+    if (SUCCEEDED(hr) && dialog != nullptr) {
+        DWORD options = 0;
+        if (SUCCEEDED(dialog->GetOptions(&options))) {
+            dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+        }
+        const std::wstring wTitle = utf8ToWide(title);
+        const std::wstring wOk = utf8ToWide(okButtonLabel);
+        if (!wTitle.empty()) dialog->SetTitle(wTitle.c_str());
+        if (!wOk.empty()) dialog->SetOkButtonLabel(wOk.c_str());
+
+        if (SUCCEEDED(dialog->Show(hwndOf(ownerWindow)))) {
+            IShellItem* item = nullptr;
+            if (SUCCEEDED(dialog->GetResult(&item)) && item != nullptr) {
+                PWSTR folderPath = nullptr;
+                if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &folderPath)) && folderPath != nullptr) {
+                    selected = std::filesystem::path(folderPath);
+                    CoTaskMemFree(folderPath);
+                }
+                item->Release();
+            }
+        }
+        dialog->Release();
+    }
+
+    if (shouldUninit) {
+        CoUninitialize();
+    }
+    return selected;
+}
+
+MoveFileOutcome moveFilePreservingTimestamps(
+        const std::filesystem::path& src,
+        const std::filesystem::path& destDir,
+        std::filesystem::path& finalDest,
+        std::string& errorOut,
+        MoveProgressCallbacks* progress) {
+    if (progress != nullptr && progress->cancelRequested != nullptr &&
+        progress->cancelRequested->load(std::memory_order_relaxed)) {
+        return MoveFileOutcome::Cancelled;
+    }
+
+    std::error_code ec;
+    if (!std::filesystem::exists(src, ec) || ec) {
+        return MoveFileOutcome::Missing;
+    }
+
+    WIN32_FILE_ATTRIBUTE_DATA attr{};
+    const bool hasTimes = GetFileAttributesExW(src.c_str(), GetFileExInfoStandard, &attr) != 0;
+
+    std::filesystem::path candidate = destDir / src.filename();
+    if (std::filesystem::exists(candidate, ec) && !ec) {
+        std::error_code eqEc;
+        if (std::filesystem::equivalent(src, candidate, eqEc) && !eqEc) {
+            finalDest = src;
+            return MoveFileOutcome::Moved;
+        }
+        const std::wstring stem = src.stem().wstring();
+        const std::wstring ext = src.extension().wstring();
+        for (int suffix = 1; suffix < 100000; suffix++) {
+            std::filesystem::path next = destDir / (stem + L" (" + std::to_wstring(suffix) + L")" + ext);
+            std::error_code nextEc;
+            if (!std::filesystem::exists(next, nextEc) && !nextEc) {
+                candidate = std::move(next);
+                break;
+            }
+        }
+    }
+
+    if (progress != nullptr && progress->subProgress0To1000 != nullptr) {
+        progress->subProgress0To1000->store(0, std::memory_order_relaxed);
+    }
+
+    const BOOL ok = MoveFileWithProgressW(
+            src.c_str(),
+            candidate.c_str(),
+            progress != nullptr ? moveFileProgressCallback : nullptr,
+            progress,
+            MOVEFILE_COPY_ALLOWED | MOVEFILE_WRITE_THROUGH);
+    if (!ok) {
+        const DWORD err = GetLastError();
+        if (err == ERROR_REQUEST_ABORTED ||
+            (progress != nullptr && progress->cancelRequested != nullptr &&
+             progress->cancelRequested->load(std::memory_order_relaxed))) {
+            return MoveFileOutcome::Cancelled;
+        }
+        errorOut = "MoveFileWithProgressW failed (" + std::to_string(err) + ") for " + utf8FromPath(src);
+        return MoveFileOutcome::Failed;
+    }
+
+    if (hasTimes) {
+        HANDLE hFile = CreateFileW(
+                candidate.c_str(),
+                FILE_WRITE_ATTRIBUTES,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                nullptr,
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                nullptr);
+        if (hFile != INVALID_HANDLE_VALUE) {
+            SetFileTime(hFile, &attr.ftCreationTime, &attr.ftLastAccessTime, &attr.ftLastWriteTime);
+            CloseHandle(hFile);
+        }
+    }
+
+    if (progress != nullptr && progress->subProgress0To1000 != nullptr) {
+        progress->subProgress0To1000->store(1000, std::memory_order_relaxed);
+    }
+    finalDest = std::move(candidate);
+    return MoveFileOutcome::Moved;
+}
+
+bool recycleFileToTrash(GLFWwindow* ownerWindow, const std::filesystem::path& filePath, std::string& errorOut) {
+    if (filePath.empty()) return false;
+    const std::filesystem::path full = resolveFullPath(filePath);
+    std::error_code ec;
+    if (!std::filesystem::exists(full, ec) || ec) {
+        return true;
+    }
+
+    const HRESULT comHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    const bool shouldUninit = SUCCEEDED(comHr);
+    if (FAILED(comHr) && comHr != RPC_E_CHANGED_MODE) {
+        errorOut = "CoInitializeEx failed while recycling file";
+        return false;
+    }
+
+    bool recycled = false;
+    IFileOperation* op = nullptr;
+    HRESULT hr = CoCreateInstance(
+            CLSID_FileOperation, nullptr, CLSCTX_ALL,
+            IID_IFileOperation, reinterpret_cast<void**>(&op));
+    if (SUCCEEDED(hr) && op != nullptr) {
+        op->SetOwnerWindow(hwndOf(ownerWindow));
+        op->SetOperationFlags(
+                FOF_ALLOWUNDO | FOFX_RECYCLEONDELETE | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI);
+
+        IShellItem* item = nullptr;
+        hr = SHCreateItemFromParsingName(full.c_str(), nullptr, IID_IShellItem, reinterpret_cast<void**>(&item));
+        if (SUCCEEDED(hr) && item != nullptr) {
+            hr = op->DeleteItem(item, nullptr);
+            if (SUCCEEDED(hr)) {
+                hr = op->PerformOperations();
+                BOOL aborted = FALSE;
+                op->GetAnyOperationsAborted(&aborted);
+                if (SUCCEEDED(hr) && !aborted) {
+                    std::error_code checkEc;
+                    recycled = !std::filesystem::exists(full, checkEc);
+                }
+            }
+            item->Release();
+        }
+        op->Release();
+    }
+
+    if (shouldUninit) {
+        CoUninitialize();
+    }
+    if (!recycled) {
+        errorOut = "Could not move file to Recycle Bin: " + utf8FromPath(full);
+    }
+    return recycled;
+}
+
+std::optional<std::array<uint8_t, 32>> computeFileSha256(
+        const std::filesystem::path& filePath,
+        const std::atomic<bool>* cancelFlag,
+        std::atomic<int>* subProgress0To1000) {
+    HANDLE hFile = CreateFileW(
+            filePath.c_str(),
+            GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            nullptr,
+            OPEN_EXISTING,
+            FILE_FLAG_SEQUENTIAL_SCAN,
+            nullptr);
+    if (hFile == INVALID_HANDLE_VALUE) return std::nullopt;
+
+    LARGE_INTEGER fileSize{};
+    GetFileSizeEx(hFile, &fileSize);
+
+    BCRYPT_ALG_HANDLE hAlg = nullptr;
+    BCRYPT_HASH_HANDLE hHash = nullptr;
+    std::optional<std::array<uint8_t, 32>> digest;
+
+    if (BCryptOpenAlgorithmProvider(&hAlg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) == 0) {
+        DWORD objLen = 0;
+        DWORD cbData = 0;
+        if (BCryptGetProperty(hAlg, BCRYPT_OBJECT_LENGTH, reinterpret_cast<PUCHAR>(&objLen),
+                              sizeof(objLen), &cbData, 0) == 0 && objLen > 0) {
+            std::vector<uint8_t> hashObj(objLen);
+            if (BCryptCreateHash(hAlg, &hHash, hashObj.data(), objLen, nullptr, 0, 0) == 0) {
+                std::vector<uint8_t> buf(256u * 1024u);
+                uint64_t totalRead = 0;
+                bool ok = true;
+                for (;;) {
+                    if (cancelFlag != nullptr && cancelFlag->load(std::memory_order_relaxed)) {
+                        ok = false;
+                        break;
+                    }
+                    DWORD bytesRead = 0;
+                    if (!ReadFile(hFile, buf.data(), static_cast<DWORD>(buf.size()), &bytesRead, nullptr)) {
+                        ok = false;
+                        break;
+                    }
+                    if (bytesRead == 0) break;
+                    if (BCryptHashData(hHash, buf.data(), bytesRead, 0) != 0) {
+                        ok = false;
+                        break;
+                    }
+                    totalRead += bytesRead;
+                    if (subProgress0To1000 != nullptr && fileSize.QuadPart > 0) {
+                        const double frac = std::clamp(
+                                static_cast<double>(totalRead) / static_cast<double>(fileSize.QuadPart),
+                                0.0, 1.0);
+                        subProgress0To1000->store(static_cast<int>(std::lround(frac * 1000.0)), std::memory_order_relaxed);
+                    }
+                }
+                if (ok) {
+                    std::array<uint8_t, 32> out{};
+                    if (BCryptFinishHash(hHash, out.data(), static_cast<DWORD>(out.size()), 0) == 0) {
+                        digest = out;
+                    }
+                }
+                BCryptDestroyHash(hHash);
+            }
+        }
+        BCryptCloseAlgorithmProvider(hAlg, 0);
+    }
+
+    CloseHandle(hFile);
+    return digest;
+}
+
+// ---- 2D Text Rendering onto RGBA Buffers ----
+
+void drawCenteredTextOnRgba(
+        uint8_t* rgba, const int imgWidth, const int imgHeight,
+        const int rectLeft, const int rectTop, const int rectRight, const int rectBottom,
+        const std::string& utf8Text, const int pixelHeight, const bool bold,
+        const uint8_t r, const uint8_t g, const uint8_t b, const bool wordWrap) {
+    if (rgba == nullptr || imgWidth <= 0 || imgHeight <= 0 || utf8Text.empty()) return;
+
+    HDC screenDc = GetDC(nullptr);
+    HDC memDc = CreateCompatibleDC(screenDc);
+    if (screenDc != nullptr) ReleaseDC(nullptr, screenDc);
+    if (memDc == nullptr) return;
+
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = imgWidth;
+    bmi.bmiHeader.biHeight = -imgHeight;  // Top-down 32-bit BGRA
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    void* dibBits = nullptr;
+    HBITMAP bmp = CreateDIBSection(memDc, &bmi, DIB_RGB_COLORS, &dibBits, nullptr, 0);
+    if (bmp == nullptr || dibBits == nullptr) {
+        if (bmp != nullptr) DeleteObject(bmp);
+        DeleteDC(memDc);
+        return;
+    }
+
+    HGDIOBJ oldBmp = SelectObject(memDc, bmp);
+    auto* bgra = static_cast<uint8_t*>(dibBits);
+    const size_t pixels = static_cast<size_t>(imgWidth) * static_cast<size_t>(imgHeight);
+    for (size_t i = 0; i < pixels; i++) {
+        bgra[i * 4 + 0] = rgba[i * 4 + 2];
+        bgra[i * 4 + 1] = rgba[i * 4 + 1];
+        bgra[i * 4 + 2] = rgba[i * 4 + 0];
+        bgra[i * 4 + 3] = 255;
+    }
+
+    SetBkMode(memDc, TRANSPARENT);
+    SetTextColor(memDc, RGB(r, g, b));
+    HFONT font = CreateFontW(
+            -pixelHeight, 0, 0, 0, bold ? FW_SEMIBOLD : FW_NORMAL, FALSE, FALSE, FALSE,
+            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+            CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+    HGDIOBJ oldFont = font != nullptr ? SelectObject(memDc, font) : nullptr;
+
+    const std::wstring wText = utf8ToWide(utf8Text);
+    RECT drawRect{rectLeft, rectTop, rectRight, rectBottom};
+    const UINT fmt = wordWrap
+            ? (DT_CENTER | DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS | DT_NOPREFIX)
+            : (DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+    DrawTextW(memDc, wText.c_str(), -1, &drawRect, fmt);
+
+    if (oldFont != nullptr) SelectObject(memDc, oldFont);
+    if (font != nullptr) DeleteObject(font);
+    SelectObject(memDc, oldBmp);
+
+    for (size_t i = 0; i < pixels; i++) {
+        rgba[i * 4 + 0] = bgra[i * 4 + 2];
+        rgba[i * 4 + 1] = bgra[i * 4 + 1];
+        rgba[i * 4 + 2] = bgra[i * 4 + 0];
+        rgba[i * 4 + 3] = 255;
+    }
+
+    DeleteObject(bmp);
+    DeleteDC(memDc);
+}
+
+// ---- WindowHost::Impl (Win32 Native Windowing, Menus, & Dialogs) ----
+
+struct WindowHost::Impl {
+    struct SlotData {
+        GLFWwindow* window = nullptr;
+        HWND hwnd = nullptr;
+        WNDPROC originalWndProc = nullptr;
+        PixelRect clipRect;
+    };
+
+    WindowHostCallbacks cb;
+    SlotData slots[2];
+    int currentActiveSlot = 0;
+    bool shown = false;
+
+    HWND ownerHwnd = nullptr;
+    HICON appIconBig = nullptr;
+    HICON appIconSmall = nullptr;
+
+    bool thumbDragTracking = false;
+    POINT thumbDragStart{};
+
+    // Cursor auto-hide state.
+    POINT lastCursorPos{};
+    std::chrono::steady_clock::time_point lastCursorMoveTime{};
+    bool cursorHidden = false;
+    bool contextMenuOpen = false;
+
+    // Modeless metadata window state.
+    HWND infoHwnd = nullptr;
+    HWND infoEditHwnd = nullptr;
+    WNDPROC originalInfoEditProc = nullptr;
+    HFONT infoFont = nullptr;
+    RECT infoSavedRect{};
+    bool hasInfoSavedRect = false;
+    bool infoDarkMode = false;
+
+    // Progress dialog state.
+    HWND progressHwnd = nullptr;
+    HWND progressLabel = nullptr;
+    HWND progressBar = nullptr;
+    HWND progressCancelBtn = nullptr;
+    HFONT progressFont = nullptr;
+    std::atomic<bool>* progressCancelFlag = nullptr;
+
+    SlotData* findSlot(HWND hwnd) {
+        for (SlotData& s : slots) {
+            if (s.hwnd == hwnd) return &s;
+        }
+        return nullptr;
+    }
+
+    HWND activeHwnd() const {
+        return slots[currentActiveSlot].hwnd;
+    }
+
+    void requestCancelProgress() {
+        if (progressCancelFlag != nullptr) {
+            progressCancelFlag->store(true, std::memory_order_relaxed);
+        }
+        if (progressCancelBtn != nullptr) {
+            EnableWindow(progressCancelBtn, FALSE);
+            SetWindowTextW(progressCancelBtn, L"Canceling...");
+        }
+        if (progressLabel != nullptr) {
+            SetWindowTextW(progressLabel, L"Canceling, finishing current item...");
+        }
+    }
+
+    void closeMetadataInternal(const int focusSlotIndex) {
+        if (infoHwnd == nullptr) return;
+        if (GetWindowRect(infoHwnd, &infoSavedRect)) {
+            hasInfoSavedRect = true;
+        }
+        if (infoEditHwnd != nullptr && originalInfoEditProc != nullptr) {
+            SetWindowLongPtrW(infoEditHwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(originalInfoEditProc));
+            originalInfoEditProc = nullptr;
+        }
+        HWND toDestroy = infoHwnd;
+        infoHwnd = nullptr;
+        infoEditHwnd = nullptr;
+        DestroyWindow(toDestroy);
+
+        if (shown && focusSlotIndex >= 0 && focusSlotIndex < 2) {
+            HWND target = slots[focusSlotIndex].hwnd;
+            if (target != nullptr && IsWindow(target)) {
+                SetForegroundWindow(target);
+                SetFocus(target);
+            }
+        }
+    }
+
+    bool isPointOverImageBody(HWND hwnd, const POINT screenPt) const {
+        if (hwnd == nullptr || WindowFromPoint(screenPt) != hwnd) return false;
+        if (cb.isMonitorBackdropActive && cb.isMonitorBackdropActive()) return true;
+        RECT rc{};
+        if (!GetWindowRect(hwnd, &rc)) return false;
+        return screenPt.x >= rc.left + RESIZE_BORDER_PX &&
+               screenPt.x < rc.right - RESIZE_BORDER_PX &&
+               screenPt.y >= rc.top + RESIZE_BORDER_PX &&
+               screenPt.y < rc.bottom - RESIZE_BORDER_PX;
+    }
+
+    void resetCursorIdle(const int activeSlot, const bool unhide) {
+        GetCursorPos(&lastCursorPos);
+        lastCursorMoveTime = std::chrono::steady_clock::now();
+        if (unhide && cursorHidden) {
+            cursorHidden = false;
+            SetCursor(LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_ARROW)));
+            HWND h = (activeSlot >= 0 && activeSlot < 2) ? slots[activeSlot].hwnd : activeHwnd();
+            if (h != nullptr) {
+                PostMessageW(h, WM_SETCURSOR, reinterpret_cast<WPARAM>(h), MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
+            }
+        }
+    }
+    inline static Impl* gActiveHost = nullptr;
+
+    static LRESULT CALLBACK ownerWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_CLOSE) {
+        if (gActiveHost != nullptr) {
+            if (gActiveHost->cb.isTransferInProgress && gActiveHost->cb.isTransferInProgress()) {
+                if (gActiveHost->progressHwnd != nullptr) {
+                    SetForegroundWindow(gActiveHost->progressHwnd);
+                    FlashWindow(gActiveHost->progressHwnd, TRUE);
+                }
+                return 0;
+            }
+            if (gActiveHost->cb.onCloseRequested) {
+                gActiveHost->cb.onCloseRequested();
+            }
+        }
+        return 0;
+    }
+    if (msg == WM_ACTIVATE && LOWORD(wParam) != WA_INACTIVE && HIWORD(wParam) == 0) {
+        if (gActiveHost != nullptr && gActiveHost->shown && gActiveHost->activeHwnd() != nullptr) {
+            SetForegroundWindow(gActiveHost->activeHwnd());
+            SetFocus(gActiveHost->activeHwnd());
+        }
+        return 0;
+    }
+    if (msg == WM_SETFOCUS) {
+        if (gActiveHost != nullptr && gActiveHost->shown && !IsIconic(hwnd) && gActiveHost->activeHwnd() != nullptr) {
+            SetFocus(gActiveHost->activeHwnd());
+        }
+        return 0;
+    }
+    if (msg == WM_SIZE && wParam == SIZE_RESTORED) {
+        if (gActiveHost != nullptr && gActiveHost->shown && gActiveHost->activeHwnd() != nullptr) {
+            SetFocus(gActiveHost->activeHwnd());
+            if (gActiveHost->cb.onNeedRender) gActiveHost->cb.onNeedRender();
+        }
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+    static LRESULT CALLBACK metadataEditProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_CHAR && wParam == 1) {
+        return 0;
+    }
+    if (msg == WM_KEYDOWN) {
+        const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+        const bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+        if (ctrl && !alt && wParam == 'A') {
+            SendMessageW(hwnd, EM_SETSEL, 0, -1);
+            return 0;
+        }
+        if ((!ctrl && !alt && wParam == 'I') || wParam == VK_ESCAPE) {
+            if (gActiveHost != nullptr) {
+                gActiveHost->closeMetadataInternal(gActiveHost->currentActiveSlot);
+            }
+            return 0;
+        }
+    }
+    if (gActiveHost != nullptr && gActiveHost->originalInfoEditProc != nullptr) {
+        return CallWindowProcW(gActiveHost->originalInfoEditProc, hwnd, msg, wParam, lParam);
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+    static LRESULT CALLBACK metadataWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if ((msg == WM_CTLCOLORSTATIC || msg == WM_CTLCOLOREDIT) &&
+        gActiveHost != nullptr && gActiveHost->infoDarkMode) {
+        HDC hdc = reinterpret_cast<HDC>(wParam);
+        SetTextColor(hdc, RGB(255, 255, 255));
+        SetBkColor(hdc, RGB(0, 0, 0));
+        return reinterpret_cast<LRESULT>(GetStockObject(BLACK_BRUSH));
+    }
+    if (msg == WM_ERASEBKGND && gActiveHost != nullptr && gActiveHost->infoDarkMode) {
+        HDC hdc = reinterpret_cast<HDC>(wParam);
+        RECT rc{};
+        GetClientRect(hwnd, &rc);
+        FillRect(hdc, &rc, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
+        return 1;
+    }
+    if (msg == WM_SETTINGCHANGE && gActiveHost != nullptr) {
+        const bool nowDark = isSystemDarkMode();
+        if (nowDark != gActiveHost->infoDarkMode) {
+            gActiveHost->infoDarkMode = nowDark;
+            applyImmersiveDarkTitleBar(hwnd, nowDark);
+            InvalidateRect(hwnd, nullptr, TRUE);
+            if (gActiveHost->infoEditHwnd != nullptr) {
+                InvalidateRect(gActiveHost->infoEditHwnd, nullptr, TRUE);
+            }
+        }
+    }
+    if (msg == WM_SIZE && gActiveHost != nullptr && gActiveHost->infoEditHwnd != nullptr) {
+        RECT client{};
+        GetClientRect(hwnd, &client);
+        MoveWindow(gActiveHost->infoEditHwnd, 0, 0,
+                client.right - client.left, client.bottom - client.top, TRUE);
+        return 0;
+    }
+    if (msg == WM_SETFOCUS && gActiveHost != nullptr && gActiveHost->infoEditHwnd != nullptr) {
+        SetFocus(gActiveHost->infoEditHwnd);
+        return 0;
+    }
+    if (msg == WM_KEYDOWN) {
+        const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+        const bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+        if ((!ctrl && !alt && wParam == 'I') || wParam == VK_ESCAPE) {
+            if (gActiveHost != nullptr) {
+                gActiveHost->closeMetadataInternal(gActiveHost->currentActiveSlot);
+            }
+            return 0;
+        }
+    }
+    if (msg == WM_CLOSE) {
+        if (gActiveHost != nullptr) {
+            gActiveHost->closeMetadataInternal(gActiveHost->currentActiveSlot);
+        }
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+    static LRESULT CALLBACK progressWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_COMMAND) {
+        const WORD id = LOWORD(wParam);
+        if ((id == ID_MOVE_PROGRESS_CANCEL || id == IDCANCEL) && gActiveHost != nullptr) {
+            gActiveHost->requestCancelProgress();
+            return 0;
+        }
+    }
+    if ((msg == WM_KEYDOWN && wParam == VK_ESCAPE) || msg == WM_CLOSE) {
+        if (gActiveHost != nullptr) {
+            gActiveHost->requestCancelProgress();
+        }
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+    static LRESULT CALLBACK borderlessWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    const bool transferActive = gActiveHost != nullptr && gActiveHost->cb.isTransferInProgress &&
+            gActiveHost->cb.isTransferInProgress();
+    const bool thumbMode = gActiveHost != nullptr && gActiveHost->cb.isThumbnailMode &&
+            gActiveHost->cb.isThumbnailMode();
+
+    if (msg == WM_CLOSE && transferActive) {
+        if (gActiveHost->progressHwnd != nullptr) {
+            SetForegroundWindow(gActiveHost->progressHwnd);
+            FlashWindow(gActiveHost->progressHwnd, TRUE);
+        }
+        return 0;
+    }
+    if (msg == WM_NCHITTEST) {
+        if (gActiveHost != nullptr && gActiveHost->cb.isMonitorBackdropActive &&
+            gActiveHost->cb.isMonitorBackdropActive()) {
+            return HTCLIENT;
+        }
+        const int x = static_cast<int>(static_cast<short>(LOWORD(lParam)));
+        const int y = static_cast<int>(static_cast<short>(HIWORD(lParam)));
+        RECT rect{};
+        GetWindowRect(hwnd, &rect);
+
+        const bool onLeft = x >= rect.left && x < rect.left + RESIZE_BORDER_PX;
+        const bool onRight = x < rect.right && x >= rect.right - RESIZE_BORDER_PX;
+        const bool onTop = y >= rect.top && y < rect.top + RESIZE_BORDER_PX;
+        const bool onBottom = y < rect.bottom && y >= rect.bottom - RESIZE_BORDER_PX;
+
+        if (onTop && onLeft) return HTTOPLEFT;
+        if (onTop && onRight) return HTTOPRIGHT;
+        if (onBottom && onLeft) return HTBOTTOMLEFT;
+        if (onBottom && onRight) return HTBOTTOMRIGHT;
+        if (onLeft) return HTLEFT;
+        if (onRight) return HTRIGHT;
+        if (onTop) return HTTOP;
+        if (onBottom) return HTBOTTOM;
+
+        if (thumbMode && gActiveHost->cb.hitTestThumbnail) {
+            POINT clientPt{x, y};
+            if (ScreenToClient(hwnd, &clientPt) && gActiveHost->cb.hitTestThumbnail(clientPt.x, clientPt.y) >= 0) {
+                return HTCLIENT;
+            }
+            return HTCAPTION;
+        }
+        return HTCAPTION;
+    }
+    if ((msg == WM_MOUSEMOVE || msg == WM_NCMOUSEMOVE) && gActiveHost != nullptr) {
+        POINT pt{};
+        GetCursorPos(&pt);
+        if (pt.x != gActiveHost->lastCursorPos.x || pt.y != gActiveHost->lastCursorPos.y) {
+            gActiveHost->lastCursorPos = pt;
+            gActiveHost->lastCursorMoveTime = std::chrono::steady_clock::now();
+            gActiveHost->cursorHidden = false;
+        }
+    }
+    if ((msg == WM_LBUTTONDOWN || msg == WM_NCLBUTTONDOWN ||
+         msg == WM_RBUTTONDOWN || msg == WM_NCRBUTTONDOWN) && gActiveHost != nullptr) {
+        gActiveHost->resetCursorIdle(gActiveHost->currentActiveSlot, true);
+    }
+    if (msg == WM_SETCURSOR && gActiveHost != nullptr &&
+        gActiveHost->cursorHidden && !thumbMode && !gActiveHost->contextMenuOpen) {
+        const WORD hit = LOWORD(lParam);
+        if (hit == HTCLIENT || hit == HTCAPTION) {
+            SetCursor(nullptr);
+            return TRUE;
+        }
+    }
+    if (msg == WM_LBUTTONDOWN && thumbMode) {
+        gActiveHost->thumbDragTracking = true;
+        gActiveHost->thumbDragStart = {
+                static_cast<int>(static_cast<short>(LOWORD(lParam))),
+                static_cast<int>(static_cast<short>(HIWORD(lParam)))};
+    }
+    if (msg == WM_MOUSEMOVE && thumbMode && gActiveHost->thumbDragTracking) {
+        if ((wParam & MK_LBUTTON) != 0) {
+            const int mx = static_cast<int>(static_cast<short>(LOWORD(lParam)));
+            const int my = static_cast<int>(static_cast<short>(HIWORD(lParam)));
+            if (std::abs(mx - gActiveHost->thumbDragStart.x) > 4 ||
+                std::abs(my - gActiveHost->thumbDragStart.y) > 4) {
+                gActiveHost->thumbDragTracking = false;
+                ReleaseCapture();
+                SendMessageW(hwnd, WM_SYSCOMMAND, SC_MOVE | HTCAPTION, 0);
+                return 0;
+            }
+        } else {
+            gActiveHost->thumbDragTracking = false;
+        }
+    }
+    if ((msg == WM_LBUTTONUP || msg == WM_CAPTURECHANGED || msg == WM_CANCELMODE) && gActiveHost != nullptr) {
+        gActiveHost->thumbDragTracking = false;
+    }
+    if ((msg == WM_XBUTTONDOWN || msg == WM_NCXBUTTONDOWN) && gActiveHost != nullptr && !transferActive) {
+        if (GET_XBUTTON_WPARAM(wParam) == XBUTTON1) {
+            return TRUE;
+        }
+    }
+    if ((msg == WM_XBUTTONUP || msg == WM_NCXBUTTONUP) && gActiveHost != nullptr && !transferActive) {
+        if (GET_XBUTTON_WPARAM(wParam) == XBUTTON1) {
+            if (gActiveHost->cb.onParentFolderRequested) gActiveHost->cb.onParentFolderRequested();
+            return TRUE;
+        }
+    }
+    if (msg == WM_APPCOMMAND && gActiveHost != nullptr && !transferActive) {
+        if (GET_APPCOMMAND_LPARAM(lParam) == APPCOMMAND_BROWSER_BACKWARD) {
+            if (gActiveHost->cb.onParentFolderRequested) gActiveHost->cb.onParentFolderRequested();
+            return TRUE;
+        }
+    }
+    if (msg == WM_KEYDOWN && wParam == VK_BROWSER_BACK && gActiveHost != nullptr && !transferActive) {
+        if (gActiveHost->cb.onParentFolderRequested) gActiveHost->cb.onParentFolderRequested();
+        return 0;
+    }
+    if (msg == WM_NCRBUTTONDOWN) {
+        return 0;
+    }
+    if ((msg == WM_NCRBUTTONUP || msg == WM_RBUTTONUP) && transferActive) {
+        return 0;
+    }
+    if (msg == WM_NCRBUTTONUP || msg == WM_RBUTTONUP) {
+        if (gActiveHost != nullptr && gActiveHost->cb.onContextMenuRequested) {
+            POINT pt{};
+            GetCursorPos(&pt);
+            gActiveHost->cb.onContextMenuRequested(pt.x, pt.y);
+        }
+        return 0;
+    }
+    if (msg == WM_WINDOWPOSCHANGING) {
+        auto* pos = reinterpret_cast<WINDOWPOS*>(lParam);
+        pos->flags |= SWP_NOCOPYBITS;
+    }
+    if (msg == WM_GETMINMAXINFO) {
+        auto* info = reinterpret_cast<MINMAXINFO*>(lParam);
+        info->ptMinTrackSize.x = MIN_WINDOW_SIZE;
+        info->ptMinTrackSize.y = MIN_WINDOW_SIZE;
+        return 0;
+    }
+    if (msg == WM_NCLBUTTONDBLCLK) {
+        return 0;
+    }
+    if (msg == WM_ERASEBKGND) {
+        return 1;
+    }
+    if (msg == WM_SYSCOMMAND && (wParam & 0xFFF0) == SC_KEYMENU) {
+        return 0;
+    }
+    if (msg == WM_MENUCHAR) {
+        return MAKELRESULT(0, MNC_CLOSE);
+    }
+    if (gActiveHost != nullptr) {
+        if (auto* slot = gActiveHost->findSlot(hwnd); slot != nullptr && slot->originalWndProc != nullptr) {
+            return CallWindowProcW(slot->originalWndProc, hwnd, msg, wParam, lParam);
+        }
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+};  // struct WindowHost::Impl
+
+WindowHost::WindowHost() : impl_(std::make_unique<Impl>()) {}
+WindowHost::~WindowHost() { detachAndDestroy(); }
+
+void WindowHost::initOwner(const Rect& initialRect, WindowHostCallbacks callbacks) {
+    impl_->cb = std::move(callbacks);
+    Impl::gActiveHost = impl_.get();
+
+    HINSTANCE instance = GetModuleHandleW(nullptr);
+    impl_->appIconBig = static_cast<HICON>(LoadImageW(
+            instance, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON,
+            GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR));
+    impl_->appIconSmall = static_cast<HICON>(LoadImageW(
+            instance, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON,
+            GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR));
+
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = Impl::ownerWindowProc;
+    wc.hInstance = instance;
+    wc.hIcon = impl_->appIconBig;
+    wc.hIconSm = impl_->appIconSmall;
+    wc.lpszClassName = OWNER_WINDOW_CLASS;
+    RegisterClassExW(&wc);
+
+    impl_->ownerHwnd = CreateWindowExW(
+            WS_EX_APPWINDOW | WS_EX_LAYERED,
+            OWNER_WINDOW_CLASS,
+            L"epsydo",
+            WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU,
+            initialRect.x, initialRect.y, 1, 1,
+            nullptr, nullptr, instance, nullptr);
+    if (impl_->ownerHwnd != nullptr) {
+        if (impl_->appIconBig != nullptr) {
+            SendMessageW(impl_->ownerHwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(impl_->appIconBig));
+        }
+        if (impl_->appIconSmall != nullptr) {
+            SendMessageW(impl_->ownerHwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(impl_->appIconSmall));
+        }
+        const BOOL disableTransitions = TRUE;
+        DwmSetWindowAttribute(impl_->ownerHwnd, DWMWA_TRANSITIONS_FORCEDISABLED,
+                &disableTransitions, sizeof(disableTransitions));
+        SetLayeredWindowAttributes(impl_->ownerHwnd, 0, 0, LWA_ALPHA);
+    }
+}
+
+void WindowHost::attachSlot(const int slotIndex, GLFWwindow* window) {
+    if (slotIndex < 0 || slotIndex >= 2 || window == nullptr) return;
+    auto& slot = impl_->slots[slotIndex];
+    slot.window = window;
+    slot.hwnd = glfwGetWin32Window(window);
+    if (slot.hwnd == nullptr) return;
+
+    if (impl_->appIconBig != nullptr) {
+        SendMessageW(slot.hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(impl_->appIconBig));
+    }
+    if (impl_->appIconSmall != nullptr) {
+        SendMessageW(slot.hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(impl_->appIconSmall));
+    }
+    if (impl_->ownerHwnd != nullptr) {
+        SetWindowLongPtrW(slot.hwnd, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(impl_->ownerHwnd));
+        LONG_PTR exStyle = GetWindowLongPtrW(slot.hwnd, GWL_EXSTYLE);
+        exStyle &= ~WS_EX_APPWINDOW;
+        SetWindowLongPtrW(slot.hwnd, GWL_EXSTYLE, exStyle);
+    }
+    const BOOL disableTransitions = TRUE;
+    DwmSetWindowAttribute(slot.hwnd, DWMWA_TRANSITIONS_FORCEDISABLED,
+            &disableTransitions, sizeof(disableTransitions));
+    slot.originalWndProc = reinterpret_cast<WNDPROC>(
+            SetWindowLongPtrW(slot.hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(Impl::borderlessWindowProc)));
+}
+
+void WindowHost::detachAndDestroy() {
+    if (!impl_) return;
+    closeProgressDialog();
+    if (impl_->progressFont != nullptr) {
+        DeleteObject(impl_->progressFont);
+        impl_->progressFont = nullptr;
+    }
+    UnregisterClassW(MOVE_PROGRESS_WINDOW_CLASS, GetModuleHandleW(nullptr));
+
+    impl_->closeMetadataInternal(-1);
+    if (impl_->infoFont != nullptr) {
+        DeleteObject(impl_->infoFont);
+        impl_->infoFont = nullptr;
+    }
+    UnregisterClassW(METADATA_WINDOW_CLASS, GetModuleHandleW(nullptr));
+
+    for (auto& slot : impl_->slots) {
+        if (slot.hwnd != nullptr && slot.originalWndProc != nullptr) {
+            if (IsWindow(slot.hwnd)) {
+                SetWindowLongPtrW(slot.hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(slot.originalWndProc));
+            }
+            slot.originalWndProc = nullptr;
+        }
+        slot.window = nullptr;
+        slot.hwnd = nullptr;
+    }
+    if (impl_->ownerHwnd != nullptr) {
+        DestroyWindow(impl_->ownerHwnd);
+        impl_->ownerHwnd = nullptr;
+        UnregisterClassW(OWNER_WINDOW_CLASS, GetModuleHandleW(nullptr));
+    }
+    if (impl_->appIconBig != nullptr) {
+        DestroyIcon(impl_->appIconBig);
+        impl_->appIconBig = nullptr;
+    }
+    if (impl_->appIconSmall != nullptr) {
+        DestroyIcon(impl_->appIconSmall);
+        impl_->appIconSmall = nullptr;
+    }
+    if (Impl::gActiveHost == impl_.get()) {
+        Impl::gActiveHost = nullptr;
+    }
+}
+
+void* WindowHost::nativeSwapChainHandle(GLFWwindow* window) const {
+    return static_cast<void*>(hwndOf(window));
+}
+
+void WindowHost::setTitle(const std::string& utf8Title) {
+    const std::wstring wTitle = utf8ToWide(utf8Title.empty() ? "epsydo" : utf8Title);
+    if (impl_->ownerHwnd != nullptr) {
+        SetWindowTextW(impl_->ownerHwnd, wTitle.c_str());
+    }
+    for (const auto& slot : impl_->slots) {
+        if (slot.hwnd != nullptr) {
+            SetWindowTextW(slot.hwnd, wTitle.c_str());
+        }
+    }
+}
+
+void WindowHost::getClientSize(const int slotIndex, int& width, int& height) const {
+    width = 0;
+    height = 0;
+    if (slotIndex < 0 || slotIndex >= 2) return;
+    HWND hwnd = impl_->slots[slotIndex].hwnd;
+    if (hwnd != nullptr) {
+        RECT client{};
+        if (GetClientRect(hwnd, &client)) {
+            width = client.right - client.left;
+            height = client.bottom - client.top;
+            return;
+        }
+    }
+    if (impl_->slots[slotIndex].window != nullptr) {
+        glfwGetFramebufferSize(impl_->slots[slotIndex].window, &width, &height);
+    }
+}
+
+bool WindowHost::matchesWindowRect(const int slotIndex, const Rect& rect) const {
+    if (slotIndex < 0 || slotIndex >= 2) return false;
+    HWND hwnd = impl_->slots[slotIndex].hwnd;
+    if (hwnd == nullptr) return false;
+    RECT current{};
+    if (!GetWindowRect(hwnd, &current)) return false;
+    return current.left == rect.x && current.top == rect.y &&
+           (current.right - current.left) == rect.width &&
+           (current.bottom - current.top) == rect.height;
+}
+
+bool WindowHost::moveAndResizeSlot(
+        const int slotIndex, const Rect& rect, const bool isHidden, bool& suppressResizeFlag) {
+    if (slotIndex < 0 || slotIndex >= 2) return false;
+    HWND hwnd = impl_->slots[slotIndex].hwnd;
+    if (hwnd == nullptr || matchesWindowRect(slotIndex, rect)) return false;
+    UINT flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS;
+    if (isHidden) flags |= SWP_NOREDRAW;
+    suppressResizeFlag = true;
+    SetWindowPos(hwnd, nullptr, rect.x, rect.y, rect.width, rect.height, flags);
+    suppressResizeFlag = false;
+    return true;
+}
+
+void WindowHost::applyClipRegion(const int slotIndex, const PixelRect& rect, const bool redraw) {
+    if (slotIndex < 0 || slotIndex >= 2 || !rect.valid()) return;
+    auto& slot = impl_->slots[slotIndex];
+    if (slot.hwnd == nullptr || slot.clipRect == rect) return;
+    HRGN rgn = CreateRectRgn(rect.left, rect.top, rect.right, rect.bottom);
+    if (rgn != nullptr) {
+        if (SetWindowRgn(slot.hwnd, rgn, redraw ? TRUE : FALSE) == 0) {
+            DeleteObject(rgn);
+            return;
+        }
+        slot.clipRect = rect;
+    }
+}
+
+void WindowHost::clearClipRegion(const int slotIndex, const bool redraw) {
+    if (slotIndex < 0 || slotIndex >= 2) return;
+    auto& slot = impl_->slots[slotIndex];
+    if (slot.hwnd == nullptr || !slot.clipRect.valid()) return;
+    SetWindowRgn(slot.hwnd, nullptr, redraw ? TRUE : FALSE);
+    slot.clipRect = {};
+}
+
+bool WindowHost::hasClipRegion(const int slotIndex) const {
+    if (slotIndex < 0 || slotIndex >= 2) return false;
+    return impl_->slots[slotIndex].clipRect.valid();
+}
+
+PixelRect WindowHost::clipRegion(const int slotIndex) const {
+    if (slotIndex < 0 || slotIndex >= 2) return {};
+    return impl_->slots[slotIndex].clipRect;
+}
+
+void WindowHost::waitVBlank() const {
+    DwmFlush();
+}
+
+void WindowHost::revealFirstWindow(const int slotIndex) {
+    if (slotIndex < 0 || slotIndex >= 2) return;
+    impl_->currentActiveSlot = slotIndex;
+    if (impl_->ownerHwnd != nullptr) {
+        ShowWindow(impl_->ownerHwnd, SW_SHOWNOACTIVATE);
+    }
+    auto& slot = impl_->slots[slotIndex];
+    if (slot.window != nullptr) {
+        glfwShowWindow(slot.window);
+    }
+    if (slot.hwnd != nullptr) {
+        SetForegroundWindow(slot.hwnd);
+        SetFocus(slot.hwnd);
+    }
+    impl_->shown = true;
+}
+
+void WindowHost::swapVisibleSlots(const int frontSlot, const int backSlot) {
+    if (frontSlot < 0 || frontSlot >= 2 || backSlot < 0 || backSlot >= 2) return;
+    HWND frontHwnd = impl_->slots[frontSlot].hwnd;
+    HWND backHwnd = impl_->slots[backSlot].hwnd;
+    DwmFlush();
+    if (backHwnd != nullptr) {
+        SetWindowPos(backHwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        SetForegroundWindow(backHwnd);
+        SetFocus(backHwnd);
+    }
+    if (frontHwnd != nullptr) {
+        ShowWindow(frontHwnd, SW_HIDE);
+    }
+    impl_->currentActiveSlot = backSlot;
+}
+
+void WindowHost::focusSlot(const int slotIndex) {
+    if (slotIndex < 0 || slotIndex >= 2) return;
+    HWND hwnd = impl_->slots[slotIndex].hwnd;
+    if (hwnd != nullptr && IsWindow(hwnd)) {
+        SetForegroundWindow(hwnd);
+        SetFocus(hwnd);
+    }
+}
+
+int WindowHost::doubleClickTimeMs() const {
+    return static_cast<int>(GetDoubleClickTime());
+}
+
+void WindowHost::setContextMenuOpen(const bool open) {
+    impl_->contextMenuOpen = open;
+}
+
+void WindowHost::resetCursorIdle(const int activeSlot, const bool unhide) {
+    impl_->resetCursorIdle(activeSlot, unhide);
+}
+
+void WindowHost::updateCursorAutoHide(const int activeSlot, const bool allowHide) {
+    HWND hwnd = (activeSlot >= 0 && activeSlot < 2) ? impl_->slots[activeSlot].hwnd : nullptr;
+    if (!impl_->shown || !allowHide || impl_->contextMenuOpen || hwnd == nullptr) {
+        if (impl_->cursorHidden) {
+            impl_->resetCursorIdle(activeSlot, true);
+        }
+        return;
+    }
+    POINT pt{};
+    GetCursorPos(&pt);
+    const auto now = std::chrono::steady_clock::now();
+    if (pt.x != impl_->lastCursorPos.x || pt.y != impl_->lastCursorPos.y) {
+        impl_->lastCursorPos = pt;
+        impl_->lastCursorMoveTime = now;
+        if (impl_->cursorHidden) {
+            impl_->cursorHidden = false;
+            HWND target = WindowFromPoint(pt);
+            if (target != nullptr) {
+                PostMessageW(target, WM_SETCURSOR,
+                        reinterpret_cast<WPARAM>(target), MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
+            }
+        }
+        return;
+    }
+    if (!impl_->isPointOverImageBody(hwnd, pt)) {
+        if (impl_->cursorHidden) impl_->cursorHidden = false;
+        impl_->lastCursorMoveTime = now;
+        return;
+    }
+    if (!impl_->cursorHidden && (now - impl_->lastCursorMoveTime) >= CURSOR_HIDE_DELAY) {
+        impl_->cursorHidden = true;
+        SetCursor(nullptr);
+        HWND target = WindowFromPoint(pt);
+        if (target != nullptr) {
+            PostMessageW(target, WM_SETCURSOR,
+                    reinterpret_cast<WPARAM>(target), MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
+        }
+    }
+}
+
+bool WindowHost::screenToClient(
+        const int slotIndex, const int screenX, const int screenY, int& clientX, int& clientY) const {
+    if (slotIndex < 0 || slotIndex >= 2) return false;
+    HWND hwnd = impl_->slots[slotIndex].hwnd;
+    if (hwnd == nullptr) return false;
+    POINT pt{screenX, screenY};
+    if (!ScreenToClient(hwnd, &pt)) return false;
+    clientX = pt.x;
+    clientY = pt.y;
+    return true;
+}
+
+MenuAction WindowHost::showContextMenu(
+        const int activeSlot, const int screenX, const int screenY, const ContextMenuState& s) {
+    if (activeSlot < 0 || activeSlot >= 2) return MenuAction::None;
+    HWND hwnd = impl_->slots[activeSlot].hwnd;
+    if (hwnd == nullptr) return MenuAction::None;
+
+    const UINT itemFlags = MF_STRING | (s.hasItem ? MF_ENABLED : MF_GRAYED);
+    const UINT fileFlags = MF_STRING | (s.hasImage ? MF_ENABLED : MF_GRAYED);
+    const UINT infoFlags = MF_STRING | (s.hasImage ? MF_ENABLED : MF_GRAYED) |
+            (s.infoOpen ? MF_CHECKED : MF_UNCHECKED);
+    const UINT favFlags = MF_STRING | (s.hasImage ? MF_ENABLED : MF_GRAYED) |
+            (s.isFavorite ? MF_CHECKED : MF_UNCHECKED);
+    const UINT folderFavFlags = MF_STRING | (s.hasFolderFavorites ? MF_ENABLED : MF_GRAYED);
+    const UINT checkDupFlags = MF_STRING | (s.canCheckDuplicates ? MF_ENABLED : MF_GRAYED);
+    const UINT thumbFlags = MF_STRING | (s.hasThumbItems ? MF_ENABLED : MF_GRAYED) |
+            (s.thumbnailMode ? MF_CHECKED : MF_UNCHECKED);
+    const UINT parentFlags = MF_STRING | (s.hasParentFolder ? MF_ENABLED : MF_GRAYED);
+    const UINT blackBgFlags = MF_STRING | (s.blackBackgroundEnabled ? MF_ENABLED : MF_GRAYED) |
+            (s.blackBackgroundChecked ? MF_CHECKED : MF_UNCHECKED);
+    const UINT sizePopupFlags = MF_POPUP | (s.hasFolderImages ? MF_ENABLED : MF_GRAYED);
+
+    const UINT activeSizeCmd = (s.activeSizeMode == 1)
+            ? CMD_SIZE_FULLSCREEN
+            : (s.activeSizeMode == 2 ? CMD_SIZE_ACTUAL : CMD_SIZE_FIT80);
+    const UINT activeSortCmd = (s.activeSortMode == 0) ? CMD_SORT_LAST_MODIFIED : CMD_SORT_NAME;
+
+    HMENU menu = CreatePopupMenu();
+    if (menu == nullptr) return MenuAction::None;
+
+    AppendMenuW(menu, itemFlags, CMD_COPY_FILENAME, L"Copy Filename");
+    AppendMenuW(menu, itemFlags, CMD_COPY_PATH, L"Copy Path");
+    AppendMenuW(menu, fileFlags, CMD_COPY_IMAGE, L"Copy Image");
+    AppendMenuW(menu, itemFlags, CMD_OPEN_FOLDER, L"Open Folder");
+    AppendMenuW(menu, infoFlags, CMD_IMAGE_INFO, L"Image Info\tI");
+    AppendMenuW(menu, fileFlags, CMD_DELETE, L"Delete\tD");
+    AppendMenuW(menu, checkDupFlags, CMD_CHECK_DUPLICATES, L"Check for Duplicates");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, favFlags, CMD_TOGGLE_FAVORITE, L"Favorite\tSpace");
+    AppendMenuW(menu, folderFavFlags, CMD_PREV_FAVORITE, L"Previous Favorite\t[");
+    AppendMenuW(menu, folderFavFlags, CMD_NEXT_FAVORITE, L"Next Favorite\t]");
+    AppendMenuW(menu, folderFavFlags, CMD_MOVE_FAVORITES, L"Move Favorites\tM");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, thumbFlags, CMD_THUMBNAILS, L"Thumbnails\tT");
+    AppendMenuW(menu, parentFlags, CMD_PARENT_FOLDER, L"Parent Folder\tBackspace");
+    if (HMENU sizeMenu = CreatePopupMenu()) {
+        AppendMenuW(sizeMenu, MF_STRING, CMD_SIZE_FIT80, L"Fit 80%");
+        AppendMenuW(sizeMenu, MF_STRING, CMD_SIZE_FULLSCREEN, L"Fullscreen");
+        AppendMenuW(sizeMenu, MF_STRING, CMD_SIZE_ACTUAL, L"Actual Size");
+        if (!s.thumbnailMode) {
+            CheckMenuRadioItem(sizeMenu, CMD_SIZE_FIT80, CMD_SIZE_ACTUAL, activeSizeCmd, MF_BYCOMMAND);
+        }
+        if (!AppendMenuW(menu, sizePopupFlags, reinterpret_cast<UINT_PTR>(sizeMenu), L"View Size\tF11")) {
+            DestroyMenu(sizeMenu);
+        }
+    }
+    AppendMenuW(menu, blackBgFlags, CMD_BLACK_BACKGROUND, L"Black Background\tB");
+    if (HMENU sortMenu = CreatePopupMenu()) {
+        AppendMenuW(sortMenu, MF_STRING, CMD_SORT_LAST_MODIFIED, L"Last Modified");
+        AppendMenuW(sortMenu, MF_STRING, CMD_SORT_NAME, L"Name");
+        CheckMenuRadioItem(sortMenu, CMD_SORT_LAST_MODIFIED, CMD_SORT_NAME, activeSortCmd, MF_BYCOMMAND);
+        if (!AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(sortMenu), L"Sort\tS")) {
+            DestroyMenu(sortMenu);
+        }
+    }
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, CMD_QUIT, L"Quit\tQ");
+
+    impl_->contextMenuOpen = true;
+    impl_->resetCursorIdle(activeSlot, true);
+    SetForegroundWindow(hwnd);
+    const UINT chosen = static_cast<UINT>(TrackPopupMenu(
+            menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_LEFTALIGN | TPM_TOPALIGN,
+            screenX, screenY, 0, hwnd, nullptr));
+    DestroyMenu(menu);
+    impl_->contextMenuOpen = false;
+    impl_->resetCursorIdle(activeSlot, true);
+
+    switch (chosen) {
+        case CMD_COPY_FILENAME: return MenuAction::CopyFilename;
+        case CMD_COPY_PATH: return MenuAction::CopyPath;
+        case CMD_COPY_IMAGE: return MenuAction::CopyImage;
+        case CMD_OPEN_FOLDER: return MenuAction::OpenFolder;
+        case CMD_IMAGE_INFO: return MenuAction::ImageInfo;
+        case CMD_DELETE: return MenuAction::Delete;
+        case CMD_CHECK_DUPLICATES: return MenuAction::CheckDuplicates;
+        case CMD_TOGGLE_FAVORITE: return MenuAction::ToggleFavorite;
+        case CMD_PREV_FAVORITE: return MenuAction::PrevFavorite;
+        case CMD_NEXT_FAVORITE: return MenuAction::NextFavorite;
+        case CMD_MOVE_FAVORITES: return MenuAction::MoveFavorites;
+        case CMD_THUMBNAILS: return MenuAction::Thumbnails;
+        case CMD_PARENT_FOLDER: return MenuAction::ParentFolder;
+        case CMD_SIZE_FIT80: return MenuAction::SizeFit80;
+        case CMD_SIZE_FULLSCREEN: return MenuAction::SizeFullscreen;
+        case CMD_SIZE_ACTUAL: return MenuAction::SizeActual;
+        case CMD_BLACK_BACKGROUND: return MenuAction::BlackBackground;
+        case CMD_SORT_LAST_MODIFIED: return MenuAction::SortLastModified;
+        case CMD_SORT_NAME: return MenuAction::SortName;
+        case CMD_QUIT: return MenuAction::Quit;
+        default: return MenuAction::None;
+    }
+}
+
+bool WindowHost::isMetadataWindowOpen() const {
+    return impl_->infoHwnd != nullptr;
+}
+
+void WindowHost::openMetadataWindow(
+        const Rect& monitorRect, const std::string& title, const std::string& text) {
+    if (impl_->infoHwnd != nullptr) {
+        updateMetadataWindow(title, text);
+        SetForegroundWindow(impl_->infoHwnd);
+        SetFocus(impl_->infoEditHwnd != nullptr ? impl_->infoEditHwnd : impl_->infoHwnd);
+        return;
+    }
+
+    HINSTANCE instance = GetModuleHandleW(nullptr);
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = Impl::metadataWindowProc;
+    wc.hInstance = instance;
+    wc.hIcon = impl_->appIconBig;
+    wc.hIconSm = impl_->appIconSmall;
+    wc.hCursor = LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_ARROW));
+    wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
+    wc.lpszClassName = METADATA_WINDOW_CLASS;
+    RegisterClassExW(&wc);
+
+    impl_->infoDarkMode = isSystemDarkMode();
+
+    int winX = CW_USEDEFAULT;
+    int winY = CW_USEDEFAULT;
+    int winW = 1024;
+    int winH = 768;
+    if (impl_->hasInfoSavedRect) {
+        winX = impl_->infoSavedRect.left;
+        winY = impl_->infoSavedRect.top;
+        winW = std::max(320, static_cast<int>(impl_->infoSavedRect.right - impl_->infoSavedRect.left));
+        winH = std::max(240, static_cast<int>(impl_->infoSavedRect.bottom - impl_->infoSavedRect.top));
+    } else {
+        winW = std::min(winW, std::max(320, monitorRect.width - 40));
+        winH = std::min(winH, std::max(240, monitorRect.height - 40));
+        winX = monitorRect.x + (monitorRect.width - winW) / 2;
+        winY = monitorRect.y + (monitorRect.height - winH) / 2;
+    }
+
+    impl_->infoHwnd = CreateWindowExW(
+            0, METADATA_WINDOW_CLASS, L"Image Info", WS_OVERLAPPEDWINDOW,
+            winX, winY, winW, winH, impl_->ownerHwnd, nullptr, instance, nullptr);
+    if (impl_->infoHwnd == nullptr) return;
+
+    applyImmersiveDarkTitleBar(impl_->infoHwnd, impl_->infoDarkMode);
+    if (impl_->appIconBig != nullptr) {
+        SendMessageW(impl_->infoHwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(impl_->appIconBig));
+    }
+    if (impl_->appIconSmall != nullptr) {
+        SendMessageW(impl_->infoHwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(impl_->appIconSmall));
+    }
+
+    RECT client{};
+    GetClientRect(impl_->infoHwnd, &client);
+    impl_->infoEditHwnd = CreateWindowExW(
+            0, L"EDIT", L"",
+            WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL,
+            0, 0, client.right - client.left, client.bottom - client.top,
+            impl_->infoHwnd, nullptr, instance, nullptr);
+
+    if (impl_->infoEditHwnd != nullptr) {
+        if (impl_->infoFont == nullptr) {
+            HDC hdc = GetDC(impl_->infoHwnd);
+            const int dpi = hdc != nullptr ? GetDeviceCaps(hdc, LOGPIXELSY) : 96;
+            if (hdc != nullptr) ReleaseDC(impl_->infoHwnd, hdc);
+            impl_->infoFont = CreateFontW(
+                    -MulDiv(10, dpi, 72), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                    DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                    CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN, L"Consolas");
+        }
+        if (impl_->infoFont != nullptr) {
+            SendMessageW(impl_->infoEditHwnd, WM_SETFONT, reinterpret_cast<WPARAM>(impl_->infoFont), TRUE);
+        }
+        SendMessageW(impl_->infoEditHwnd, EM_SETLIMITTEXT, 0, 0);
+        SendMessageW(impl_->infoEditHwnd, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(10, 10));
+        impl_->originalInfoEditProc = reinterpret_cast<WNDPROC>(
+                SetWindowLongPtrW(impl_->infoEditHwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(Impl::metadataEditProc)));
+    }
+
+    updateMetadataWindow(title, text);
+    impl_->resetCursorIdle(impl_->currentActiveSlot, true);
+    ShowWindow(impl_->infoHwnd, SW_SHOWNORMAL);
+    UpdateWindow(impl_->infoHwnd);
+    if (impl_->infoEditHwnd != nullptr) {
+        SetFocus(impl_->infoEditHwnd);
+    }
+}
+
+void WindowHost::updateMetadataWindow(const std::string& title, const std::string& text) {
+    if (impl_->infoHwnd == nullptr || impl_->infoEditHwnd == nullptr) return;
+    const std::wstring wTitle = utf8ToWide(title);
+    const std::wstring wText = utf8ToWide(toPlatformLineEndings(text));
+    SetWindowTextW(impl_->infoHwnd, wTitle.c_str());
+    SetWindowTextW(impl_->infoEditHwnd, wText.c_str());
+    SendMessageW(impl_->infoEditHwnd, EM_SETSEL, 0, 0);
+}
+
+void WindowHost::closeMetadataWindow(const int activeSlotToFocus) {
+    impl_->closeMetadataInternal(activeSlotToFocus);
+}
+
+void WindowHost::openProgressDialog(
+        const Rect& monitorRect, const std::string& title, const size_t totalSteps,
+        std::atomic<bool>& cancelFlag) {
+    closeProgressDialog();
+    impl_->progressCancelFlag = &cancelFlag;
+
+    INITCOMMONCONTROLSEX icc{};
+    icc.dwSize = sizeof(icc);
+    icc.dwICC = ICC_PROGRESS_CLASS;
+    InitCommonControlsEx(&icc);
+
+    HINSTANCE instance = GetModuleHandleW(nullptr);
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = Impl::progressWindowProc;
+    wc.hInstance = instance;
+    wc.hIcon = impl_->appIconBig;
+    wc.hIconSm = impl_->appIconSmall;
+    wc.hCursor = LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_ARROW));
+    wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1);
+    wc.lpszClassName = MOVE_PROGRESS_WINDOW_CLASS;
+    RegisterClassExW(&wc);
+
+    constexpr int DLG_W = 460;
+    constexpr int DLG_H = 152;
+    const int dlgX = monitorRect.x + (monitorRect.width - DLG_W) / 2;
+    const int dlgY = monitorRect.y + (monitorRect.height - DLG_H) / 2;
+    const std::wstring wTitle = utf8ToWide(title.empty() ? "Working..." : title);
+
+    impl_->progressHwnd = CreateWindowExW(
+            WS_EX_DLGMODALFRAME, MOVE_PROGRESS_WINDOW_CLASS, wTitle.c_str(),
+            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
+            dlgX, dlgY, DLG_W, DLG_H, impl_->ownerHwnd, nullptr, instance, nullptr);
+    if (impl_->progressHwnd == nullptr) return;
+
+    if (impl_->appIconBig != nullptr) {
+        SendMessageW(impl_->progressHwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(impl_->appIconBig));
+    }
+    if (impl_->appIconSmall != nullptr) {
+        SendMessageW(impl_->progressHwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(impl_->appIconSmall));
+    }
+    if (impl_->progressFont == nullptr) {
+        HDC hdc = GetDC(impl_->progressHwnd);
+        const int dpi = hdc != nullptr ? GetDeviceCaps(hdc, LOGPIXELSY) : 96;
+        if (hdc != nullptr) ReleaseDC(impl_->progressHwnd, hdc);
+        impl_->progressFont = CreateFontW(
+                -MulDiv(9, dpi, 72), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+    }
+
+    RECT client{};
+    GetClientRect(impl_->progressHwnd, &client);
+    const int cw = client.right - client.left;
+    const int pad = 16;
+
+    impl_->progressLabel = CreateWindowExW(
+            0, L"STATIC", L"Preparing...",
+            WS_CHILD | WS_VISIBLE | SS_LEFT | SS_ENDELLIPSIS,
+            pad, 16, cw - pad * 2, 20,
+            impl_->progressHwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_MOVE_PROGRESS_LABEL)),
+            instance, nullptr);
+
+    impl_->progressBar = CreateWindowExW(
+            0, PROGRESS_CLASSW, nullptr, WS_CHILD | WS_VISIBLE,
+            pad, 44, cw - pad * 2, 22,
+            impl_->progressHwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_MOVE_PROGRESS_BAR)),
+            instance, nullptr);
+
+    constexpr int BTN_W = 96;
+    constexpr int BTN_H = 28;
+    impl_->progressCancelBtn = CreateWindowExW(
+            0, L"BUTTON", L"Cancel",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+            cw - pad - BTN_W, 78, BTN_W, BTN_H,
+            impl_->progressHwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_MOVE_PROGRESS_CANCEL)),
+            instance, nullptr);
+
+    if (impl_->progressFont != nullptr) {
+        if (impl_->progressLabel != nullptr) {
+            SendMessageW(impl_->progressLabel, WM_SETFONT, reinterpret_cast<WPARAM>(impl_->progressFont), TRUE);
+        }
+        if (impl_->progressCancelBtn != nullptr) {
+            SendMessageW(impl_->progressCancelBtn, WM_SETFONT, reinterpret_cast<WPARAM>(impl_->progressFont), TRUE);
+        }
+    }
+
+    if (impl_->progressBar != nullptr) {
+        const int maxRange = static_cast<int>(std::max<size_t>(1, totalSteps) * 1000u);
+        SendMessageW(impl_->progressBar, PBM_SETRANGE32, 0, static_cast<LPARAM>(maxRange));
+        SendMessageW(impl_->progressBar, PBM_SETPOS, 0, 0);
+    }
+
+    ShowWindow(impl_->progressHwnd, SW_SHOWNORMAL);
+    UpdateWindow(impl_->progressHwnd);
+    SetForegroundWindow(impl_->progressHwnd);
+    if (impl_->progressCancelBtn != nullptr) {
+        SetFocus(impl_->progressCancelBtn);
+    }
+}
+
+void WindowHost::updateProgressDialog(const std::string& statusText, const int pos0ToTotalTimes1000) {
+    if (impl_->progressHwnd == nullptr) return;
+    if (!statusText.empty() && impl_->progressLabel != nullptr &&
+        (impl_->progressCancelFlag == nullptr || !impl_->progressCancelFlag->load(std::memory_order_relaxed))) {
+        const std::wstring wStatus = utf8ToWide(statusText);
+        SetWindowTextW(impl_->progressLabel, wStatus.c_str());
+    }
+    if (impl_->progressBar != nullptr && pos0ToTotalTimes1000 >= 0) {
+        SendMessageW(impl_->progressBar, PBM_SETPOS, static_cast<WPARAM>(pos0ToTotalTimes1000), 0);
+    }
+}
+
+void WindowHost::bringProgressDialogToFront() {
+    if (impl_->progressHwnd != nullptr) {
+        SetWindowPos(impl_->progressHwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+}
+
+void WindowHost::closeProgressDialog() {
+    if (impl_->progressHwnd == nullptr) return;
+    HWND toDestroy = impl_->progressHwnd;
+    impl_->progressHwnd = nullptr;
+    impl_->progressLabel = nullptr;
+    impl_->progressBar = nullptr;
+    impl_->progressCancelBtn = nullptr;
+    impl_->progressCancelFlag = nullptr;
+    DestroyWindow(toDestroy);
+}
+
+void WindowHost::pumpDialogEvents(const int waitMs) {
+    MSG msg{};
+    while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+        if (msg.message == WM_QUIT) {
+            impl_->requestCancelProgress();
+            continue;
+        }
+        if (impl_->progressHwnd != nullptr && IsDialogMessageW(impl_->progressHwnd, &msg)) {
+            continue;
+        }
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    if (waitMs > 0) {
+        MsgWaitForMultipleObjects(0, nullptr, FALSE, static_cast<DWORD>(waitMs), QS_ALLINPUT);
+    }
+}
+
+}  // namespace platform
