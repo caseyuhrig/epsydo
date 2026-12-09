@@ -8,23 +8,25 @@
 // Controls:
 //   Drag window background with LMB  Move window (normal & thumbnail modes)
 //   Drag window edges/corners        Resize window (normal & thumbnail modes)
-//   Right-click                      Context menu (Copy Filename/Path/Image, Open Folder, Image Info, Favorite, Move Favorites, Thumbnails, Sort)
-//   Drag-and-drop image file         Load image (auto-sizes & centers window)
+//   Right-click                      Context menu (File, Delete, Favorites, Thumbnails, View Size, Sort, Quit)
+//   Drag-and-drop image file         Load image (auto-sizes to 80% & centers window)
 //   Right / Left arrow               Next / previous image (or move selection in Thumbnail View)
 //   Up / Down / PgUp / PgDn / Wheel  Navigate & scroll in Thumbnail View
 //   I                                Toggle Image Metadata window
+//   D                                Delete image to Recycle Bin
 //   Space                            Toggle favorite on active/selected image (~/.epsydo/favorites.txt)
 //   [ / ]                            Previous / next favorite in current folder
 //   M                                Move all favorites in current folder to a chosen folder
 //   T                                Toggle between Image View and Thumbnail View
 //   S                                Cycle sort order (Last Modified / Name)
 //   Enter / Double-click             Open selected thumbnail in Image View
-//   Alt+Enter / F11                  Toggle fullscreen'ish mode (transparent margins)
+//   Alt+Enter / F11                  Cycle view size (80% fit -> Fullscreen -> Actual size)
 //   Esc                              Return to normal Image View
 //   Q                                Close
 
 #include "favorites.h"
 #include "folder_index.h"
+#include "folder_watcher.h"
 #include "image_io.h"
 #include "install.h"
 #include "metadata.h"
@@ -158,6 +160,19 @@ constexpr UINT CMD_SORT_NAME = 1007;
 constexpr UINT CMD_TOGGLE_FAVORITE = 1008;
 constexpr UINT CMD_MOVE_FAVORITES = 1009;
 constexpr UINT CMD_IMAGE_INFO = 1010;
+constexpr UINT CMD_DELETE = 1011;
+constexpr UINT CMD_PREV_FAVORITE = 1012;
+constexpr UINT CMD_NEXT_FAVORITE = 1013;
+constexpr UINT CMD_SIZE_FIT80 = 1014;
+constexpr UINT CMD_SIZE_FULLSCREEN = 1015;
+constexpr UINT CMD_SIZE_ACTUAL = 1016;
+constexpr UINT CMD_QUIT = 1017;
+
+enum class ViewSizeMode {
+    Fit80,       // Scale up or down maintaining aspect ratio to fill 80% of monitor (default)
+    Fullscreen,  // Monitor-sized borderless fullscreen'ish mode with transparent margins
+    Actual,      // Normal 1:1 pixel size (clamped to monitor if larger)
+};
 
 constexpr wchar_t OWNER_WINDOW_CLASS[] = L"epsydo_owner_window";
 constexpr wchar_t METADATA_WINDOW_CLASS[] = L"epsydo_metadata_window";
@@ -691,6 +706,62 @@ bool pathsEqual(const std::filesystem::path& a, const std::filesystem::path& b) 
     return FavoritesStore::normalizeKey(a) == FavoritesStore::normalizeKey(b);
 }
 
+#ifndef FOFX_RECYCLEONDELETE
+#define FOFX_RECYCLEONDELETE 0x00080000
+#endif
+
+bool recycleFileToBin(HWND ownerHwnd, const std::filesystem::path& filePath, std::string& errorOut) {
+    if (filePath.empty()) return false;
+    const std::filesystem::path full = resolveFullPath(filePath);
+    std::error_code ec;
+    if (!std::filesystem::exists(full, ec) || ec) {
+        return true;
+    }
+
+    const HRESULT comHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    const bool shouldUninit = SUCCEEDED(comHr);
+    if (FAILED(comHr) && comHr != RPC_E_CHANGED_MODE) {
+        errorOut = "CoInitializeEx failed while recycling file";
+        return false;
+    }
+
+    bool recycled = false;
+    IFileOperation* op = nullptr;
+    HRESULT hr = CoCreateInstance(
+            CLSID_FileOperation, nullptr, CLSCTX_ALL,
+            IID_IFileOperation, reinterpret_cast<void**>(&op));
+    if (SUCCEEDED(hr) && op != nullptr) {
+        op->SetOwnerWindow(ownerHwnd);
+        op->SetOperationFlags(
+                FOF_ALLOWUNDO | FOFX_RECYCLEONDELETE | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI);
+
+        IShellItem* item = nullptr;
+        hr = SHCreateItemFromParsingName(full.c_str(), nullptr, IID_IShellItem, reinterpret_cast<void**>(&item));
+        if (SUCCEEDED(hr) && item != nullptr) {
+            hr = op->DeleteItem(item, nullptr);
+            if (SUCCEEDED(hr)) {
+                hr = op->PerformOperations();
+                BOOL aborted = FALSE;
+                op->GetAnyOperationsAborted(&aborted);
+                if (SUCCEEDED(hr) && !aborted) {
+                    std::error_code checkEc;
+                    recycled = !std::filesystem::exists(full, checkEc);
+                }
+            }
+            item->Release();
+        }
+        op->Release();
+    }
+
+    if (shouldUninit) {
+        CoUninitialize();
+    }
+    if (!recycled) {
+        errorOut = "Could not move file to Recycle Bin: " + utf8FromPath(full);
+    }
+    return recycled;
+}
+
 struct MonitorBounds {
     int x = 0;
     int y = 0;
@@ -737,8 +808,7 @@ struct WindowRect {
     int height = DEFAULT_WINDOW_HEIGHT;
 };
 
-// Sizes the window to the image, or scales down maintaining aspect ratio to 80% of the monitor if larger,
-// then centers the window on that monitor.
+// Sizes a window to contentWidth x contentHeight (clamped to 80% if larger), centered on monitor.
 WindowRect centeredWindowRect(const int contentWidth, const int contentHeight, const MonitorBounds& monitor) {
     int targetWidth = contentWidth;
     int targetHeight = contentHeight;
@@ -749,6 +819,42 @@ WindowRect centeredWindowRect(const int contentWidth, const int contentHeight, c
         targetWidth = static_cast<int>(std::lround(contentWidth * scale));
         targetHeight = static_cast<int>(std::lround(contentHeight * scale));
     }
+    targetWidth = std::max(MIN_WINDOW_SIZE, targetWidth);
+    targetHeight = std::max(MIN_WINDOW_SIZE, targetHeight);
+
+    WindowRect rect;
+    rect.width = targetWidth;
+    rect.height = targetHeight;
+    rect.x = monitor.x + (monitor.width - rect.width) / 2;
+    rect.y = monitor.y + (monitor.height - rect.height) / 2;
+    return rect;
+}
+
+// Sizes the image window according to ViewSizeMode:
+//   Fit80  - scales up or down preserving aspect ratio to fill 80% of the monitor
+//   Actual - 1:1 native pixel size (scaled down only if larger than the monitor)
+WindowRect windowRectForImage(
+        const int contentWidth, const int contentHeight,
+        const MonitorBounds& monitor, const ViewSizeMode mode) {
+    const int safeW = std::max(1, contentWidth);
+    const int safeH = std::max(1, contentHeight);
+    int targetWidth = safeW;
+    int targetHeight = safeH;
+
+    if (mode == ViewSizeMode::Fit80) {
+        const double maxWidth = monitor.width * MAX_FIT_SCREEN_FRACTION;
+        const double maxHeight = monitor.height * MAX_FIT_SCREEN_FRACTION;
+        const double scale = std::min(maxWidth / safeW, maxHeight / safeH);
+        targetWidth = static_cast<int>(std::lround(safeW * scale));
+        targetHeight = static_cast<int>(std::lround(safeH * scale));
+    } else if (safeW > monitor.width || safeH > monitor.height) {
+        const double scale = std::min(
+                static_cast<double>(monitor.width) / safeW,
+                static_cast<double>(monitor.height) / safeH);
+        targetWidth = static_cast<int>(std::lround(safeW * scale));
+        targetHeight = static_cast<int>(std::lround(safeH * scale));
+    }
+
     targetWidth = std::max(MIN_WINDOW_SIZE, targetWidth);
     targetHeight = std::max(MIN_WINDOW_SIZE, targetHeight);
 
@@ -1073,6 +1179,7 @@ struct ViewerApp {
     bool toggleFavoriteRequested = false;
     bool moveFavoritesRequested = false;
     bool toggleInfoRequested = false;
+    bool deleteRequested = false;
 
     // Modeless system metadata window state.
     HWND infoHwnd = nullptr;
@@ -1115,6 +1222,7 @@ struct ViewerApp {
     bool needsRender = true;
     bool closeRequested = false;
     bool fullscreen = false;
+    ViewSizeMode viewSizeMode = ViewSizeMode::Fit80;
     bool toggleFullscreenRequested = false;
     bool exitFullscreenRequested = false;
     bool suppressResizeRender = false;
@@ -1131,6 +1239,7 @@ struct ViewerApp {
     std::filesystem::path pendingDropPath;
     MonitorBounds fullscreenMonitor;
     FolderIndex folderIndex;
+    FolderWatcher folderWatcher;
     ImagePrefetcher prefetcher;
     ThumbCache thumbCache;
     FavoritesStore favorites;
@@ -2181,7 +2290,10 @@ struct ViewerApp {
             }
         } else if (resizeWindow) {
             const MonitorBounds monitor = monitorForWindow(activeWindow());
-            const WindowRect targetRect = centeredWindowRect(imageWidth, imageHeight, monitor);
+            const ViewSizeMode nonFsMode = (viewSizeMode == ViewSizeMode::Actual)
+                    ? ViewSizeMode::Actual
+                    : ViewSizeMode::Fit80;
+            const WindowRect targetRect = windowRectForImage(imageWidth, imageHeight, monitor, nonFsMode);
             if (matchesWindowRect(active().hwnd, targetRect) && !active().clipRect.valid()) {
                 updateSlotLayout(active(), targetRect.width, targetRect.height);
                 DwmFlush();
@@ -2223,6 +2335,7 @@ struct ViewerApp {
         updateWindowTitle(currentFilePath);
         if (updateFolderIndex) {
             folderIndex.setCurrentFile(currentFilePath);
+            folderWatcher.watch(currentFilePath.parent_path());
         }
         prefetcher.requestNeighbors();
         return true;
@@ -2369,6 +2482,115 @@ struct ViewerApp {
             needsRender = true;
         }
         log(std::string("Sort order: ") + (order == FolderSortOrder::LastModified ? "Last Modified" : "Name"));
+    }
+
+    void deleteCurrentImage() {
+        if (transferInProgress || showingEmptyMessage) return;
+        const std::filesystem::path target = activeContextFilePath();
+        if (target.empty()) return;
+
+        if (thumbnailMode && thumbSelected < thumbFiles.size()) {
+            folderIndex.selectIndex(thumbSelected);
+        }
+
+        std::string err;
+        if (!recycleFileToBin(active().hwnd, target, err)) {
+            log(err);
+            return;
+        }
+
+        favorites.remove(target);
+        folderIndex.removeFile(target);
+        folderWatcher.clearPending();
+        log("Deleted to Recycle Bin: " + utf8FromPath(target));
+
+        const size_t remaining = folderIndex.imageCount();
+        if (remaining == 0) {
+            showEmptyFolderMessage();
+            return;
+        }
+
+        if (thumbnailMode) {
+            syncThumbFilesFromFolderIndex(folderIndex.currentIndex());
+            ensureSelectedThumbVisible(active().viewportWidth, active().viewportHeight);
+            thumbQueueDirty = true;
+            thumbGridDirty = true;
+            starDirty = true;
+            needsRender = true;
+            return;
+        }
+
+        size_t idx = folderIndex.currentIndex();
+        for (size_t attempt = 0; attempt < remaining; attempt++) {
+            const std::optional<std::filesystem::path> nextPath = folderIndex.selectIndex(idx % remaining);
+            if (nextPath.has_value() && loadImage(*nextPath, !fullscreen, false)) {
+                return;
+            }
+            idx++;
+        }
+        showEmptyFolderMessage();
+    }
+
+    void handleExternalFolderChange() {
+        if (transferInProgress) return;
+        const std::filesystem::path watchedDir = activeFolderPath();
+        if (watchedDir.empty()) return;
+
+        const std::filesystem::path prevFocus = activeContextFilePath();
+        const std::optional<std::filesystem::path> focus =
+                prevFocus.empty() ? std::nullopt : std::optional<std::filesystem::path>(prevFocus);
+        folderIndex.refresh(focus);
+        const std::vector<std::filesystem::path> latest = folderIndex.allFiles();
+        favorites.reloadIfChanged();
+
+        if (latest.empty()) {
+            if (!showingEmptyMessage) {
+                showEmptyFolderMessage();
+            }
+            return;
+        }
+
+        if (showingEmptyMessage) {
+            for (size_t i = 0; i < latest.size(); i++) {
+                if (const std::optional<std::filesystem::path> chosen = folderIndex.selectIndex(i);
+                    chosen.has_value() && loadImage(*chosen, true, false)) {
+                    return;
+                }
+            }
+            return;
+        }
+
+        if (thumbnailMode) {
+            if (latest != thumbFiles) {
+                syncThumbFilesFromFolderIndex(folderIndex.currentIndex());
+                ensureSelectedThumbVisible(active().viewportWidth, active().viewportHeight);
+                thumbQueueDirty = true;
+                thumbGridDirty = true;
+                starDirty = true;
+                needsRender = true;
+            }
+            return;
+        }
+
+        const bool stillPresent = !currentFilePath.empty() && std::any_of(
+                latest.begin(), latest.end(),
+                [&](const std::filesystem::path& p) { return pathsEqual(p, currentFilePath); });
+        if (stillPresent) {
+            prefetcher.requestNeighbors();
+            starDirty = true;
+            needsRender = true;
+            return;
+        }
+
+        size_t idx = folderIndex.currentIndex();
+        for (size_t attempt = 0; attempt < latest.size(); attempt++) {
+            const std::optional<std::filesystem::path> nextPath = folderIndex.selectIndex(idx % latest.size());
+            if (nextPath.has_value() && loadImage(*nextPath, !fullscreen, false)) {
+                return;
+            }
+            idx++;
+        }
+        showEmptyFolderMessage();
     }
 
     void toggleFavorite() {
@@ -2731,6 +2953,7 @@ struct ViewerApp {
         }
         closeMoveProgressDialog();
         transferInProgress = false;
+        folderWatcher.clearPending();
         resetCursorIdle(true);
 
         if (anyMovedIntoCurrentDir) {
@@ -2796,6 +3019,9 @@ struct ViewerApp {
 
         const MonitorBounds monitor = fullscreen ? fullscreenMonitor : monitorForWindow(activeWindow());
         fullscreen = false;
+        if (viewSizeMode == ViewSizeMode::Fullscreen) {
+            viewSizeMode = ViewSizeMode::Fit80;
+        }
         thumbnailMode = true;
 
         syncThumbFilesFromFolderIndex(folderIndex.currentIndex());
@@ -2822,7 +3048,10 @@ struct ViewerApp {
         const MonitorBounds monitor = monitorForWindow(activeWindow());
         const int contentW = (hasLoadedImage && imageWidth > 0) ? imageWidth : DEFAULT_WINDOW_WIDTH;
         const int contentH = (hasLoadedImage && imageHeight > 0) ? imageHeight : DEFAULT_WINDOW_HEIGHT;
-        const WindowRect rect = centeredWindowRect(contentW, contentH, monitor);
+        const ViewSizeMode nonFsMode = (viewSizeMode == ViewSizeMode::Actual)
+                ? ViewSizeMode::Actual
+                : ViewSizeMode::Fit80;
+        const WindowRect rect = windowRectForImage(contentW, contentH, monitor, nonFsMode);
         swapToStandby(rect, std::nullopt);
     }
 
@@ -2914,6 +3143,7 @@ struct ViewerApp {
             return;
         }
         folderIndex.setDirectory(cleanDir);
+        folderWatcher.watch(cleanDir);
         showingEmptyMessage = false;
         if (thumbnailMode) {
             thumbFolderGen++;
@@ -2958,26 +3188,59 @@ struct ViewerApp {
         }
     }
 
-    void enterFullscreen() {
-        if (fullscreen || showingEmptyMessage || activeWindow() == nullptr) return;
+    void setViewSizeMode(const ViewSizeMode targetMode) {
+        if (showingEmptyMessage || activeWindow() == nullptr) return;
         if (thumbnailMode) {
+            viewSizeMode = (targetMode == ViewSizeMode::Actual) ? ViewSizeMode::Actual : ViewSizeMode::Fit80;
             exitThumbnailModeAndOpenSelected();
+            if (targetMode != ViewSizeMode::Fullscreen) {
+                return;
+            }
         }
-        fullscreenMonitor = monitorForWindow(activeWindow());
-        fullscreen = true;
-        const WindowRect monRect{
-                fullscreenMonitor.x, fullscreenMonitor.y,
-                fullscreenMonitor.width, fullscreenMonitor.height + WINDOW_ROWS_BELOW_MONITOR};
-        swapToStandby(monRect, fittedFullscreenRect());
+        if (viewSizeMode == targetMode && fullscreen == (targetMode == ViewSizeMode::Fullscreen)) {
+            return;
+        }
+
+        const MonitorBounds monitor = fullscreen ? fullscreenMonitor : monitorForWindow(activeWindow());
+        viewSizeMode = targetMode;
+        if (targetMode == ViewSizeMode::Fullscreen) {
+            fullscreenMonitor = monitor;
+            fullscreen = true;
+            const WindowRect monRect{
+                    fullscreenMonitor.x, fullscreenMonitor.y,
+                    fullscreenMonitor.width, fullscreenMonitor.height + WINDOW_ROWS_BELOW_MONITOR};
+            swapToStandby(monRect, fittedFullscreenRect());
+        } else {
+            fullscreen = false;
+            const int contentW = (hasLoadedImage && imageWidth > 0) ? imageWidth : DEFAULT_WINDOW_WIDTH;
+            const int contentH = (hasLoadedImage && imageHeight > 0) ? imageHeight : DEFAULT_WINDOW_HEIGHT;
+            const WindowRect rect = windowRectForImage(contentW, contentH, monitor, targetMode);
+            swapToStandby(rect, std::nullopt);
+        }
+    }
+
+    void cycleViewSizeMode() {
+        if (showingEmptyMessage || activeWindow() == nullptr) return;
+        if (thumbnailMode) {
+            setViewSizeMode(ViewSizeMode::Fullscreen);
+            return;
+        }
+        switch (viewSizeMode) {
+            case ViewSizeMode::Fit80:
+                setViewSizeMode(ViewSizeMode::Fullscreen);
+                break;
+            case ViewSizeMode::Fullscreen:
+                setViewSizeMode(ViewSizeMode::Actual);
+                break;
+            case ViewSizeMode::Actual:
+                setViewSizeMode(ViewSizeMode::Fit80);
+                break;
+        }
     }
 
     void exitFullscreen() {
         if (!fullscreen || activeWindow() == nullptr) return;
-        fullscreen = false;
-        const int contentW = (hasLoadedImage && imageWidth > 0) ? imageWidth : DEFAULT_WINDOW_WIDTH;
-        const int contentH = (hasLoadedImage && imageHeight > 0) ? imageHeight : DEFAULT_WINDOW_HEIGHT;
-        const WindowRect rect = centeredWindowRect(contentW, contentH, fullscreenMonitor);
-        swapToStandby(rect, std::nullopt);
+        setViewSizeMode(ViewSizeMode::Fit80);
     }
 
     void showContextMenu(const POINT screenPos) {
@@ -3006,10 +3269,14 @@ struct ViewerApp {
         const bool isFav = hasFile && favorites.contains(targetPath);
         const UINT favFlags = MF_STRING | (hasFile ? MF_ENABLED : MF_GRAYED) | (isFav ? MF_CHECKED : MF_UNCHECKED);
         const bool hasFolderFavs = !favoritesInCurrentFolder().empty();
-        const UINT moveFavFlags = MF_STRING | (hasFolderFavs ? MF_ENABLED : MF_GRAYED);
+        const UINT folderFavFlags = MF_STRING | (hasFolderFavs ? MF_ENABLED : MF_GRAYED);
         const bool hasFolderImages = !showingEmptyMessage && folderIndex.imageCount() > 0;
         const UINT thumbFlags = MF_STRING | (hasFolderImages ? MF_ENABLED : MF_GRAYED) |
                 (thumbnailMode ? MF_CHECKED : MF_UNCHECKED);
+        const UINT sizePopupFlags = MF_POPUP | (hasFolderImages ? MF_ENABLED : MF_GRAYED);
+        const UINT activeSizeCmd = (viewSizeMode == ViewSizeMode::Fullscreen)
+                ? CMD_SIZE_FULLSCREEN
+                : (viewSizeMode == ViewSizeMode::Actual ? CMD_SIZE_ACTUAL : CMD_SIZE_FIT80);
         const FolderSortOrder activeSort = folderIndex.sortOrder();
         const UINT activeSortCmd = (activeSort == FolderSortOrder::LastModified)
                 ? CMD_SORT_LAST_MODIFIED
@@ -3022,11 +3289,25 @@ struct ViewerApp {
         AppendMenuW(menu, fileFlags, CMD_COPY_IMAGE, L"Copy Image");
         AppendMenuW(menu, fileFlags, CMD_OPEN_FOLDER, L"Open Folder");
         AppendMenuW(menu, infoFlags, CMD_IMAGE_INFO, L"Image Info\tI");
+        AppendMenuW(menu, fileFlags, CMD_DELETE, L"Delete\tD");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu, favFlags, CMD_TOGGLE_FAVORITE, L"Favorite\tSpace");
-        AppendMenuW(menu, moveFavFlags, CMD_MOVE_FAVORITES, L"Move Favorites\tM");
+        AppendMenuW(menu, folderFavFlags, CMD_PREV_FAVORITE, L"Previous Favorite\t[");
+        AppendMenuW(menu, folderFavFlags, CMD_NEXT_FAVORITE, L"Next Favorite\t]");
+        AppendMenuW(menu, folderFavFlags, CMD_MOVE_FAVORITES, L"Move Favorites\tM");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu, thumbFlags, CMD_THUMBNAILS, L"Thumbnails\tT");
+        if (HMENU sizeMenu = CreatePopupMenu()) {
+            AppendMenuW(sizeMenu, MF_STRING, CMD_SIZE_FIT80, L"Fit 80%");
+            AppendMenuW(sizeMenu, MF_STRING, CMD_SIZE_FULLSCREEN, L"Fullscreen");
+            AppendMenuW(sizeMenu, MF_STRING, CMD_SIZE_ACTUAL, L"Actual Size");
+            if (!thumbnailMode) {
+                CheckMenuRadioItem(sizeMenu, CMD_SIZE_FIT80, CMD_SIZE_ACTUAL, activeSizeCmd, MF_BYCOMMAND);
+            }
+            if (!AppendMenuW(menu, sizePopupFlags, reinterpret_cast<UINT_PTR>(sizeMenu), L"View Size\tF11")) {
+                DestroyMenu(sizeMenu);
+            }
+        }
         if (HMENU sortMenu = CreatePopupMenu()) {
             AppendMenuW(sortMenu, MF_STRING, CMD_SORT_LAST_MODIFIED, L"Last Modified");
             AppendMenuW(sortMenu, MF_STRING, CMD_SORT_NAME, L"Name");
@@ -3035,6 +3316,8 @@ struct ViewerApp {
                 DestroyMenu(sortMenu);
             }
         }
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(menu, MF_STRING, CMD_QUIT, L"Quit\tQ");
 
         contextMenuOpen = true;
         resetCursorIdle(true);
@@ -3070,8 +3353,17 @@ struct ViewerApp {
             case CMD_IMAGE_INFO:
                 toggleMetadataWindow();
                 break;
+            case CMD_DELETE:
+                deleteCurrentImage();
+                break;
             case CMD_TOGGLE_FAVORITE:
                 toggleFavorite();
+                break;
+            case CMD_PREV_FAVORITE:
+                navigateFavorite(-1);
+                break;
+            case CMD_NEXT_FAVORITE:
+                navigateFavorite(1);
                 break;
             case CMD_MOVE_FAVORITES:
                 moveFavorites();
@@ -3083,11 +3375,23 @@ struct ViewerApp {
                     enterThumbnailMode();
                 }
                 break;
+            case CMD_SIZE_FIT80:
+                setViewSizeMode(ViewSizeMode::Fit80);
+                break;
+            case CMD_SIZE_FULLSCREEN:
+                setViewSizeMode(ViewSizeMode::Fullscreen);
+                break;
+            case CMD_SIZE_ACTUAL:
+                setViewSizeMode(ViewSizeMode::Actual);
+                break;
             case CMD_SORT_LAST_MODIFIED:
                 applySortOrder(FolderSortOrder::LastModified);
                 break;
             case CMD_SORT_NAME:
                 applySortOrder(FolderSortOrder::Name);
+                break;
+            case CMD_QUIT:
+                closeRequested = true;
                 break;
             default:
                 break;
@@ -3107,6 +3411,7 @@ struct ViewerApp {
             infoFont = nullptr;
         }
         UnregisterClassW(METADATA_WINDOW_CLASS, GetModuleHandleW(nullptr));
+        folderWatcher.stop();
         folderIndex.stop();
         prefetcher.stop();
         thumbCache.stop();
@@ -3811,6 +4116,10 @@ void onKey(GLFWwindow* window, const int key, int, const int action, const int m
             app->toggleInfoRequested = true;
             return;
         }
+        if (key == GLFW_KEY_D && (mods & (GLFW_MOD_CONTROL | GLFW_MOD_ALT | GLFW_MOD_SUPER)) == 0) {
+            app->deleteRequested = true;
+            return;
+        }
         if (key == GLFW_KEY_F11 ||
             ((key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER) && (mods & GLFW_MOD_ALT))) {
             app->toggleFullscreenRequested = true;
@@ -3931,7 +4240,7 @@ void run(StartupTarget target) {
         const MonitorBounds primary = boundsOfMonitor(glfwGetPrimaryMonitor());
         WindowRect initialRect = target.isDirectory
                 ? centeredThumbWindowRect(target.folderFiles.size(), primary, app.thumbLayout)
-                : centeredWindowRect(target.image.width, target.image.height, primary);
+                : windowRectForImage(target.image.width, target.image.height, primary, app.viewSizeMode);
 
         HINSTANCE instance = GetModuleHandleW(nullptr);
         app.appIconBig = static_cast<HICON>(LoadImageW(
@@ -4076,6 +4385,7 @@ void run(StartupTarget target) {
             app.thumbSelected = 0;
             app.thumbScrollY = 0.0;
             app.folderIndex.setDirectory(target.path);
+            app.folderWatcher.watch(target.path);
             app.thumbCache.setFolder(app.thumbFolderGen, app.thumbFiles);
             if (!app.thumbFiles.empty()) {
                 app.updateWindowTitle(app.thumbFiles[0]);
@@ -4088,6 +4398,7 @@ void run(StartupTarget target) {
             app.uploadDecodedImage(target.image, utf8FromPath(target.path), false);
             app.updateWindowTitle(app.currentFilePath);
             app.folderIndex.setCurrentFile(app.currentFilePath);
+            app.folderWatcher.watch(app.currentFilePath.parent_path());
             app.prefetcher.requestNeighbors();
             app.updateSlotLayout(app.active(), initialRect.width, initialRect.height);
             app.renderSlot(app.active(), /*waitForPresent=*/true, /*revealIfFirst=*/true);
@@ -4123,15 +4434,14 @@ void run(StartupTarget target) {
             if (std::exchange(app.toggleInfoRequested, false)) {
                 app.toggleMetadataWindow();
             }
+            if (std::exchange(app.deleteRequested, false)) {
+                app.deleteCurrentImage();
+            }
             if (std::exchange(app.openSelectedThumbRequested, false)) {
                 app.exitThumbnailModeAndOpenSelected();
             }
             if (std::exchange(app.toggleFullscreenRequested, false)) {
-                if (app.fullscreen) {
-                    app.exitFullscreen();
-                } else {
-                    app.enterFullscreen();
-                }
+                app.cycleViewSizeMode();
             }
             if (std::exchange(app.exitFullscreenRequested, false)) {
                 app.exitFullscreen();
@@ -4139,6 +4449,9 @@ void run(StartupTarget target) {
             if (!app.pendingDropPath.empty()) {
                 const std::filesystem::path dropped = std::exchange(app.pendingDropPath, {});
                 app.handleDroppedPath(dropped);
+            }
+            if (!app.transferInProgress && app.folderWatcher.consumeDebouncedChange()) {
+                app.handleExternalFolderChange();
             }
             if (const int favStep = std::exchange(app.pendingFavStep, 0); favStep != 0) {
                 app.navigateFavorite(favStep);

@@ -270,9 +270,12 @@ void FolderIndex::startScan(
                 return sameFilename(item.path, *focusFile);
             });
             if (!hasCurrent) {
-                std::error_code timeEc;
-                const auto writeTime = std::filesystem::last_write_time(*focusFile, timeEc);
-                found.push_back({*focusFile, pathToUtf8(focusFile->filename()), writeTime, !timeEc});
+                std::error_code existEc;
+                if (std::filesystem::exists(*focusFile, existEc) && !existEc) {
+                    std::error_code timeEc;
+                    const auto writeTime = std::filesystem::last_write_time(*focusFile, timeEc);
+                    found.push_back({*focusFile, pathToUtf8(focusFile->filename()), writeTime, !timeEc});
+                }
             }
         }
 

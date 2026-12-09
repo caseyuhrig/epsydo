@@ -47,6 +47,7 @@ add_executable(epsydo
     src/main.cpp
     src/favorites.cpp
     src/folder_index.cpp
+    src/folder_watcher.cpp
     src/image_io.cpp
     src/install.cpp
     src/metadata.cpp
