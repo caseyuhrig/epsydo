@@ -78,6 +78,12 @@ public:
     // Re-scans the active directory on a background thread (e.g. after files moved in).
     void refresh(const std::optional<std::filesystem::path>& focusFile = std::nullopt);
 
+    // Returns true once the current directory scan has finished (non-blocking).
+    bool isReady() const;
+
+    // Signals any running scan to cancel and wakes waiters without joining yet.
+    void requestStop();
+
     // Wakes any waiters and stops background scanning cleanly before shutdown.
     void stop();
 

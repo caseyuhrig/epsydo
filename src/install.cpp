@@ -407,6 +407,14 @@ InstallResult runInstall() {
             return result;
         }
         out << "Installed executable: " << utf8FromPath(dstExe) << "\n";
+        const std::filesystem::path srcPdb = srcExe.parent_path() / L"epsydo.pdb";
+        const std::filesystem::path dstPdb = binDir / L"epsydo.pdb";
+        std::error_code pdbEc;
+        if (std::filesystem::exists(srcPdb, pdbEc) && !pdbEc) {
+            if (CopyFileW(srcPdb.c_str(), dstPdb.c_str(), FALSE)) {
+                out << "Installed debug symbols: " << utf8FromPath(dstPdb) << "\n";
+            }
+        }
     } else {
         out << "Executable already at: " << utf8FromPath(dstExe) << "\n";
     }

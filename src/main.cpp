@@ -23,7 +23,7 @@
 //   Enter / Double-click             Open selected thumbnail or subfolder
 //   Backspace / Mouse Back / Alt+Up  Go up one folder (Thumbnail View)
 //   Alt+Enter / F11                  Cycle view size (80% fit -> Fullscreen -> Actual size)
-//   Esc                              Return to normal Image View
+//   Esc                              Quit (Image View) / return to Image View (Thumbnail View)
 //   Q                                Close
 
 #include "favorites.h"
@@ -73,6 +73,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -110,7 +111,9 @@ constexpr uint8_t HUD_MATERIAL[] = {
 };
 
 constexpr char LOG_FILENAME[] = "epsydo.log";
-constexpr char STDERR_LOG_FILENAME[] = "epsydo_stderr.log";
+constexpr char PREV_LOG_FILENAME[] = "epsydo.prev.log";
+constexpr uintmax_t MAX_LOG_FILE_BYTES = 2 * 1024 * 1024;
+constexpr size_t RECENT_LOG_RING_LIMIT = 80;
 
 constexpr int DEFAULT_WINDOW_WIDTH = 800;
 constexpr int DEFAULT_WINDOW_HEIGHT = 600;
@@ -125,8 +128,12 @@ constexpr float CLEAR_SRGB = 0.08f;
 constexpr float CLEAR_LINEAR = 0.007f;
 
 // Thumbnail grid GPU cache sizing & runtime-configurable layout (borders/insets default to 0).
-// 1024 layers keeps ~15-25 full pages resident in VRAM so paging back and forth never reloads.
+// 1022 dynamic LRU layers keep ~15-25 full pages resident in VRAM; the final 2 layers hold
+// reusable "Rendering..." and "Unavailable" placeholders drawn in the same single draw call.
 constexpr uint32_t THUMB_GPU_SLOTS = 1024;
+constexpr uint32_t THUMB_DYNAMIC_SLOTS = THUMB_GPU_SLOTS - 2;
+constexpr uint32_t THUMB_LOADING_LAYER = THUMB_GPU_SLOTS - 2;
+constexpr uint32_t THUMB_FAILED_LAYER = THUMB_GPU_SLOTS - 1;
 
 enum class ThumbScaleMode {
     Contain,  // Fit entire image inside the square cell (letterboxed/pillarboxed)
@@ -153,39 +160,228 @@ enum class ViewSizeMode {
     Actual,      // Normal 1:1 pixel size (clamped to monitor if larger)
 };
 
+enum class LogLevel {
+    Info,
+    Warn,
+    Error,
+    Fatal,
+};
+
+const char* logLevelLabel(const LogLevel level) {
+    switch (level) {
+        case LogLevel::Info: return "INFO";
+        case LogLevel::Warn: return "WARN";
+        case LogLevel::Error: return "ERROR";
+        case LogLevel::Fatal: return "FATAL";
+    }
+    return "INFO";
+}
+
 std::mutex logMutex;
+std::deque<std::string> recentLogLines;
 std::atomic_flag fatalReported = ATOMIC_FLAG_INIT;
 
 std::filesystem::path epsydoLogPath() {
     return platform::epsydoLogDir() / LOG_FILENAME;
 }
 
+std::filesystem::path epsydoPrevLogPath() {
+    return platform::epsydoLogDir() / PREV_LOG_FILENAME;
+}
+
 std::filesystem::path epsydoStderrLogPath() {
-    return platform::epsydoLogDir() / STDERR_LOG_FILENAME;
+    static const std::filesystem::path path =
+            platform::epsydoLogDir() / ("epsydo_stderr_pid" + std::to_string(platform::currentProcessId()) + ".log");
+    return path;
+}
+
+std::ofstream& openAppLogStreamLocked() {
+    static bool initialized = false;
+    static std::ofstream file;
+    if (!initialized) {
+        initialized = true;
+        const std::filesystem::path logPath = epsydoLogPath();
+        std::error_code ec;
+        if (std::filesystem::exists(logPath, ec) && !ec) {
+            const uintmax_t sz = std::filesystem::file_size(logPath, ec);
+            if (!ec && sz >= MAX_LOG_FILE_BYTES) {
+                const std::filesystem::path prevPath = epsydoPrevLogPath();
+                std::filesystem::remove(prevPath, ec);
+                ec.clear();
+                std::filesystem::rename(logPath, prevPath, ec);
+            }
+        }
+        file.open(logPath, std::ios::app);
+    }
+    return file;
+}
+
+void logLine(const LogLevel level, const std::string& message) {
+    const std::string formatted = "[" + platform::formatLocalTimestamp(false) + "] [pid:"
+            + std::to_string(platform::currentProcessId()) + " tid:"
+            + std::to_string(platform::currentThreadId()) + "] ["
+            + logLevelLabel(level) + "] " + message;
+
+    const std::lock_guard<std::mutex> lock(logMutex);
+    recentLogLines.push_back(formatted);
+    while (recentLogLines.size() > RECENT_LOG_RING_LIMIT) {
+        recentLogLines.pop_front();
+    }
+    std::ofstream& file = openAppLogStreamLocked();
+    if (file) {
+        file << formatted << std::endl;
+    }
 }
 
 void log(const std::string& line) {
+    logLine(LogLevel::Info, line);
+}
+
+void logWarn(const std::string& line) {
+    logLine(LogLevel::Warn, line);
+}
+
+void logError(const std::string& line) {
+    logLine(LogLevel::Error, line);
+}
+
+void logFatal(const std::string& line) {
+    logLine(LogLevel::Fatal, line);
+}
+
+std::vector<std::string> snapshotRecentLogLines() {
     const std::lock_guard<std::mutex> lock(logMutex);
-    static std::ofstream file(epsydoLogPath(), std::ios::trunc);
-    if (file) {
-        file << line << std::endl;
+    return std::vector<std::string>(recentLogLines.begin(), recentLogLines.end());
+}
+
+void logMultilineBlock(const LogLevel level, const std::string& header, const std::string& body) {
+    logLine(level, header);
+    std::istringstream in(body);
+    std::string line;
+    while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (!line.empty()) {
+            logLine(level, "  " + line);
+        }
     }
 }
 
-void reportFatalException(const char* rawMessage) {
-    if (fatalReported.test_and_set()) return;
-    std::string message = (rawMessage != nullptr && *rawMessage != '\0') ? rawMessage : "";
-    if (message.empty()) message = platform::readCapturedStderr(epsydoStderrLogPath());
-    if (message.empty()) message = "Fatal error";
-    log("Stopped: " + message);
-    const bool wroteConsole = platform::writeConsole("\nepsydo stopped:\n" + message);
-    if (!wroteConsole) {
-        platform::showMessageDialog(nullptr, "epsydo stopped", message, true);
+void flushCapturedStderrToLog() {
+    const std::string captured = platform::finishStderrCapture(epsydoStderrLogPath());
+    if (!captured.empty()) {
+        logMultilineBlock(LogLevel::Warn, "Captured stderr output:", captured);
     }
+}
+
+std::filesystem::path writeStandaloneCrashReport(
+        const platform::CrashContext& ctx,
+        const std::string& capturedStderr,
+        const std::vector<std::string>& breadcrumbs) {
+    const std::filesystem::path dir = platform::epsydoLogDir();
+    std::string stem;
+    if (!ctx.dumpPath.empty()) {
+        stem = ctx.dumpPath.stem().string();
+    } else {
+        stem = "crash-" + platform::formatLocalTimestamp(true)
+                + "-pid" + std::to_string(platform::currentProcessId());
+    }
+    const std::filesystem::path reportPath = dir / (stem + ".log");
+    std::ofstream out(reportPath, std::ios::trunc);
+    if (!out) return {};
+
+    out << "epsydo crash report\n";
+    out << "===================\n";
+    out << "Timestamp: " << platform::formatLocalTimestamp(false) << "\n";
+    out << "Build: " << __DATE__ << " " << __TIME__ << "\n";
+    out << "Process ID: " << platform::currentProcessId() << "\n";
+    out << "Thread ID: " << platform::currentThreadId() << "\n";
+    out << "Reason: " << ctx.reason << "\n";
+    if (!ctx.dumpPath.empty()) {
+        out << "Minidump: " << utf8FromPath(ctx.dumpPath) << "\n";
+    }
+    out << "\n";
+    if (!ctx.details.empty()) {
+        out << "--- Crash Details ---\n" << ctx.details;
+        if (ctx.details.back() != '\n') out << "\n";
+        out << "\n";
+    }
+    if (!capturedStderr.empty()) {
+        out << "--- Captured stderr ---\n" << capturedStderr << "\n\n";
+    }
+    if (!breadcrumbs.empty()) {
+        out << "--- Recent Log Breadcrumbs ---\n";
+        for (const std::string& line : breadcrumbs) {
+            out << line << "\n";
+        }
+    }
+    out.flush();
+    return reportPath;
+}
+
+void reportFatalCrash(const platform::CrashContext& rawCtx) {
+    if (fatalReported.test_and_set()) return;
+
+    platform::CrashContext ctx = rawCtx;
+    const std::string capturedStderr = platform::readCapturedStderr(epsydoStderrLogPath());
+    if (ctx.reason.empty()) {
+        ctx.reason = !capturedStderr.empty() ? capturedStderr : "Fatal error";
+    }
+
+    const std::vector<std::string> breadcrumbs = snapshotRecentLogLines();
+    const std::filesystem::path reportPath = writeStandaloneCrashReport(ctx, capturedStderr, breadcrumbs);
+
+    logFatal("Stopped: " + ctx.reason);
+    if (!ctx.details.empty()) {
+        logMultilineBlock(LogLevel::Fatal, "Crash details:", ctx.details);
+    }
+    if (!capturedStderr.empty() && capturedStderr != ctx.reason) {
+        logMultilineBlock(LogLevel::Fatal, "Captured stderr:", capturedStderr);
+    }
+    if (!reportPath.empty()) {
+        logFatal("Crash report saved to: " + utf8FromPath(reportPath));
+    }
+    if (!ctx.dumpPath.empty()) {
+        logFatal("Crash minidump saved to: " + utf8FromPath(ctx.dumpPath));
+    }
+
+    std::string uiMessage = ctx.reason;
+    if (!capturedStderr.empty() && uiMessage.find(capturedStderr) == std::string::npos) {
+        uiMessage += "\n\n" + capturedStderr;
+    }
+    if (!reportPath.empty()) {
+        uiMessage += "\n\nCrash log: " + utf8FromPath(reportPath);
+    }
+    if (!ctx.dumpPath.empty()) {
+        uiMessage += "\nMinidump: " + utf8FromPath(ctx.dumpPath);
+    }
+
+    const bool wroteConsole = platform::writeConsole("\nepsydo stopped:\n" + uiMessage);
+    if (!wroteConsole) {
+        platform::showMessageDialog(nullptr, "epsydo stopped", uiMessage, true);
+    }
+}
+
+void reportFatalException(const char* rawMessage, const char* sourceTag = "Exception") {
+    platform::CrashContext ctx;
+    const std::string baseName = "crash-" + platform::formatLocalTimestamp(true)
+            + "-pid" + std::to_string(platform::currentProcessId());
+    ctx.reason = (rawMessage != nullptr && *rawMessage != '\0') ? rawMessage : "";
+    std::ostringstream details;
+    details << "Source: " << (sourceTag != nullptr ? sourceTag : "Exception") << "\n";
+    details << "Process ID: " << platform::currentProcessId() << "\n";
+    details << "Thread ID: " << platform::currentThreadId() << "\n";
+    details << "Stack trace:\n" << platform::captureCurrentStackTrace(2);
+    ctx.details = details.str();
+    ctx.dumpPath = platform::writeCrashMiniDump(platform::epsydoLogDir(), baseName);
+    reportFatalCrash(ctx);
+}
+
+void onGlfwError(const int code, const char* description) {
+    logError("GLFW error " + std::to_string(code) + ": " + (description != nullptr ? description : "<null>"));
 }
 
 void onFilamentPanic(void*, const utils::Panic& panic) {
-    reportFatalException(panic.what());
+    reportFatalException(panic.what(), "Filament Panic");
     std::_Exit(1);
 }
 
@@ -195,12 +391,14 @@ void onTerminate() {
         try {
             std::rethrow_exception(current);
         } catch (const std::exception& error) {
-            reportFatalException(error.what());
+            reportFatalException(error.what(), "std::terminate (std::exception)");
             std::_Exit(1);
         } catch (...) {
+            reportFatalException("Uncaught non-standard C++ exception", "std::terminate");
+            std::_Exit(1);
         }
     }
-    reportFatalException("Unhandled termination");
+    reportFatalException("Unhandled termination", "std::terminate");
     std::_Exit(1);
 }
 
@@ -541,13 +739,17 @@ public:
         return std::nullopt;
     }
 
-    void stop() {
+    void requestStop() {
         {
             const std::lock_guard<std::mutex> lock(mutex_);
             stopping_ = true;
             generation_++;
         }
         cv_.notify_all();
+    }
+
+    void stop() {
+        requestStop();
         if (worker_.joinable()) {
             worker_.join();
         }
@@ -562,6 +764,7 @@ private:
     };
 
     void runLoop() {
+        platform::setCurrentThreadLowPriority();
         uint64_t seenGeneration = 0;
         for (;;) {
             {
@@ -800,6 +1003,7 @@ struct ViewerApp {
     bool toggleFullscreenRequested = false;
     bool toggleBlackBackgroundRequested = false;
     bool exitFullscreenRequested = false;
+    bool displayChangedRequested = false;
     bool suppressResizeRender = false;
     int pendingStep = 0;
     int pendingFavStep = 0;
@@ -986,6 +1190,7 @@ struct ViewerApp {
         nextSlideshowTime = std::chrono::steady_clock::now() + std::chrono::milliseconds(slideshowIntervalMs);
         const int secs = std::max(1, slideshowIntervalMs / 1000);
         showToast("Slideshow: ON (" + std::to_string(secs) + "s" + (slideshowShuffle ? ", Shuffle" : "") + ")");
+        log("Slideshow: ON (" + std::to_string(secs) + "s" + (slideshowShuffle ? ", shuffle" : "") + ")");
     }
 
     void setSlideshowInterval(const int ms) {
@@ -1371,6 +1576,13 @@ struct ViewerApp {
         }
     }
 
+    bool isSelectedThumbRendering() const {
+        return thumbnailMode &&
+               thumbSelected < thumbFiles.size() &&
+               thumbFileToSlot.find(thumbSelected) == thumbFileToSlot.end() &&
+               thumbFailedIndices.find(thumbSelected) == thumbFailedIndices.end();
+    }
+
     std::string buildPinnedHudText() {
         if (thumbnailMode) {
             std::string label;
@@ -1383,14 +1595,19 @@ struct ViewerApp {
                 label = "Empty";
             }
             if (thumbFavoritesOnly) label += "  [Favorites]";
+            if (isSelectedThumbRendering()) label += "  [Rendering...]";
             label += "  (" + std::to_string(thumbLayout.cellSize) + "px)";
             return label;
         }
         if (showingEmptyMessage || !hasLoadedImage) return "No image";
-        const size_t total = folderIndex.imageCount();
         std::string label;
-        if (total > 0) {
-            label = std::to_string(folderIndex.currentIndex() + 1) + " / " + std::to_string(total) + "  |  ";
+        if (folderIndex.isReady()) {
+            const size_t total = folderIndex.imageCount();
+            if (total > 0) {
+                label = std::to_string(folderIndex.currentIndex() + 1) + " / " + std::to_string(total) + "  |  ";
+            }
+        } else {
+            label = "Indexing...  |  ";
         }
         label += utf8FromPath(currentFilePath.filename());
         label += "  (" + std::to_string(effectiveImageWidth()) + "x" + std::to_string(effectiveImageHeight()) + ")";
@@ -1431,6 +1648,9 @@ struct ViewerApp {
             if (hudPinned) {
                 text = buildPinnedHudText();
                 opacity = 1.0f;
+            } else if (isSelectedThumbRendering()) {
+                text = "Rendering thumbnail...";
+                opacity = 0.92f;
             }
         }
 
@@ -1651,8 +1871,10 @@ struct ViewerApp {
     void toggleMetadataWindow() {
         if (windowHost.isMetadataWindowOpen()) {
             closeMetadataWindow();
+            log("Metadata window: closed");
         } else {
             openMetadataWindow();
+            log("Metadata window: opened");
         }
     }
 
@@ -1774,6 +1996,46 @@ struct ViewerApp {
         return static_cast<int>(idx);
     }
 
+    static std::vector<uint8_t> renderThumbPlaceholderRgba(
+            const int dim, const std::string& label,
+            const uint8_t bgR, const uint8_t bgG, const uint8_t bgB,
+            const uint8_t borderR, const uint8_t borderG, const uint8_t borderB,
+            const uint8_t textR, const uint8_t textG, const uint8_t textB) {
+        std::vector<uint8_t> rgba(static_cast<size_t>(dim) * static_cast<size_t>(dim) * 4u, 255);
+        for (int y = 0; y < dim; y++) {
+            for (int x = 0; x < dim; x++) {
+                const bool border = (x < 2 || y < 2 || x >= dim - 2 || y >= dim - 2);
+                const size_t o = (static_cast<size_t>(y) * static_cast<size_t>(dim) + static_cast<size_t>(x)) * 4u;
+                rgba[o + 0] = border ? borderR : bgR;
+                rgba[o + 1] = border ? borderG : bgG;
+                rgba[o + 2] = border ? borderB : bgB;
+                rgba[o + 3] = 255;
+            }
+        }
+        platform::drawCenteredTextOnRgba(
+                rgba.data(), dim, dim,
+                16, 16, dim - 16, dim - 16,
+                label, 20, false, textR, textG, textB, true);
+        return rgba;
+    }
+
+    void uploadThumbPlaceholderLayer(const uint32_t layer, std::vector<uint8_t> rgba) {
+        auto* kept = new std::vector<uint8_t>(std::move(rgba));
+        filament::Texture::PixelBufferDescriptor buffer(
+                kept->data(),
+                kept->size(),
+                filament::Texture::Format::RGBA,
+                filament::Texture::Type::UBYTE,
+                [](void*, size_t, void* user) { delete static_cast<std::vector<uint8_t>*>(user); },
+                kept);
+        thumbArrayTexture->setImage(*engine, 0,
+                0, 0, layer,
+                static_cast<uint32_t>(ThumbCache::MAX_THUMB_DIM),
+                static_cast<uint32_t>(ThumbCache::MAX_THUMB_DIM),
+                1,
+                std::move(buffer));
+    }
+
     void ensureThumbResourcesInitialized() {
         if (thumbArrayTexture != nullptr) return;
 
@@ -1785,6 +2047,17 @@ struct ViewerApp {
                 .sampler(filament::Texture::Sampler::SAMPLER_2D_ARRAY)
                 .format(filament::Texture::InternalFormat::SRGB8_A8)
                 .build(*engine);
+
+        uploadThumbPlaceholderLayer(
+                THUMB_LOADING_LAYER,
+                renderThumbPlaceholderRgba(
+                        ThumbCache::MAX_THUMB_DIM, "Rendering...",
+                        28, 31, 37, 46, 51, 61, 168, 178, 194));
+        uploadThumbPlaceholderLayer(
+                THUMB_FAILED_LAYER,
+                renderThumbPlaceholderRgba(
+                        ThumbCache::MAX_THUMB_DIM, "Unavailable",
+                        44, 24, 26, 72, 38, 42, 204, 150, 154));
 
         thumbMaterial = filament::Material::Builder()
                 .package(THUMB_GRID_MATERIAL, sizeof(THUMB_GRID_MATERIAL))
@@ -1863,8 +2136,24 @@ struct ViewerApp {
         }
 
         const uint64_t visibleTick = ++thumbLruTick;
+        // Always prioritize the currently selected thumbnail first if it hasn't finished rendering yet.
+        bool selectedQueuedFirst = false;
+        if (thumbSelected < thumbFiles.size()) {
+            if (const auto it = thumbFileToSlot.find(thumbSelected); it != thumbFileToSlot.end()) {
+                thumbGpuSlots[it->second].lastUsedTick = visibleTick;
+            } else if (thumbFailedIndices.find(thumbSelected) == thumbFailedIndices.end()) {
+                missingVisible.push_back(thumbSelected);
+                selectedQueuedFirst = true;
+            }
+        }
         for (int row = firstVisibleRow; row <= lastVisibleRow; row++) {
             inspectRow(row, visibleTick, missingVisible);
+        }
+        if (selectedQueuedFirst && missingVisible.size() > 1) {
+            // Remove duplicate of thumbSelected if it also appeared in the visible row scan.
+            missingVisible.erase(
+                    std::remove(missingVisible.begin() + 1, missingVisible.end(), thumbSelected),
+                    missingVisible.end());
         }
 
         missingVisible.insert(missingVisible.end(), missingLookahead.begin(), missingLookahead.end());
@@ -1875,8 +2164,8 @@ struct ViewerApp {
     bool pollAndUploadCompletedThumbs() {
         if (!thumbnailMode || thumbArrayTexture == nullptr) return false;
         std::vector<CompletedThumb> ready;
-        ready.reserve(64);
-        if (thumbCache.pollCompleted(ready, 64) == 0) return false;
+        ready.reserve(16);
+        if (thumbCache.pollCompleted(ready, 16) == 0) return false;
 
         bool changed = false;
         for (CompletedThumb& done : ready) {
@@ -1894,7 +2183,7 @@ struct ViewerApp {
                 bool foundFree = false;
                 uint64_t oldestTick = UINT64_MAX;
                 uint32_t oldestSlot = 0;
-                for (uint32_t i = 0; i < THUMB_GPU_SLOTS; i++) {
+                for (uint32_t i = 0; i < THUMB_DYNAMIC_SLOTS; i++) {
                     if (!thumbGpuSlots[i].occupied || thumbGpuSlots[i].folderGeneration != thumbFolderGen) {
                         slotIdx = i;
                         foundFree = true;
@@ -2008,7 +2297,7 @@ struct ViewerApp {
                     const bool failed = thumbFailedIndices.find(idx) != thumbFailedIndices.end();
                     const auto slotIt = thumbFileToSlot.find(idx);
                     const bool loaded = (slotIt != thumbFileToSlot.end());
-                    if (!loaded || failed || thumbLayout.thumbInset > 0) {
+                    if (thumbLayout.thumbInset > 0) {
                         const float cardR = failed ? 0.22f : 0.13f;
                         const float cardG = failed ? 0.11f : 0.14f;
                         const float cardB = failed ? 0.11f : 0.16f;
@@ -2017,6 +2306,21 @@ struct ViewerApp {
                                 cardR, cardG, cardB,
                                 0.0f, 0.0f, 0.0f, 0.0f,
                                 0.0f, 0.0f);
+                    }
+                    if (!loaded) {
+                        const float phLayer = static_cast<float>(failed ? THUMB_FAILED_LAYER : THUMB_LOADING_LAYER);
+                        const float drawX = cellX + static_cast<float>(thumbLayout.thumbInset);
+                        const float drawY = cellY + static_cast<float>(thumbLayout.thumbInset);
+                        const float drawS = static_cast<float>(innerBox);
+                        const float u0 = 0.5f * invAtlas;
+                        const float v0 = 0.5f * invAtlas;
+                        const float u1 = (static_cast<float>(ThumbCache::MAX_THUMB_DIM) - 0.5f) * invAtlas;
+                        const float v1 = u1;
+                        appendQuad(
+                                drawX, drawY, drawX + drawS, drawY + drawS,
+                                1.0f, 1.0f, 1.0f,
+                                u0, v0, u1, v1,
+                                phLayer, 1.0f);
                     }
 
                     if (loaded) {
@@ -2599,10 +2903,18 @@ struct ViewerApp {
             engine->destroy(previousTexture);
         }
 
-        log("Loaded image: " + label + " (" + std::to_string(imageWidth) + "x" + std::to_string(imageHeight) + ")");
+        std::string loadMsg = "Loaded image: " + label + " (" + std::to_string(imageWidth) + "x" + std::to_string(imageHeight);
+        if (activeAnimation.has_value() && activeAnimation->isAnimated()) {
+            loadMsg += ", animated " + std::to_string(activeAnimation->frames.size()) + " frames";
+        }
+        loadMsg += ")";
+        log(loadMsg);
     }
 
     bool loadImage(const std::filesystem::path& filePath, const bool resizeWindow, const bool updateFolderIndex) {
+        if (thumbnailMode) {
+            thumbCache.clearPending();
+        }
         LoadedImage decoded;
         if (std::optional<LoadedImage> prefetched = prefetcher.take(filePath)) {
             decoded = std::move(*prefetched);
@@ -2610,7 +2922,7 @@ struct ViewerApp {
             decoded = decodeImageFile(filePath, /*decodeAnimation=*/true);
         }
         if (decoded.pixels == nullptr) {
-            log(decoded.error);
+            logError("Failed to decode image: " + utf8FromPath(filePath) + " (" + decoded.error + ")");
             return false;
         }
         currentFilePath = resolveFullPath(filePath);
@@ -2714,6 +3026,10 @@ struct ViewerApp {
 
     void navigateFolder(const int delta) {
         if (delta == 0) return;
+        if (!folderIndex.isReady()) {
+            showToast("Indexing folder...", 900);
+            return;
+        }
         const size_t total = folderIndex.imageCount();
         if (total <= 1) return;
 
@@ -2794,7 +3110,7 @@ struct ViewerApp {
                     thumbFailedIndices.insert(newIdx);
                 }
             }
-            for (uint32_t i = 0; i < THUMB_GPU_SLOTS; i++) {
+            for (uint32_t i = 0; i < THUMB_DYNAMIC_SLOTS; i++) {
                 if (!slotKept[i]) {
                     thumbGpuSlots[i].occupied = false;
                 }
@@ -2901,6 +3217,9 @@ struct ViewerApp {
         const std::vector<std::filesystem::path> latestDirs = folderIndex.allDirectories();
         const std::vector<std::filesystem::path> latest = folderIndex.allFiles();
         favorites.reloadIfChanged();
+        log("External folder change in " + utf8FromPath(watchedDir)
+                + " (images=" + std::to_string(latest.size())
+                + ", dirs=" + std::to_string(latestDirs.size()) + ")");
 
         if (latest.empty() && (!thumbnailMode || latestDirs.empty())) {
             if (!showingEmptyMessage && (latestDirs.empty() || !thumbnailMode)) {
@@ -3001,6 +3320,7 @@ struct ViewerApp {
     }
 
     void showEmptyFolderMessage() {
+        thumbCache.clearPending();
         constexpr int CARD_W = 560;
         constexpr int CARD_H = 220;
 
@@ -3392,6 +3712,9 @@ struct ViewerApp {
         rebuildThumbGridMesh(targetRect.width, targetRect.height);
         setSceneMode(true);
         swapToStandby(targetRect, std::nullopt);
+        log("Opened thumbnail directory: " + utf8FromPath(activeFolderPath())
+                + " (items=" + std::to_string(thumbFiles.size())
+                + ", dirs=" + std::to_string(thumbDirCount) + ")");
     }
 
     void navigateToParentFolder() {
@@ -3412,6 +3735,10 @@ struct ViewerApp {
 
     void enterThumbnailMode() {
         if (thumbnailMode || showingEmptyMessage || activeWindow() == nullptr) return;
+        if (!folderIndex.isReady()) {
+            showToast("Indexing folder...", 900);
+            return;
+        }
         if (folderIndex.imageCount() == 0 && folderIndex.allDirectories().empty()) return;
         stopSlideshow(false);
         ensureThumbResourcesInitialized();
@@ -3434,9 +3761,13 @@ struct ViewerApp {
         const WindowRect targetRect = centeredThumbWindowRect(thumbFiles.size(), monitor, thumbLayout);
         thumbScrollY = 0.0;
         ensureSelectedThumbVisible(targetRect.width, targetRect.height);
+        thumbQueueDirty = true;
         rebuildThumbGridMesh(targetRect.width, targetRect.height);
         setSceneMode(true);
         swapToStandby(targetRect, std::nullopt);
+        log("Entered thumbnail mode: " + utf8FromPath(activeFolderPath())
+                + " (items=" + std::to_string(thumbFiles.size())
+                + ", dirs=" + std::to_string(thumbDirCount) + ")");
     }
 
     void exitThumbnailModeAndOpenSelected(const bool toggledByKey = false) {
@@ -3447,6 +3778,7 @@ struct ViewerApp {
                 return;
             }
             // Pressed T while hovering a folder tile -> return to previously open image cleanly.
+            thumbCache.clearPending();
             thumbnailMode = false;
             setSceneMode(false);
             applyBackgroundClearColors();
@@ -3478,6 +3810,7 @@ struct ViewerApp {
         }
         // Fallback if no images exist in folder or selected failed to decode.
         if (!hasLoadedImage) return;
+        thumbCache.clearPending();
         thumbnailMode = false;
         setSceneMode(false);
         applyBackgroundClearColors();
@@ -3507,9 +3840,38 @@ struct ViewerApp {
         if (scrollToShow) {
             ensureSelectedThumbVisible(active().viewportWidth, active().viewportHeight);
             thumbQueueDirty = true;
+        } else if (isSelectedThumbRendering()) {
+            // Bump newly selected unrendered tile to the front of the worker queue immediately.
+            thumbQueueDirty = true;
         }
         thumbGridDirty = true;
         needsRender = true;
+    }
+
+    void handleDisplayChanged() {
+        if (activeWindow() == nullptr) return;
+        const MonitorBounds monitor = monitorForWindow(activeWindow());
+        log("Display configuration changed: active monitor " + std::to_string(monitor.width)
+                + "x" + std::to_string(monitor.height)
+                + " at (" + std::to_string(monitor.x) + "," + std::to_string(monitor.y) + ")");
+        if (!thumbnailMode && (fullscreen || blackBackground)) {
+            fullscreenMonitor = monitor;
+            const WindowRect monRect{
+                    monitor.x, monitor.y,
+                    monitor.width, monitor.height + WINDOW_ROWS_BELOW_MONITOR};
+            const std::optional<PixelRect> targetClip = blackBackground
+                    ? std::nullopt
+                    : std::optional<PixelRect>(fittedImageRectInMonitor());
+            swapToStandby(monRect, targetClip);
+        } else if (thumbnailMode) {
+            const WindowRect targetRect = centeredThumbWindowRect(thumbFiles.size(), monitor, thumbLayout);
+            ensureSelectedThumbVisible(targetRect.width, targetRect.height);
+            thumbQueueDirty = true;
+            thumbGridDirty = true;
+            swapToStandby(targetRect, std::nullopt);
+        } else {
+            needsRender = true;
+        }
     }
 
     void handleThumbNavigation() {
@@ -3613,6 +3975,7 @@ struct ViewerApp {
 
     void handleDroppedPath(const std::filesystem::path& droppedPath) {
         const std::filesystem::path clean = stripTrailingSeparators(droppedPath);
+        log("Dropped path: " + utf8FromPath(clean));
         std::error_code ec;
         if (!std::filesystem::exists(clean, ec) || ec) {
             showUserMessage("Path does not exist: " + utf8FromPath(droppedPath), true);
@@ -3679,8 +4042,10 @@ struct ViewerApp {
             swapToStandby(rect, std::nullopt);
         }
         saveSettings();
-        showToast(targetMode == ViewSizeMode::Fullscreen ? "View: Fullscreen"
-                : (targetMode == ViewSizeMode::Actual ? "View: Actual Size" : "View: Fit 80%"));
+        const char* modeName = targetMode == ViewSizeMode::Fullscreen ? "Fullscreen"
+                : (targetMode == ViewSizeMode::Actual ? "Actual Size" : "Fit 80%");
+        showToast(std::string("View: ") + modeName);
+        log(std::string("View size mode: ") + modeName);
     }
 
     void cycleViewSizeMode() {
@@ -3886,8 +4251,17 @@ struct ViewerApp {
     }
 
     void destroy() {
+        log("Shutdown started");
         windowHost.closeProgressDialog();
         windowHost.closeMetadataWindow(-1);
+        // Hide the viewer immediately so quitting feels instant and never triggers "Not Responding"
+        // while background thumbnail/prefetch workers finish any in-flight decode.
+        windowHost.hideAllSlots();
+        // Signal all background workers to stop in parallel before joining any of them.
+        folderWatcher.requestStop();
+        folderIndex.requestStop();
+        prefetcher.requestStop();
+        thumbCache.requestStop();
         folderWatcher.stop();
         folderIndex.stop();
         prefetcher.stop();
@@ -4049,6 +4423,7 @@ struct ViewerApp {
             }
         }
         windowHost.detachAndDestroy();
+        log("Shutdown complete");
     }
 };
 
@@ -4056,6 +4431,7 @@ void ViewerApp::checkForDuplicates() {
     if (transferInProgress || showingEmptyMessage) return;
 
     const std::vector<std::filesystem::path> files = folderIndex.allFiles();
+    log("Check for Duplicates started (images=" + std::to_string(files.size()) + ")");
     if (files.size() < 2) {
         windowHost.setContextMenuOpen(true);
         resetCursorIdle(true);
@@ -4512,10 +4888,8 @@ void onKey(GLFWwindow* window, const int key, int, const int action, const int m
                 app->stopSlideshow(true);
             } else if (app->thumbnailMode) {
                 app->toggleThumbnailModeRequested = true;
-            } else if (app->isImageZoomed()) {
-                app->resetZoomRequested = true;
             } else {
-                app->exitFullscreenRequested = true;
+                app->closeRequested = true;
             }
             return;
         }
@@ -4705,7 +5079,9 @@ void onDrop(GLFWwindow* window, const int pathCount, const char** paths) {
 }
 
 void run(StartupTarget target) {
+    glfwSetErrorCallback(onGlfwError);
     if (!glfwInit()) throw std::runtime_error("GLFW could not be started");
+    log("GLFW initialized");
 
     ViewerApp app;
     app.slots[0].index = 0;
@@ -4721,6 +5097,10 @@ void run(StartupTarget target) {
         app.slideshowIntervalMs = savedSettings.slideshowIntervalMs;
         app.slideshowShuffle = savedSettings.slideshowShuffle;
         app.hudPinned = savedSettings.hudPinned;
+        log("Settings loaded: view_mode=" + std::to_string(savedSettings.viewSizeMode)
+                + ", sort=" + std::to_string(savedSettings.sortOrder)
+                + ", thumb_size=" + std::to_string(app.thumbLayout.cellSize)
+                + ", black_bg=" + std::to_string(app.blackBackground ? 1 : 0));
 
         const MonitorBounds primary = boundsOfMonitor(glfwGetPrimaryMonitor());
         const size_t initialThumbCount = target.folderDirs.size() + target.folderFiles.size();
@@ -4736,6 +5116,9 @@ void run(StartupTarget target) {
                 initialRect = windowRectForImage(target.image.width, target.image.height, primary, app.viewSizeMode);
             }
         }
+        log("Primary monitor: " + std::to_string(primary.width) + "x" + std::to_string(primary.height)
+                + " at (" + std::to_string(primary.x) + "," + std::to_string(primary.y) + "), initial rect: "
+                + std::to_string(initialRect.width) + "x" + std::to_string(initialRect.height));
 
         platform::WindowHostCallbacks hostCallbacks;
         hostCallbacks.isMonitorBackdropActive = [&app]() { return app.useMonitorBackdropWindow(); };
@@ -4751,6 +5134,7 @@ void run(StartupTarget target) {
         };
         hostCallbacks.onParentFolderRequested = [&app]() { app.parentFolderRequested = true; };
         hostCallbacks.onNeedRender = [&app]() { app.needsRender = true; };
+        hostCallbacks.onDisplayChanged = [&app]() { app.displayChangedRequested = true; };
         app.windowHost.initOwner(initialRect, std::move(hostCallbacks));
 
         glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
@@ -4786,6 +5170,7 @@ void run(StartupTarget target) {
             target.image.release();
             throw std::runtime_error("Filament Vulkan engine could not be started");
         }
+        log("Filament Vulkan engine initialized");
 
         app.scene = app.engine->createScene();
         app.cameraEntity = utils::EntityManager::get().create();
@@ -4902,6 +5287,7 @@ void run(StartupTarget target) {
         }
 
         app.resetCursorIdle(false);
+        log("Main event loop started");
 
         while (!app.closeRequested &&
                !glfwWindowShouldClose(app.slots[0].window) &&
@@ -5004,6 +5390,9 @@ void run(StartupTarget target) {
             if (std::exchange(app.exitFullscreenRequested, false)) {
                 app.exitFullscreen();
             }
+            if (std::exchange(app.displayChangedRequested, false)) {
+                app.handleDisplayChanged();
+            }
             if (!app.pendingDropPath.empty()) {
                 const std::filesystem::path dropped = std::exchange(app.pendingDropPath, {});
                 app.handleDroppedPath(dropped);
@@ -5054,6 +5443,10 @@ void run(StartupTarget target) {
             }
             glfwWaitEventsTimeout(waitSeconds);
         }
+        log(std::string("Main event loop exited (closeRequested=")
+                + (app.closeRequested ? "1" : "0")
+                + ", slot0ShouldClose=" + (glfwWindowShouldClose(app.slots[0].window) ? "1" : "0")
+                + ", slot1ShouldClose=" + (glfwWindowShouldClose(app.slots[1].window) ? "1" : "0") + ")");
     } catch (...) {
         app.destroy();
         glfwTerminate();
@@ -5082,14 +5475,25 @@ int main(int argc, char** argv) {
         return result.success ? 0 : 1;
     }
 
+    platform::installCrashHandlers(epsydoStderrLogPath(), platform::epsydoLogDir(), reportFatalCrash);
+    std::set_terminate(onTerminate);
+    utils::Panic::setPanicHandler(onFilamentPanic, nullptr);
+
+    log(std::string("=== epsydo started (build ") + __DATE__ + " " + __TIME__ + ") ===");
+
     if (options.imagePath.empty()) {
+        logWarn("Startup aborted: no image or folder specified");
+        flushCapturedStderrToLog();
         showUserMessage("No image or folder specified.\nUsage: epsydo <image-or-folder> | install | uninstall", true);
         return 1;
     }
 
     const std::filesystem::path cleanTarget = stripTrailingSeparators(options.imagePath);
+    log("Startup target: " + utf8FromPath(cleanTarget));
     std::error_code fsEc;
     if (!std::filesystem::exists(cleanTarget, fsEc) || fsEc) {
+        logError("Startup target does not exist: " + utf8FromPath(options.imagePath));
+        flushCapturedStderrToLog();
         showUserMessage("Path does not exist: " + utf8FromPath(options.imagePath), true);
         return 1;
     }
@@ -5104,32 +5508,42 @@ int main(int argc, char** argv) {
         probe.setDirectory(cleanTarget);
         target.folderDirs = probe.allDirectories();
         target.folderFiles = probe.allFiles();
+        log("Startup directory indexed: dirs=" + std::to_string(target.folderDirs.size())
+                + ", images=" + std::to_string(target.folderFiles.size()));
         if (target.folderDirs.empty() && target.folderFiles.empty()) {
+            logWarn("Startup directory has no supported images or folders: " + utf8FromPath(cleanTarget));
+            flushCapturedStderrToLog();
             showUserMessage("No supported images or folders found in: " + utf8FromPath(cleanTarget), true);
             return 1;
         }
     } else {
         std::error_code sizeEc;
         if (std::filesystem::file_size(cleanTarget, sizeEc) == 0 && !sizeEc) {
+            logError("Startup image file is empty: " + utf8FromPath(cleanTarget));
+            flushCapturedStderrToLog();
             showUserMessage("Image file is empty: " + utf8FromPath(cleanTarget), true);
             return 1;
         }
         target.image = decodeImageFile(cleanTarget, /*decodeAnimation=*/true);
         if (target.image.pixels == nullptr) {
+            logError("Startup image decode failed: " + utf8FromPath(cleanTarget) + " (" + target.image.error + ")");
+            flushCapturedStderrToLog();
             showUserMessage(target.image.error, true);
             return 1;
         }
     }
 
-    platform::installCrashHandlers(epsydoStderrLogPath(), reportFatalException);
-    std::set_terminate(onTerminate);
-    utils::Panic::setPanicHandler(onFilamentPanic, nullptr);
-
     try {
         run(std::move(target));
     } catch (const std::exception& error) {
-        reportFatalException(error.what());
+        reportFatalException(error.what(), "Unhandled std::exception in main");
+        return 1;
+    } catch (...) {
+        reportFatalException("Unknown exception in main", "Unhandled exception in main");
         return 1;
     }
+
+    flushCapturedStderrToLog();
+    log("=== epsydo exited cleanly ===");
     return 0;
 }

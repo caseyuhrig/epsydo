@@ -73,6 +73,7 @@ rsync -rt --delete \
     --exclude build \
     --exclude build.sh \
     --exclude epsydo.exe \
+    --exclude epsydo.pdb \
     --exclude epsydo.log \
     --exclude epsydo_stderr.log \
     "$HERE/" "$STAGE/source/"
@@ -99,4 +100,7 @@ fi
 "$CMAKE" --build "$STAGE_WIN/build" --config Release < /dev/null
 
 cp "$STAGE/build/Release/epsydo.exe" "$HERE/epsydo.exe"
+if [[ -f "$STAGE/build/Release/epsydo.pdb" ]]; then
+    cp "$STAGE/build/Release/epsydo.pdb" "$HERE/epsydo.pdb"
+fi
 echo "Built: $HERE/epsydo.exe"

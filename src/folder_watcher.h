@@ -19,6 +19,9 @@ public:
     // Starts watching dirPath (restarting only if the directory changed).
     void watch(const std::filesystem::path& dirPath);
 
+    // Signals the watcher thread to exit without blocking on join().
+    void requestStop();
+
     // Stops watching and joins the background thread cleanly.
     void stop();
 

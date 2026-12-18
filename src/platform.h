@@ -129,16 +129,33 @@ struct WindowHostCallbacks {
     std::function<void(int screenX, int screenY)> onContextMenuRequested;
     std::function<void()> onParentFolderRequested;
     std::function<void()> onNeedRender;
+    std::function<void()> onDisplayChanged;
 };
 
 // --- Paths, Arguments, Console, & Crash Handling ---
 std::filesystem::path epsydoHomeDir();
 std::filesystem::path epsydoLogDir();
 std::vector<std::string> commandLineArgs(int argc, char** argv);
+uint32_t currentProcessId();
+uint32_t currentThreadId();
+void setCurrentThreadLowPriority();
+std::string formatLocalTimestamp(bool filenameSafe = false);
+
+struct CrashContext {
+    std::string reason;
+    std::string details;
+    std::filesystem::path dumpPath;
+};
 
 void initConsoleState();
-void installCrashHandlers(const std::filesystem::path& stderrLogPath, void (*onFatalMessage)(const char*));
+void installCrashHandlers(
+        const std::filesystem::path& stderrLogPath,
+        const std::filesystem::path& crashDir,
+        void (*onFatalCrash)(const CrashContext&));
 std::string readCapturedStderr(const std::filesystem::path& stderrLogPath);
+std::string finishStderrCapture(const std::filesystem::path& stderrLogPath);
+std::string captureCurrentStackTrace(int skipFrames = 1);
+std::filesystem::path writeCrashMiniDump(const std::filesystem::path& crashDir, const std::string& baseName);
 
 // Normalizes internal newlines to the platform convention (CRLF on Windows, LF on POSIX)
 // and guarantees a trailing newline when writing to a console. Returns false if no console is attached.
@@ -220,6 +237,7 @@ public:
     void waitVBlank() const;
     void revealFirstWindow(int slotIndex);
     void swapVisibleSlots(int frontSlot, int backSlot);
+    void hideAllSlots();
     void focusSlot(int slotIndex);
     int doubleClickTimeMs() const;
 

@@ -67,7 +67,7 @@ void FolderWatcher::watch(const std::filesystem::path& dirPath) {
 #endif
 }
 
-void FolderWatcher::stop() {
+void FolderWatcher::requestStop() {
 #ifdef _WIN32
     HANDLE stopEv = nullptr;
     HANDLE dirH = nullptr;
@@ -82,6 +82,12 @@ void FolderWatcher::stop() {
     if (dirH != nullptr && dirH != INVALID_HANDLE_VALUE) {
         CancelIoEx(dirH, nullptr);
     }
+#endif
+}
+
+void FolderWatcher::stop() {
+#ifdef _WIN32
+    requestStop();
     if (worker_.joinable()) {
         worker_.join();
     }

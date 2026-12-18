@@ -112,22 +112,33 @@ void ThumbCache::start() {
     if (running_) return;
     running_ = true;
     stopping_ = false;
+    stoppingAtomic_.store(false, std::memory_order_release);
     const unsigned int hw = std::thread::hardware_concurrency();
-    const unsigned int threadCount = std::clamp(hw > 2 ? hw - 1 : 2u, 2u, 8u);
+    // Cap at 4 low-priority workers so thumbnail generation stays fast without starving the UI thread or disk I/O.
+    const unsigned int threadCount = std::clamp(hw > 3 ? hw / 2 : 2u, 2u, 4u);
     workers_.reserve(threadCount);
     for (unsigned int i = 0; i < threadCount; i++) {
         workers_.emplace_back([this]() { workerLoop(); });
     }
 }
 
-void ThumbCache::stop() {
+void ThumbCache::requestStop() {
     {
         const std::lock_guard<std::mutex> lock(mutex_);
         if (!running_) return;
         stopping_ = true;
+        stoppingAtomic_.store(true, std::memory_order_release);
+        workToken_.fetch_add(1, std::memory_order_acq_rel);
         pending_.clear();
+        completed_.clear();
+        completedIndices_.clear();
+        inFlight_.clear();
     }
     cv_.notify_all();
+}
+
+void ThumbCache::stop() {
+    requestStop();
     for (std::thread& worker : workers_) {
         if (worker.joinable()) worker.join();
     }
@@ -139,13 +150,28 @@ void ThumbCache::stop() {
     files_.clear();
     running_ = false;
     stopping_ = false;
+    stoppingAtomic_.store(false, std::memory_order_release);
 }
 
 void ThumbCache::setFolder(const uint64_t folderGeneration, std::vector<std::filesystem::path> files) {
     {
         const std::lock_guard<std::mutex> lock(mutex_);
         folderGeneration_ = folderGeneration;
+        activeGen_.store(folderGeneration, std::memory_order_release);
+        workToken_.fetch_add(1, std::memory_order_acq_rel);
         files_ = std::move(files);
+        pending_.clear();
+        inFlight_.clear();
+        completedIndices_.clear();
+        completed_.clear();
+    }
+    cv_.notify_all();
+}
+
+void ThumbCache::clearPending() {
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        workToken_.fetch_add(1, std::memory_order_acq_rel);
         pending_.clear();
         inFlight_.clear();
         completedIndices_.clear();
@@ -207,11 +233,22 @@ std::filesystem::path ThumbCache::cachePathFor(const std::filesystem::path& sour
     return out;
 }
 
+bool ThumbCache::isCancelled(const uint64_t folderGeneration, const uint64_t workToken) const {
+    return stoppingAtomic_.load(std::memory_order_acquire) ||
+           activeGen_.load(std::memory_order_acquire) != folderGeneration ||
+           workToken_.load(std::memory_order_acquire) != workToken;
+}
+
 CompletedThumb ThumbCache::loadOrGenerate(
-        const uint64_t folderGeneration, const size_t fileIndex, const std::filesystem::path& sourcePath) {
+        const uint64_t folderGeneration, const uint64_t workToken,
+        const size_t fileIndex, const std::filesystem::path& sourcePath) const {
     CompletedThumb result;
     result.folderGeneration = folderGeneration;
     result.fileIndex = fileIndex;
+
+    if (isCancelled(folderGeneration, workToken)) {
+        return result;
+    }
 
     // Folder tiles are synthesized directly in memory (no disk cache entry needed).
     std::error_code dirEc;
@@ -239,10 +276,18 @@ CompletedThumb ThumbCache::loadOrGenerate(
         }
     }
 
+    if (isCancelled(folderGeneration, workToken)) {
+        return result;
+    }
+
     // Slow path: decode source image, SIMD-resize to <= MAX_THUMB_DIM, and persist to disk cache.
     LoadedImage source = decodeImageFile(sourcePath);
     if (source.pixels == nullptr || source.width <= 0 || source.height <= 0) {
         result.failed = true;
+        return result;
+    }
+
+    if (isCancelled(folderGeneration, workToken)) {
         return result;
     }
 
@@ -268,13 +313,17 @@ CompletedThumb ThumbCache::loadOrGenerate(
 
     result.width = dstW;
     result.height = dstH;
-    writePngFileAtomic(thumbPath, result.rgba.data(), dstW, dstH);
+    if (!isCancelled(folderGeneration, workToken)) {
+        writePngFileAtomic(thumbPath, result.rgba.data(), dstW, dstH);
+    }
     return result;
 }
 
 void ThumbCache::workerLoop() {
+    platform::setCurrentThreadLowPriority();
     for (;;) {
         uint64_t jobGen = 0;
+        uint64_t jobToken = 0;
         size_t jobIndex = 0;
         std::filesystem::path jobPath;
 
@@ -284,23 +333,27 @@ void ThumbCache::workerLoop() {
             if (stopping_) return;
 
             jobGen = folderGeneration_;
+            jobToken = workToken_.load(std::memory_order_acquire);
             jobIndex = pending_.front();
             pending_.pop_front();
             if (jobIndex >= files_.size()) continue;
-            if (!inFlight_.insert(jobIndex).second) continue;
+            if (!inFlight_.emplace(jobIndex, jobToken).second) continue;
             jobPath = files_[jobIndex];
         }
 
-        CompletedThumb done = loadOrGenerate(jobGen, jobIndex, jobPath);
+        CompletedThumb done = loadOrGenerate(jobGen, jobToken, jobIndex, jobPath);
 
         {
             const std::lock_guard<std::mutex> lock(mutex_);
-            if (jobGen == folderGeneration_) {
-                inFlight_.erase(jobIndex);
-                if (!stopping_) {
-                    completedIndices_.insert(jobIndex);
-                    completed_.push_back(std::move(done));
-                }
+            if (const auto it = inFlight_.find(jobIndex); it != inFlight_.end() && it->second == jobToken) {
+                inFlight_.erase(it);
+            }
+            if (!stopping_ &&
+                jobGen == folderGeneration_ &&
+                jobToken == workToken_.load(std::memory_order_acquire) &&
+                (done.failed || !done.rgba.empty())) {
+                completedIndices_.insert(jobIndex);
+                completed_.push_back(std::move(done));
             }
         }
     }

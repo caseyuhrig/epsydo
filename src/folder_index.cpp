@@ -109,12 +109,22 @@ FolderIndex::~FolderIndex() {
     stop();
 }
 
-void FolderIndex::stop() {
+bool FolderIndex::isReady() const {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return ready_;
+}
+
+void FolderIndex::requestStop() {
     {
         const std::lock_guard<std::mutex> lock(mutex_);
         stopping_ = true;
     }
+    cancelRequested_.store(true, std::memory_order_relaxed);
     readyCv_.notify_all();
+}
+
+void FolderIndex::stop() {
+    requestStop();
     cancelAndJoinWorker();
 }
 
@@ -240,6 +250,7 @@ void FolderIndex::startScan(
     }
 
     worker_ = std::thread([this, dir, focusFile, initialOrder]() {
+        platform::setCurrentThreadLowPriority();
         std::vector<Entry> found;
         std::vector<Entry> foundDirs;
 

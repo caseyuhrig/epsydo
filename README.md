@@ -115,7 +115,7 @@ You can also **drag and drop** an image file or folder directly onto the window.
 | `Backspace` / `Alt+Up` | Go up one folder | Go up one folder (selects previous subfolder) |
 | `Alt+Enter` / `F11` | Cycle size: 80% fit → Fullscreen → Actual Size | Open selected image in Fullscreen |
 | `B` | Toggle solid black / transparent background | — |
-| `Esc` | Stop slideshow / reset zoom / exit fullscreen | Return to Image View |
+| `Esc` | Stop slideshow / Quit | Return to Image View |
 | `Q` / `Alt+F4` | Quit | Quit |
 
 ### Right-Click Context Menu

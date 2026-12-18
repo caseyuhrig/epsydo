@@ -6,6 +6,7 @@ CMakeUserPresets.json
 *.sw?
 .*.sw?
 /epsydo.exe
+/epsydo.pdb
 /epsydo.log
 /epsydo_stderr.log
 *:Zone.Identifier

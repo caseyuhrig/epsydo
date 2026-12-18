@@ -106,4 +106,8 @@ if(WIN32)
         winmm
     )
     target_link_options(epsydo PRIVATE /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup)
+    if(MSVC)
+        target_compile_options(epsydo PRIVATE /Zi)
+        target_link_options(epsydo PRIVATE /DEBUG:FULL /OPT:REF /OPT:ICF)
+    endif()
 endif()
