@@ -332,6 +332,13 @@ public:
     void setMouseCapture(int slotIndex, bool capture);
     void setSlotPosition(int slotIndex, int x, int y);
     void beginWindowDrag(int slotIndex);
+
+    // Walks OS window Z-order at (screenX, screenY), ignoring excludeHost, and returns the
+    // index into candidates if one of our windows is topmost under the cursor (or -1 if occluded).
+    static int findTopmostHostAtPoint(
+            const std::vector<const WindowHost*>& candidates,
+            const WindowHost* excludeHost,
+            int screenX, int screenY);
     MenuAction showContextMenu(int activeSlot, int screenX, int screenY, const ContextMenuState& state);
 
     bool isMetadataWindowOpen() const;

@@ -3445,6 +3445,45 @@ void WindowHost::beginWindowDrag(const int slotIndex) {
     SendMessageW(hwnd, WM_SYSCOMMAND, SC_MOVE | HTCAPTION, 0);
 }
 
+int WindowHost::findTopmostHostAtPoint(
+        const std::vector<const WindowHost*>& candidates,
+        const WindowHost* excludeHost,
+        const int screenX, const int screenY) {
+    if (candidates.empty()) return -1;
+    const POINT pt{screenX, screenY};
+    for (HWND h = GetTopWindow(nullptr); h != nullptr; h = GetWindow(h, GW_HWNDNEXT)) {
+        if (!IsWindowVisible(h) || IsIconic(h)) continue;
+        if (excludeHost != nullptr && excludeHost->impl_) {
+            const auto& ex = *excludeHost->impl_;
+            if (h == ex.ownerHwnd || h == ex.slots[0].hwnd || h == ex.slots[1].hwnd) {
+                continue;
+            }
+        }
+        // Skip transparent/layered 1x1 helper/owner windows that don't visually cover anything.
+        RECT rc{};
+        if (!GetWindowRect(h, &rc)) continue;
+        if ((rc.right - rc.left) <= 2 || (rc.bottom - rc.top) <= 2) continue;
+        if (!PtInRect(&rc, pt)) continue;
+
+        // Skip cloaked Windows 11 UWP/system windows.
+        DWORD cloaked = 0;
+        if (SUCCEEDED(DwmGetWindowAttribute(h, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked != 0) {
+            continue;
+        }
+
+        for (size_t i = 0; i < candidates.size(); i++) {
+            const WindowHost* cand = candidates[i];
+            if (cand == nullptr || !cand->impl_) continue;
+            if (h == cand->impl_->activeHwnd()) {
+                return static_cast<int>(i);
+            }
+        }
+        // Another application's visible window is directly under the cursor above our candidates.
+        return -1;
+    }
+    return -1;
+}
+
 MenuAction WindowHost::showContextMenu(
         const int activeSlot, const int screenX, const int screenY, const ContextMenuState& s) {
     if (activeSlot < 0 || activeSlot >= 2) return MenuAction::None;

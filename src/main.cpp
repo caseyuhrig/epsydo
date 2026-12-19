@@ -931,6 +931,14 @@ struct PendingTearOff {
     FolderSortOrder sortOrder = FolderSortOrder::LastModified;
 };
 
+struct PendingDock {
+    ViewerApp* source = nullptr;
+    ViewerApp* target = nullptr;
+    int targetClientX = 0;
+    int targetClientY = 0;
+    bool continueDragging = false;
+};
+
 struct SharedRuntime {
     filament::Engine* engine = nullptr;
     filament::Material* imageMaterial = nullptr;
@@ -955,6 +963,7 @@ struct SharedRuntime {
     std::vector<std::unique_ptr<ViewerApp>> windows;
     std::unique_ptr<ViewerApp> spareWindow;
     std::optional<PendingTearOff> pendingTearOff;
+    std::optional<PendingDock> pendingDock;
 
     void initEngineAndMaterials() {
         engine = filament::Engine::Builder()
@@ -1234,6 +1243,8 @@ struct ViewerApp {
     int tearOffDragGrabY = 20;
     int tearOffLastWinX = INT32_MIN;
     int tearOffLastWinY = INT32_MIN;
+    ViewerApp* tearOffSourceWindow = nullptr;
+    bool tearOffLeftSourceTabBar = true;
     bool modalActive = false;
     ModalDialogState modalState;
     ModalDialogLayout modalLayout;
@@ -6909,26 +6920,51 @@ void onCursorPos(GLFWwindow* window, const double xpos, const double ypos) {
 
     if (app->thumbnailMode) {
         if (app->tabDragging) {
-            if (glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) != GLFW_PRESS) {
+            if (!platform::isPrimaryMouseButtonDown()) {
                 app->cancelTabDrag();
                 return;
             }
             const float mx = static_cast<float>(xpos);
             const float my = static_cast<float>(ypos);
 
-            // Dragging the only tab moves the whole window (just like Chrome / Windows 11 Explorer).
+            // Dragging the only tab moves the whole window; when another Explorer window is open,
+            // use our live drag loop so hovering over another window's tab bar snaps it right in!
             if (app->explorerTabs.size() <= 1) {
                 if (std::hypot(mx - app->tabDragStartX, my - app->tabDragStartY) > 6.0f) {
+                    const int grabX = std::clamp(static_cast<int>(std::lround(app->tabDragStartX)), 12,
+                            std::max(12, app->active().viewportWidth - 12));
+                    const int grabY = std::clamp(static_cast<int>(std::lround(app->tabDragStartY)), 8, 44);
                     app->cancelTabDrag();
-                    app->windowHost.beginWindowDrag(app->activeSlot);
+                    if (app->shared != nullptr && app->shared->windows.size() > 1) {
+                        app->tearOffDragActive = true;
+                        app->tearOffDragGrabX = grabX;
+                        app->tearOffDragGrabY = grabY;
+                        app->tearOffSourceWindow = nullptr;
+                        app->tearOffLeftSourceTabBar = true;
+                        app->tearOffLastWinX = INT32_MIN;
+                        app->tearOffLastWinY = INT32_MIN;
+                    } else {
+                        app->windowHost.beginWindowDrag(app->activeSlot);
+                    }
                 }
                 return;
             }
 
             const float dpi = std::max(1.0f, app->explorerRegions.dpiScale);
+            const UiRect& tb = app->explorerRegions.titleBar;
+            // If this tab just snapped in from slightly below/above the tab bar and the cursor
+            // moves into the tab bar interior, re-anchor tabDragStartY so entering from an edge
+            // never immediately re-triggers tear-off.
+            if ((app->tabDragStartY < tb.y0 || app->tabDragStartY > tb.y1) &&
+                my >= tb.y0 && my <= tb.y1) {
+                app->tabDragStartY = my;
+            }
             const float dy = my - app->tabDragStartY;
+            const bool movingIntoBar =
+                    (app->tabDragStartY > tb.y1 && dy < 0.0f) ||
+                    (app->tabDragStartY < tb.y0 && dy > 0.0f);
             const bool pulledOffTabBar =
-                    (std::abs(dy) >= std::round(10.0f * dpi)) ||
+                    (!movingIntoBar && std::abs(dy) >= std::round(10.0f * dpi)) ||
                     (mx < -std::round(10.0f * dpi)) ||
                     (mx > static_cast<float>(app->active().viewportWidth) + std::round(10.0f * dpi));
             if (pulledOffTabBar) {
@@ -7142,6 +7178,189 @@ void onDrop(GLFWwindow* window, const int pathCount, const char** paths) {
     }
 }
 
+bool tryFindDockTarget(
+        ViewerApp& dragging,
+        const int screenX, const int screenY,
+        ViewerApp*& outTarget,
+        int& outClientX, int& outClientY) {
+    outTarget = nullptr;
+    if (!dragging.thumbnailMode || dragging.explorerTabs.size() != 1 ||
+        dragging.shared == nullptr || dragging.shared->windows.size() <= 1) {
+        return false;
+    }
+
+    // Hysteresis: right after tearing a tab off its source window, require the pointer to leave
+    // that source window's tab strip once before allowing it to snap right back into the same window.
+    if (!dragging.tearOffLeftSourceTabBar && dragging.tearOffSourceWindow != nullptr) {
+        ViewerApp* src = nullptr;
+        for (const auto& wp : dragging.shared->windows) {
+            if (wp.get() == dragging.tearOffSourceWindow && !wp->closeRequested) {
+                src = wp.get();
+                break;
+            }
+        }
+        if (src == nullptr) {
+            dragging.tearOffSourceWindow = nullptr;
+            dragging.tearOffLeftSourceTabBar = true;
+        } else {
+            int sx = 0, sy = 0;
+            if (!src->windowHost.screenToClient(src->activeSlot, screenX, screenY, sx, sy)) {
+                dragging.tearOffLeftSourceTabBar = true;
+            } else {
+                const float dpi = std::max(1.0f, src->explorerRegions.dpiScale);
+                const UiRect& tb = src->explorerRegions.titleBar;
+                const bool stillNearSrcBar = tb.valid() &&
+                        sx >= tb.x0 - std::round(14.0f * dpi) &&
+                        sx <= tb.x1 + std::round(14.0f * dpi) &&
+                        sy >= tb.y0 - std::round(14.0f * dpi) &&
+                        sy <= tb.y1 + std::round(18.0f * dpi);
+                if (!stillNearSrcBar) {
+                    dragging.tearOffLeftSourceTabBar = true;
+                }
+            }
+        }
+    }
+
+    std::vector<ViewerApp*> candApps;
+    std::vector<const platform::WindowHost*> candHosts;
+    candApps.reserve(dragging.shared->windows.size());
+    candHosts.reserve(dragging.shared->windows.size());
+    for (const auto& wp : dragging.shared->windows) {
+        if (!wp || wp.get() == &dragging || wp->closeRequested || !wp->shown) continue;
+        if (!wp->thumbnailMode || !wp->explorerChromeVisible || wp->modalActive) continue;
+        if (!wp->explorerRegions.titleBar.valid()) continue;
+        candApps.push_back(wp.get());
+        candHosts.push_back(&wp->windowHost);
+    }
+    if (candHosts.empty()) return false;
+
+    const int topIdx = platform::WindowHost::findTopmostHostAtPoint(
+            candHosts, &dragging.windowHost, screenX, screenY);
+    if (topIdx < 0 || static_cast<size_t>(topIdx) >= candApps.size()) return false;
+
+    ViewerApp* target = candApps[static_cast<size_t>(topIdx)];
+    if (target == dragging.tearOffSourceWindow && !dragging.tearOffLeftSourceTabBar) {
+        return false;
+    }
+
+    int tx = 0, ty = 0;
+    if (!target->windowHost.screenToClient(target->activeSlot, screenX, screenY, tx, ty)) {
+        return false;
+    }
+    const float dpi = std::max(1.0f, target->explorerRegions.dpiScale);
+    const UiRect& tb = target->explorerRegions.titleBar;
+    const float rightLimit = target->explorerRegions.btnMinimize.valid()
+            ? target->explorerRegions.btnMinimize.x0
+            : tb.x1;
+    const bool inTabDropBox =
+            tx >= tb.x0 && tx <= rightLimit &&
+            ty >= tb.y0 - std::round(4.0f * dpi) &&
+            ty <= tb.y1 + std::round(8.0f * dpi);
+    if (!inTabDropBox) return false;
+
+    outTarget = target;
+    outClientX = tx;
+    outClientY = ty;
+    return true;
+}
+
+void dockWindowIntoTarget(SharedRuntime& shared, PendingDock&& req) {
+    ViewerApp* src = nullptr;
+    ViewerApp* target = nullptr;
+    for (const auto& wp : shared.windows) {
+        if (wp.get() == req.source && !wp->closeRequested) src = wp.get();
+        if (wp.get() == req.target && !wp->closeRequested) target = wp.get();
+    }
+    if (src == nullptr || target == nullptr || src == target) return;
+    if (!src->thumbnailMode || !target->thumbnailMode || src->explorerTabs.size() != 1) return;
+
+    src->syncActiveTabState(src->activeFolderPath());
+    target->syncActiveTabState(target->activeFolderPath());
+
+    // Find the exact tab insertion index based on the cursor's X position in the target tab bar.
+    size_t insertIdx = target->explorerTabs.size();
+    for (size_t i = 0; i < target->explorerRegions.tabRects.size() && i < target->explorerTabs.size(); i++) {
+        const UiRect& tr = target->explorerRegions.tabRects[i];
+        if (static_cast<float>(req.targetClientX) < (tr.x0 + tr.x1) * 0.5f) {
+            insertIdx = i;
+            break;
+        }
+    }
+
+    const ExplorerTab movingTab = src->explorerTabs[0];
+    target->explorerTabs.insert(
+            target->explorerTabs.begin() + static_cast<std::ptrdiff_t>(insertIdx),
+            movingTab);
+    target->activeTabIndex = insertIdx;
+
+    // 0ms GPU thumbnail transfer from the docked window straight into the target window!
+    if (src->thumbArrayTexture != nullptr && target->thumbArrayTexture != nullptr &&
+        src->thumbMaterialInstance != nullptr && target->thumbMaterialInstance != nullptr) {
+        std::swap(target->thumbArrayTexture, src->thumbArrayTexture);
+        filament::TextureSampler sampler(
+                filament::TextureSampler::MinFilter::LINEAR,
+                filament::TextureSampler::MagFilter::LINEAR,
+                filament::TextureSampler::WrapMode::CLAMP_TO_EDGE);
+        target->thumbMaterialInstance->setParameter("thumbs", target->thumbArrayTexture, sampler);
+        src->thumbMaterialInstance->setParameter("thumbs", src->thumbArrayTexture, sampler);
+
+        target->thumbFolderGen++;
+        target->thumbFiles = std::move(src->thumbFiles);
+        target->thumbFilenamesUtf8 = std::move(src->thumbFilenamesUtf8);
+        target->thumbDirCount = src->thumbDirCount;
+        target->thumbSelected = src->thumbSelected;
+        target->thumbScrollY = src->thumbScrollY;
+        target->thumbGpuSlots = src->thumbGpuSlots;
+        for (auto& gs : target->thumbGpuSlots) {
+            if (gs.occupied) gs.folderGeneration = target->thumbFolderGen;
+        }
+        target->thumbFileToSlot = std::move(src->thumbFileToSlot);
+        target->thumbFailedIndices = std::move(src->thumbFailedIndices);
+        target->thumbLruTick = src->thumbLruTick;
+
+        src->thumbGpuSlots = {};
+        src->thumbFileToSlot.clear();
+        src->thumbFailedIndices.clear();
+    }
+
+    target->pendingAsyncTabReload = false;
+    target->folderIndex.setDirectory(movingTab.directory);
+    target->folderWatcher.watch(movingTab.directory);
+    target->thumbCache.setFolder(target->thumbFolderGen, target->thumbFiles);
+    target->updateWindowTitle(movingTab.directory);
+
+    // Hide the merged source window immediately and mark it to close cleanly this tick.
+    src->tearOffDragActive = false;
+    src->tabDragging = false;
+    src->windowHost.setMouseCapture(src->activeSlot, false);
+    src->windowHost.hideAllSlots();
+    src->closeRequested = true;
+
+    // Bring target window to front and present the newly snapped-in tab atomically.
+    target->windowHost.focusSlot(target->activeSlot);
+    target->explorerFocused = true;
+    const int fbW = target->active().viewportWidth;
+    const int fbH = target->active().viewportHeight;
+    target->updateSlotLayout(target->active(), fbW, fbH);
+    target->renderSlot(target->active(), /*waitForPresent=*/true, /*revealIfFirst=*/false);
+
+    // If the user is still holding the mouse button down, seamlessly continue dragging the tab
+    // inside the target tab bar so they can slide it left/right or pull it right back out!
+    if (req.continueDragging && platform::isPrimaryMouseButtonDown() &&
+        insertIdx < target->explorerRegions.tabRects.size()) {
+        const UiRect& tabR = target->explorerRegions.tabRects[insertIdx];
+        target->tabDragging = true;
+        target->tabDragIndex = insertIdx;
+        target->tabDragStartX = static_cast<float>(req.targetClientX);
+        target->tabDragStartY = static_cast<float>(req.targetClientY);
+        target->tabDragGrabOffsetX = std::clamp(
+                static_cast<float>(req.targetClientX) - tabR.x0, 16.0f, 180.0f);
+        target->tabDragOffsetX = 0.0f;
+        target->windowHost.setMouseCapture(target->activeSlot, true);
+    }
+    log("Docked window into target tab bar at index " + std::to_string(insertIdx));
+}
+
 std::unique_ptr<ViewerApp> createWindowApp(
         SharedRuntime& shared,
         const WindowRect& initialRect,
@@ -7209,6 +7428,18 @@ std::unique_ptr<ViewerApp> createWindowApp(
         if (app.resizePendingPresent || sizeChanged || (isFinal && app.needsRender)) {
             app.renderSlot(app.active(), /*waitForPresent=*/isFinal);
             app.lastResizePresentTime = std::chrono::steady_clock::now();
+        }
+        // If a 1-tab window was dragged by its empty titlebar and dropped onto another window's
+        // tab strip, snap it in as a tab!
+        if (isFinal && app.thumbnailMode && app.explorerTabs.size() == 1 &&
+            app.shared != nullptr && app.shared->windows.size() > 1) {
+            int cx = 0, cy = 0;
+            ViewerApp* target = nullptr;
+            int tx = 0, ty = 0;
+            if (platform::cursorScreenPos(cx, cy) &&
+                tryFindDockTarget(app, cx, cy, target, tx, ty)) {
+                app.shared->pendingDock = PendingDock{&app, target, tx, ty, /*continueDragging=*/false};
+            }
         }
     };
     app.windowHost.initOwner(initialRect, std::move(hostCallbacks));
@@ -7429,6 +7660,8 @@ void spawnTornOffWindow(SharedRuntime& shared, PendingTearOff&& req) {
         win.tearOffDragActive = true;
         win.tearOffDragGrabX = req.grabX;
         win.tearOffDragGrabY = req.grabY;
+        win.tearOffSourceWindow = src;
+        win.tearOffLeftSourceTabBar = false;
     }
     // Reveal + UpdateWindow FIRST, then present directly into the visible HWND so Windows DWM
     // latches the full rendered frame immediately (never a hollow border until mouse release).
@@ -7685,18 +7918,30 @@ void tickWindowApp(ViewerApp& app) {
         app.advanceAnimationIfDue();
         app.advanceSlideshowIfDue();
     }
+    if (app.tabDragging && !platform::isPrimaryMouseButtonDown()) {
+        app.cancelTabDrag();
+    }
     if (app.tearOffDragActive) {
         if (!platform::isPrimaryMouseButtonDown()) {
             app.tearOffDragActive = false;
+            app.tearOffSourceWindow = nullptr;
+            app.tearOffLeftSourceTabBar = true;
         } else {
             int cx = 0, cy = 0;
             if (platform::cursorScreenPos(cx, cy)) {
-                const int nx = cx - app.tearOffDragGrabX;
-                const int ny = cy - app.tearOffDragGrabY;
-                if (nx != app.tearOffLastWinX || ny != app.tearOffLastWinY) {
-                    app.windowHost.setSlotPosition(app.activeSlot, nx, ny);
-                    app.tearOffLastWinX = nx;
-                    app.tearOffLastWinY = ny;
+                ViewerApp* dockTarget = nullptr;
+                int tx = 0, ty = 0;
+                if (tryFindDockTarget(app, cx, cy, dockTarget, tx, ty)) {
+                    app.tearOffDragActive = false;
+                    app.shared->pendingDock = PendingDock{&app, dockTarget, tx, ty, /*continueDragging=*/true};
+                } else {
+                    const int nx = cx - app.tearOffDragGrabX;
+                    const int ny = cy - app.tearOffDragGrabY;
+                    if (nx != app.tearOffLastWinX || ny != app.tearOffLastWinY) {
+                        app.windowHost.setSlotPosition(app.activeSlot, nx, ny);
+                        app.tearOffLastWinX = nx;
+                        app.tearOffLastWinY = ny;
+                    }
                 }
             }
         }
@@ -7842,6 +8087,10 @@ void run(StartupTarget target) {
                 PendingTearOff req = std::exchange(shared.pendingTearOff, std::nullopt).value();
                 spawnTornOffWindow(shared, std::move(req));
             }
+            if (shared.pendingDock.has_value()) {
+                PendingDock req = std::exchange(shared.pendingDock, std::nullopt).value();
+                dockWindowIntoTarget(shared, std::move(req));
+            }
             double waitSeconds = 0.05;
             for (size_t i = 0; i < shared.windows.size(); ) {
                 ViewerApp& w = *shared.windows[i];
@@ -7871,7 +8120,7 @@ void run(StartupTarget target) {
                 i++;
             }
             if (shared.windows.empty()) break;
-            if (shared.pendingTearOff.has_value()) continue;
+            if (shared.pendingTearOff.has_value() || shared.pendingDock.has_value()) continue;
 
             // Quietly pre-warm one hidden spare Explorer window whenever any window has 2+ tabs
             // and the UI is idle, so tearing off a tab opens in ~5ms with zero creation stall.
