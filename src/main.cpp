@@ -863,6 +863,7 @@ struct ThumbGpuSlot {
     bool occupied = false;
     uint64_t folderGeneration = 0;
     size_t fileIndex = 0;
+    std::string pathKey;
     int width = 0;
     int height = 0;
     bool bottomIsLight = false;
@@ -3143,22 +3144,33 @@ struct ViewerApp {
                 slotIdx = existing->second;
             } else {
                 bool foundFree = false;
-                uint64_t oldestTick = UINT64_MAX;
-                uint32_t oldestSlot = 0;
+                uint64_t oldestInactiveTick = UINT64_MAX;
+                uint32_t oldestInactiveSlot = 0;
+                bool hasInactive = false;
+                uint64_t oldestActiveTick = UINT64_MAX;
+                uint32_t oldestActiveSlot = 0;
                 for (uint32_t i = 0; i < THUMB_DYNAMIC_SLOTS; i++) {
-                    if (!thumbGpuSlots[i].occupied || thumbGpuSlots[i].folderGeneration != thumbFolderGen) {
+                    if (!thumbGpuSlots[i].occupied) {
                         slotIdx = i;
                         foundFree = true;
                         break;
                     }
-                    if (thumbGpuSlots[i].lastUsedTick < oldestTick) {
-                        oldestTick = thumbGpuSlots[i].lastUsedTick;
-                        oldestSlot = i;
+                    if (thumbGpuSlots[i].folderGeneration != thumbFolderGen) {
+                        if (thumbGpuSlots[i].lastUsedTick < oldestInactiveTick) {
+                            oldestInactiveTick = thumbGpuSlots[i].lastUsedTick;
+                            oldestInactiveSlot = i;
+                            hasInactive = true;
+                        }
+                    } else if (thumbGpuSlots[i].lastUsedTick < oldestActiveTick) {
+                        oldestActiveTick = thumbGpuSlots[i].lastUsedTick;
+                        oldestActiveSlot = i;
                     }
                 }
                 if (!foundFree) {
-                    slotIdx = oldestSlot;
-                    thumbFileToSlot.erase(thumbGpuSlots[slotIdx].fileIndex);
+                    slotIdx = hasInactive ? oldestInactiveSlot : oldestActiveSlot;
+                    if (thumbGpuSlots[slotIdx].folderGeneration == thumbFolderGen) {
+                        thumbFileToSlot.erase(thumbGpuSlots[slotIdx].fileIndex);
+                    }
                 }
             }
 
@@ -3167,6 +3179,7 @@ struct ViewerApp {
             gpuSlot.occupied = true;
             gpuSlot.folderGeneration = thumbFolderGen;
             gpuSlot.fileIndex = done.fileIndex;
+            gpuSlot.pathKey = (done.fileIndex < thumbFiles.size()) ? utf8FromPath(thumbFiles[done.fileIndex]) : std::string{};
             gpuSlot.width = done.width;
             gpuSlot.height = done.height;
             gpuSlot.bottomIsLight = done.bottomIsLight;
@@ -4148,13 +4161,13 @@ struct ViewerApp {
         for (auto& o : others) combined.push_back(std::move(o));
 
         if (combined != thumbFiles || newDirCount != thumbDirCount) {
-            // Preserve already-uploaded GPU thumbnail layers across re-sorts/updates so
-            // Thumbnail View stays instant with zero flicker or re-decode.
+            // Keep all 1022 GPU thumbnail slots warm across tabs & folder navigation (path-keyed LRU)
+            // so switching back and forth between tabs or Back/Forward is 0ms with zero redraw.
             std::unordered_map<std::string, uint32_t> pathToSlot;
-            pathToSlot.reserve(thumbFileToSlot.size());
-            for (const auto& [oldIdx, slotIdx] : thumbFileToSlot) {
-                if (oldIdx < thumbFiles.size() && thumbGpuSlots[slotIdx].occupied) {
-                    pathToSlot[utf8FromPath(thumbFiles[oldIdx])] = slotIdx;
+            pathToSlot.reserve(256);
+            for (uint32_t i = 0; i < THUMB_DYNAMIC_SLOTS; i++) {
+                if (thumbGpuSlots[i].occupied && !thumbGpuSlots[i].pathKey.empty()) {
+                    pathToSlot[thumbGpuSlots[i].pathKey] = i;
                 }
             }
             std::unordered_set<std::string> failedPaths;
@@ -4172,23 +4185,17 @@ struct ViewerApp {
             thumbFileToSlot.clear();
             thumbFailedIndices.clear();
 
-            std::array<bool, THUMB_GPU_SLOTS> slotKept{};
             for (size_t newIdx = 0; newIdx < thumbFiles.size(); newIdx++) {
                 const std::string key = utf8FromPath(thumbFiles[newIdx]);
                 if (const auto it = pathToSlot.find(key); it != pathToSlot.end()) {
                     const uint32_t slotIdx = it->second;
-                    slotKept[slotIdx] = true;
                     thumbGpuSlots[slotIdx].folderGeneration = thumbFolderGen;
                     thumbGpuSlots[slotIdx].fileIndex = newIdx;
+                    thumbGpuSlots[slotIdx].lastUsedTick = ++thumbLruTick;
                     thumbFileToSlot[newIdx] = slotIdx;
                 }
                 if (failedPaths.find(key) != failedPaths.end()) {
                     thumbFailedIndices.insert(newIdx);
-                }
-            }
-            for (uint32_t i = 0; i < THUMB_DYNAMIC_SLOTS; i++) {
-                if (!slotKept[i]) {
-                    thumbGpuSlots[i].occupied = false;
                 }
             }
             thumbCache.setFolder(thumbFolderGen, thumbFiles);
@@ -4906,7 +4913,7 @@ struct ViewerApp {
         const std::optional<std::filesystem::path> focus = tab.selectedPath.empty()
                 ? std::nullopt
                 : std::optional<std::filesystem::path>(tab.selectedPath);
-        navigateThumbnailDirectory(tab.directory, focus, false, tab.scrollY, /*maxPreloadMs=*/120);
+        navigateThumbnailDirectory(tab.directory, focus, false, tab.scrollY, /*maxPreloadMs=*/450);
     }
 
     void closeExplorerTab(const size_t idx, const int maxPreloadMs = 380) {
@@ -5073,6 +5080,13 @@ struct ViewerApp {
                 break;
             case ExplorerActionId::NavRefresh:
                 if (!activeFolderPath().empty()) {
+                    // Invalidate cached GPU slots for the current folder so manual Refresh reloads changed files.
+                    for (const auto& [idx, slotIdx] : thumbFileToSlot) {
+                        thumbGpuSlots[slotIdx].occupied = false;
+                        thumbGpuSlots[slotIdx].pathKey.clear();
+                    }
+                    thumbFileToSlot.clear();
+                    thumbFailedIndices.clear();
                     navigateThumbnailDirectory(activeFolderPath(), std::nullopt, false);
                     showToast("Refreshed");
                 }
@@ -7878,6 +7892,12 @@ void tickWindowApp(ViewerApp& app) {
     }
     if (std::exchange(app.refreshFolderRequested, false)) {
         if (!app.activeFolderPath().empty()) {
+            for (const auto& [idx, slotIdx] : app.thumbFileToSlot) {
+                app.thumbGpuSlots[slotIdx].occupied = false;
+                app.thumbGpuSlots[slotIdx].pathKey.clear();
+            }
+            app.thumbFileToSlot.clear();
+            app.thumbFailedIndices.clear();
             app.navigateThumbnailDirectory(app.activeFolderPath(), std::nullopt, false);
             app.showToast("Refreshed");
         }
