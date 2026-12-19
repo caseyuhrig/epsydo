@@ -88,6 +88,23 @@ std::vector<uint8_t> resizeRgbaSrgb(
 // Writes RGBA8 pixels to a PNG file atomically (via temporary file + rename).
 bool writePngFileAtomic(const std::filesystem::path& targetPath, const uint8_t* rgba, int width, int height);
 
+// Shared video extension classifier (used by ffmpeg thumbnailer and Filter -> Videos only).
+bool isSupportedVideoExtension(const std::filesystem::path& filePath);
+
+// Dual 128-bit perceptual difference hash (horizontal + vertical dHash) for visual similarity / near-duplicates.
+struct PerceptualHash {
+    uint64_t hBits = 0;
+    uint64_t vBits = 0;
+    bool valid = false;
+};
+
+PerceptualHash computePerceptualDHash(const uint8_t* rgba, int width, int height);
+int perceptualHashDistance(const PerceptualHash& a, const PerceptualHash& b);
+
+// Returns a 9-bit dominant color mask for an RGBA image:
+//   bit 0=Red, 1=Orange, 2=Yellow, 3=Green, 4=Cyan, 5=Blue, 6=Purple, 7=Dark, 8=Light.
+uint16_t computeDominantColorMask(const uint8_t* rgba, int width, int height);
+
 // Reads image dimensions and channel count from headers without full pixel decode.
 bool probeImageDimensions(const std::filesystem::path& filePath, int& width, int& height, int& channels);
 

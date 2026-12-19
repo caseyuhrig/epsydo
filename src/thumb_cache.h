@@ -19,6 +19,7 @@ struct CompletedThumb {
     std::vector<uint8_t> rgba;
     bool bottomIsLight = false;
     bool isFullFrameThumb = false;
+    uint16_t colorMask = 0;
     bool failed = false;
 };
 

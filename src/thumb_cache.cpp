@@ -12,18 +12,6 @@
 
 namespace {
 
-bool isSupportedVideoExtension(const std::filesystem::path& p) {
-    std::string ext = p.extension().string();
-    for (char& ch : ext) {
-        if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
-    }
-    return ext == ".mp4" || ext == ".m4v" || ext == ".mov" || ext == ".mkv" ||
-           ext == ".webm" || ext == ".avi" || ext == ".wmv" || ext == ".flv" ||
-           ext == ".mpg" || ext == ".mpeg" || ext == ".ts" || ext == ".m2ts" ||
-           ext == ".mts" || ext == ".3gp" || ext == ".ogv" || ext == ".vob" ||
-           ext == ".asf" || ext == ".rmvb" || ext == ".divx";
-}
-
 bool isOpaqueFullFrameThumbnail(const uint8_t* rgba, const int w, const int h) {
     if (rgba == nullptr || w < 8 || h < 8) return false;
     auto alphaAt = [&](const int x, const int y) -> uint8_t {
@@ -333,6 +321,8 @@ CompletedThumb ThumbCache::loadOrGenerate(
         if (!result.rgba.empty() && result.width > 0 && result.height > 0) {
             result.bottomIsLight = computeBottomStripIsLight(
                     result.rgba.data(), result.width, result.height, bgR, bgG, bgB);
+            result.colorMask = computeDominantColorMask(
+                    result.rgba.data(), result.width, result.height);
         }
     };
 

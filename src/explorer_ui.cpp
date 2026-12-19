@@ -339,6 +339,15 @@ ExplorerRegions computeExplorerRegions(
             r.addressBar.x1 - pillPad - searchW, addrCy - pillH * 0.5f,
             r.addressBar.x1 - pillPad, addrCy + pillH * 0.5f
         };
+        if (!state.searchQuery.empty()) {
+            const float clrSz = dip(22.0f, r.dpiScale);
+            r.searchClearRect = {
+                r.searchPill.x1 - dip(5.0f, r.dpiScale) - clrSz,
+                addrCy - clrSz * 0.5f,
+                r.searchPill.x1 - dip(5.0f, r.dpiScale),
+                addrCy + clrSz * 0.5f
+            };
+        }
     }
     const float addrPillRight = showSearch ? (r.searchPill.x0 - dip(8.0f, r.dpiScale)) : (r.addressBar.x1 - pillPad);
     r.addressPill = {
@@ -412,8 +421,14 @@ ExplorerRegions computeExplorerRegions(
             state.openDropdown == ExplorerDropdownKind::Sort, true, true);
     addCmd(ExplorerActionId::CmdViewMenu, "View", state.galleryMode ? 0xF0E2 : 0xE80A,
             state.openDropdown == ExplorerDropdownKind::View, true, true);
+    addCmd(ExplorerActionId::CmdFilterMenu, "Filter", 0xE71C,
+            state.openDropdown == ExplorerDropdownKind::Filter ||
+            state.filterType != ExplorerFilterType::All ||
+            state.filterOrient != ExplorerOrientationFilter::Any ||
+            state.filterColor != 0,
+            true, true);
     addCmd(ExplorerActionId::CmdToolsMenu, "Tools", 0xE90F,
-            state.openDropdown == ExplorerDropdownKind::Tools, true, true);
+            state.openDropdown == ExplorerDropdownKind::Tools || state.similarReviewActive, true, true);
 
     // Right-aligned "Minimal (N)" toggle button.
     const std::string minLabel = "Minimal (N)";
@@ -429,11 +444,12 @@ ExplorerRegions computeExplorerRegions(
         });
     }
 
-    // Active Win11 toolbar dropdown menu layout (anchored beneath Sort / View / Tools).
+    // Active Win11 toolbar dropdown menu layout (anchored beneath Sort / View / Filter / Tools).
     if (state.openDropdown != ExplorerDropdownKind::None) {
         ExplorerActionId anchorAct = ExplorerActionId::None;
         if (state.openDropdown == ExplorerDropdownKind::Sort) anchorAct = ExplorerActionId::CmdSortMenu;
         else if (state.openDropdown == ExplorerDropdownKind::View) anchorAct = ExplorerActionId::CmdViewMenu;
+        else if (state.openDropdown == ExplorerDropdownKind::Filter) anchorAct = ExplorerActionId::CmdFilterMenu;
         else if (state.openDropdown == ExplorerDropdownKind::Tools) anchorAct = ExplorerActionId::CmdToolsMenu;
 
         UiRect anchorRect{};
@@ -447,10 +463,13 @@ ExplorerRegions computeExplorerRegions(
             auto pushItem = [&](const ExplorerMenuAction act, const std::string& label,
                                 const std::string& shortcut, const bool checked,
                                 const bool radio, const bool enabled = true) {
-                r.dropdownItems.push_back({act, label, shortcut, {}, false, checked, radio, enabled});
+                r.dropdownItems.push_back({act, label, shortcut, {}, false, false, checked, radio, enabled});
             };
             auto pushSep = [&]() {
-                r.dropdownItems.push_back({ExplorerMenuAction::None, {}, {}, {}, true, false, false, false});
+                r.dropdownItems.push_back({ExplorerMenuAction::None, {}, {}, {}, true, false, false, false, false});
+            };
+            auto pushColorRow = [&]() {
+                r.dropdownItems.push_back({ExplorerMenuAction::None, "Dominant color", {}, {}, false, true, false, false, true});
             };
 
             if (state.openDropdown == ExplorerDropdownKind::Sort) {
@@ -469,8 +488,30 @@ ExplorerRegions computeExplorerRegions(
                 pushItem(ExplorerMenuAction::ToggleFilenames, "Filenames", "C", state.captionsVisible, false);
                 pushItem(ExplorerMenuAction::ToggleFavoritesOnly, "Favorites only", "F", state.favoritesOnly, false);
                 pushItem(ExplorerMenuAction::ToggleMinimalMode, "Minimal mode", "N", !state.chromeVisible, false);
+            } else if (state.openDropdown == ExplorerDropdownKind::Filter) {
+                pushItem(ExplorerMenuAction::FilterTypeAll, "All items", "", state.filterType == ExplorerFilterType::All, true);
+                pushItem(ExplorerMenuAction::FilterTypeImages, "Images only", "", state.filterType == ExplorerFilterType::Images, true);
+                pushItem(ExplorerMenuAction::FilterTypeVideos, "Videos only", "", state.filterType == ExplorerFilterType::Videos, true);
+                pushItem(ExplorerMenuAction::FilterTypeAnimated, "Animated (GIF / WebP)", "", state.filterType == ExplorerFilterType::Animated, true);
+                pushItem(ExplorerMenuAction::FilterTypeFolders, "Folders only", "", state.filterType == ExplorerFilterType::Folders, true);
+                pushSep();
+                pushItem(ExplorerMenuAction::FilterOrientAny, "Any orientation", "", state.filterOrient == ExplorerOrientationFilter::Any, true);
+                pushItem(ExplorerMenuAction::FilterOrientLandscape, "Landscape", "", state.filterOrient == ExplorerOrientationFilter::Landscape, true);
+                pushItem(ExplorerMenuAction::FilterOrientPortrait, "Portrait", "", state.filterOrient == ExplorerOrientationFilter::Portrait, true);
+                pushItem(ExplorerMenuAction::FilterOrientSquare, "Square", "", state.filterOrient == ExplorerOrientationFilter::Square, true);
+                pushSep();
+                pushColorRow();
+                pushSep();
+                pushItem(ExplorerMenuAction::FilterClearAll, "Clear all filters", "Esc", false, false, state.hasActiveFilter());
             } else if (state.openDropdown == ExplorerDropdownKind::Tools) {
+                pushItem(ExplorerMenuAction::ToolFindSimilar, "Find visually similar...", "", state.similarReviewActive, false, state.canDedupe);
+                if (state.similarReviewActive && state.similarLowerResCount > 0) {
+                    pushItem(ExplorerMenuAction::ToolRecycleSimilarLowerRes,
+                            "Recycle lower-res copies (" + std::to_string(state.similarLowerResCount) + ")...",
+                            "", false, false, true);
+                }
                 pushItem(ExplorerMenuAction::ToolExactDuplicates, "Find exact duplicates...", "", false, false, state.canDedupe);
+                pushSep();
                 pushItem(ExplorerMenuAction::ToolMoveFavorites, "Move favorites...", "M", false, false, state.hasFolderFavorites);
             }
 
@@ -478,15 +519,18 @@ ExplorerRegions computeExplorerRegions(
             const float padOuter = dip(5.0f, s);
             const float itemH = dip(30.0f, s);
             const float sepH = dip(9.0f, s);
+            const float colorRowH = dip(52.0f, s);
             const float leftMarkW = dip(26.0f, s);
             const float rightPad = dip(14.0f, s);
             const float shortcutGap = dip(24.0f, s);
 
-            float menuW = dip(196.0f, s);
+            float menuW = dip(state.openDropdown == ExplorerDropdownKind::Filter ? 256.0f : 196.0f, s);
             float totalH = padOuter * 2.0f;
             for (const auto& it : r.dropdownItems) {
                 if (it.isSeparator) {
                     totalH += sepH;
+                } else if (it.isColorRow) {
+                    totalH += colorRowH;
                 } else {
                     totalH += itemH;
                     const float lw = font.measureWidth(it.label, UiFontSize::Regular);
@@ -510,6 +554,21 @@ ExplorerRegions computeExplorerRegions(
                 if (it.isSeparator) {
                     it.rect = {r.dropdownRect.x0 + dip(10.0f, s), iy, r.dropdownRect.x1 - dip(10.0f, s), iy + sepH};
                     iy += sepH;
+                } else if (it.isColorRow) {
+                    it.rect = {r.dropdownRect.x0 + padOuter, iy, r.dropdownRect.x1 - padOuter, iy + colorRowH};
+                    // Layout 10 circular color swatches (Any + 9 color buckets) cleanly inside the row.
+                    constexpr int kSwatches = 10;
+                    const float swSz = dip(18.0f, s);
+                    const float innerX0 = it.rect.x0 + dip(10.0f, s);
+                    const float innerW = std::max(swSz * kSwatches, it.rect.width() - dip(20.0f, s));
+                    const float step = (innerW - swSz) / static_cast<float>(kSwatches - 1);
+                    const float sy0 = it.rect.y0 + dip(24.0f, s);
+                    r.dropdownColorRects.resize(kSwatches);
+                    for (int c = 0; c < kSwatches; c++) {
+                        const float sx = std::round(innerX0 + static_cast<float>(c) * step);
+                        r.dropdownColorRects[static_cast<size_t>(c)] = {sx, sy0, sx + swSz, sy0 + swSz};
+                    }
+                    iy += colorRowH;
                 } else {
                     it.rect = {r.dropdownRect.x0 + padOuter, iy, r.dropdownRect.x1 - padOuter, iy + itemH};
                     iy += itemH;
@@ -615,19 +674,25 @@ ExplorerHitResult hitTestExplorerUi(
     // Active toolbar dropdown menu takes top hit-test priority.
     if (state.openDropdown != ExplorerDropdownKind::None && r.dropdownRect.valid()) {
         if (r.dropdownRect.contains(px, py)) {
+            for (size_t c = 0; c < r.dropdownColorRects.size(); c++) {
+                if (r.dropdownColorRects[c].valid() && r.dropdownColorRects[c].contains(px, py)) {
+                    return {ExplorerActionId::DropdownColorSwatch, static_cast<int>(c), 0};
+                }
+            }
             for (size_t i = 0; i < r.dropdownItems.size(); i++) {
                 const auto& it = r.dropdownItems[i];
-                if (!it.isSeparator && it.enabled && it.rect.contains(px, py)) {
+                if (!it.isSeparator && !it.isColorRow && it.enabled && it.rect.contains(px, py)) {
                     return {ExplorerActionId::DropdownItem, static_cast<int>(i), 0};
                 }
             }
             return {ExplorerActionId::DropdownBackdrop, -1, 0};
         }
-        // Still allow hovering/clicking the Sort / View / Tools toolbar triggers to switch or toggle menus.
+        // Still allow hovering/clicking the Sort / View / Filter / Tools toolbar triggers to switch or toggle menus.
         for (size_t i = 0; i < r.commandButtons.size(); i++) {
             const auto& b = r.commandButtons[i];
             if ((b.action == ExplorerActionId::CmdSortMenu ||
                  b.action == ExplorerActionId::CmdViewMenu ||
+                 b.action == ExplorerActionId::CmdFilterMenu ||
                  b.action == ExplorerActionId::CmdToolsMenu) &&
                 b.rect.contains(px, py)) {
                 return {b.action, static_cast<int>(i), 0};
@@ -662,6 +727,12 @@ ExplorerHitResult hitTestExplorerUi(
         if (r.breadcrumbRects[i].valid() && r.breadcrumbRects[i].contains(px, py)) {
             return {ExplorerActionId::BreadcrumbClick, static_cast<int>(i), 0};
         }
+    }
+    if (r.searchClearRect.valid() && r.searchClearRect.contains(px, py)) {
+        return {ExplorerActionId::SearchClear, -1, 0};
+    }
+    if (r.searchPill.valid() && r.searchPill.contains(px, py)) {
+        return {ExplorerActionId::SearchBoxClick, -1, 0};
     }
 
     // Command bar.
@@ -982,22 +1053,62 @@ void buildExplorerUiMesh(
             }
         }
 
-        // Placeholder Search box (non-functioning visual placeholder as requested).
+        // Live Instant Filter Search box (Ctrl+F or click to filter current folder at 60fps).
         if (r.searchPill.valid()) {
+            const ThemeColor pillBorder = state.searchFocused ? theme.accent : theme.addressPillBorder;
             mb.rect(r.searchPill, theme.addressPillBg, pillRad);
-            mb.rect(r.searchPill, theme.addressPillBorder, pillRad, 1.0f);
-            const std::string placeholder = font.truncateToWidth(
-                    "Search " + (state.activeFolderName.empty() ? "folder" : state.activeFolderName),
-                    UiFontSize::Regular, std::max(0.0f, r.searchPill.width() - dip(38.0f, s)));
-            mb.text(font, placeholder, UiFontSize::Regular,
-                    r.searchPill.x0 + dip(11.0f, s), r.searchPill.y0, r.searchPill.height(),
-                    true, theme.textSecondary, &r.searchPill);
-            const float scx = r.searchPill.x1 - dip(16.0f, s);
-            const float scy = (r.searchPill.y0 + r.searchPill.y1) * 0.5f;
-            if (font.hasIconFont()) {
-                mb.iconGlyph(font, 0xE721, dip(13.5f, s), scx, scy, theme.iconMuted);
+            mb.rect(r.searchPill, pillBorder, pillRad, state.searchFocused ? std::max(1.2f, dip(1.4f, s)) : 1.0f);
+
+            const float textX = r.searchPill.x0 + dip(11.0f, s);
+            const float textRight = r.searchPill.x1 - dip(30.0f, s);
+            const UiRect textClip{textX, r.searchPill.y0 + 1.0f, std::max(textX, textRight), r.searchPill.y1 - 1.0f};
+
+            if (state.searchQuery.empty() && !state.searchFocused) {
+                const std::string placeholder = font.truncateToWidth(
+                        "Filter " + (state.activeFolderName.empty() ? "folder" : state.activeFolderName) + " (Ctrl+F)",
+                        UiFontSize::Regular, std::max(0.0f, textRight - textX));
+                mb.text(font, placeholder, UiFontSize::Regular,
+                        textX, r.searchPill.y0, r.searchPill.height(),
+                        true, theme.textSecondary, &textClip);
             } else {
-                mb.drawMagnifier(scx, scy, dip(6.0f, s), stroke12, theme.iconMuted);
+                const std::string prefix = state.searchQuery.substr(0, std::min(state.searchCaretPos, state.searchQuery.size()));
+                const float caretAdvance = font.measureWidth(prefix, UiFontSize::Regular);
+                const float availW = std::max(1.0f, textRight - textX);
+                const float scrollX = (caretAdvance > availW - dip(4.0f, s)) ? (caretAdvance - (availW - dip(4.0f, s))) : 0.0f;
+                if (!state.searchQuery.empty()) {
+                    mb.text(font, state.searchQuery, UiFontSize::Regular,
+                            textX - scrollX, r.searchPill.y0, r.searchPill.height(),
+                            true, theme.textPrimary, &textClip);
+                } else {
+                    const std::string hint = font.truncateToWidth("Type to filter...", UiFontSize::Regular, availW);
+                    mb.text(font, hint, UiFontSize::Regular,
+                            textX, r.searchPill.y0, r.searchPill.height(),
+                            true, theme.textSecondary, &textClip);
+                }
+                if (state.searchFocused && state.searchCaretVisible) {
+                    const float caretX = std::clamp(textX + caretAdvance - scrollX, textX, textRight);
+                    const float caretH = std::min(r.searchPill.height() - dip(10.0f, s), font.lineHeight(UiFontSize::Regular));
+                    const float caretY0 = (r.searchPill.y0 + r.searchPill.y1 - caretH) * 0.5f;
+                    mb.rect(caretX, caretY0, caretX + std::max(1.2f, dip(1.4f, s)), caretY0 + caretH, theme.textPrimary);
+                }
+            }
+
+            if (r.searchClearRect.valid()) {
+                const bool clrHov = (state.hovered.action == ExplorerActionId::SearchClear);
+                if (clrHov) {
+                    mb.rect(r.searchClearRect, theme.itemHover, dip(4.0f, s));
+                }
+                const float xcx = (r.searchClearRect.x0 + r.searchClearRect.x1) * 0.5f;
+                const float xcy = (r.searchClearRect.y0 + r.searchClearRect.y1) * 0.5f;
+                mb.drawCloseX(xcx, xcy, dip(4.0f, s), stroke12, clrHov ? theme.textPrimary : theme.iconMuted);
+            } else {
+                const float scx = r.searchPill.x1 - dip(16.0f, s);
+                const float scy = (r.searchPill.y0 + r.searchPill.y1) * 0.5f;
+                if (font.hasIconFont()) {
+                    mb.iconGlyph(font, 0xE721, dip(13.5f, s), scx, scy, state.searchFocused ? theme.accent : theme.iconMuted);
+                } else {
+                    mb.drawMagnifier(scx, scy, dip(6.0f, s), stroke12, state.searchFocused ? theme.accent : theme.iconMuted);
+                }
             }
         }
 
@@ -1238,6 +1349,44 @@ void buildExplorerUiMesh(
             if (it.isSeparator) {
                 const float sy = std::round((it.rect.y0 + it.rect.y1) * 0.5f);
                 mb.rect(it.rect.x0, sy, it.rect.x1, sy + 1.0f, theme.separator);
+                continue;
+            }
+            if (it.isColorRow) {
+                mb.text(font, it.label, UiFontSize::Small,
+                        it.rect.x0 + dip(10.0f, s), it.rect.y0 + dip(4.0f, s), dip(16.0f, s), false,
+                        theme.textSecondary, &it.rect);
+                static constexpr ThemeColor kSwatchColors[10] = {
+                    {0, 0, 0, 0},          // 0: Any (ring)
+                    {234, 67, 67, 255},    // 1: Red
+                    {244, 146, 48, 255},   // 2: Orange
+                    {242, 206, 56, 255},   // 3: Yellow
+                    {64, 196, 92, 255},    // 4: Green
+                    {48, 196, 214, 255},   // 5: Cyan
+                    {66, 135, 245, 255},   // 6: Blue
+                    {174, 106, 238, 255},  // 7: Purple
+                    {38, 40, 46, 255},     // 8: Dark
+                    {236, 238, 242, 255},  // 9: Light
+                };
+                for (size_t c = 0; c < r.dropdownColorRects.size() && c < 10; c++) {
+                    const UiRect& sr = r.dropdownColorRects[c];
+                    if (!sr.valid()) continue;
+                    const float rad = sr.width() * 0.5f;
+                    const bool isSel = (state.filterColor == static_cast<int>(c));
+                    const bool isHov = (state.hovered.action == ExplorerActionId::DropdownColorSwatch &&
+                                        state.hovered.index == static_cast<int>(c));
+                    if (c == 0) {
+                        // "Any" swatch: clean hollow ring + subtle diagonal slash.
+                        mb.rect(sr, isSel ? theme.accent : theme.iconMuted, rad, std::max(1.3f, dip(1.5f, s)));
+                        const float pad = dip(4.2f, s);
+                        mb.line(sr.x0 + pad, sr.y1 - pad, sr.x1 - pad, sr.y0 + pad,
+                                std::max(1.2f, dip(1.3f, s)), isSel ? theme.accent : theme.iconMuted);
+                    } else {
+                        mb.rect(sr, kSwatchColors[c], rad);
+                        const ThemeColor rim = isSel ? ThemeColor{255, 255, 255, 255}
+                                : (isHov ? ThemeColor{215, 218, 224, 220} : ThemeColor{255, 255, 255, 45});
+                        mb.rect(sr, rim, rad, isSel ? std::max(1.8f, dip(2.0f, s)) : 1.0f);
+                    }
+                }
                 continue;
             }
             const bool hov = it.enabled &&

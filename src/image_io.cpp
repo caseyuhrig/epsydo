@@ -14,6 +14,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -581,4 +583,155 @@ std::optional<std::string> inflateZlibBytes(const uint8_t* data, const size_t si
     std::string result(inflated, static_cast<size_t>(outLen));
     stbi_image_free(inflated);
     return result;
+}
+
+bool isSupportedVideoExtension(const std::filesystem::path& p) {
+    std::string ext = p.extension().string();
+    for (char& ch : ext) {
+        if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+    }
+    return ext == ".mp4" || ext == ".m4v" || ext == ".mov" || ext == ".mkv" ||
+           ext == ".webm" || ext == ".avi" || ext == ".wmv" || ext == ".flv" ||
+           ext == ".mpg" || ext == ".mpeg" || ext == ".ts" || ext == ".m2ts" ||
+           ext == ".mts" || ext == ".3gp" || ext == ".ogv" || ext == ".vob" ||
+           ext == ".asf" || ext == ".rmvb" || ext == ".divx";
+}
+
+PerceptualHash computePerceptualDHash(const uint8_t* rgba, const int width, const int height) {
+    PerceptualHash out;
+    if (rgba == nullptr || width < 4 || height < 4) return out;
+
+    auto sampleGrid = [&](const int gw, const int gh, std::vector<float>& gray) {
+        gray.assign(static_cast<size_t>(gw) * static_cast<size_t>(gh), 0.0f);
+        for (int gy = 0; gy < gh; gy++) {
+            const int y0 = (gy * height) / gh;
+            const int y1 = std::max(y0 + 1, ((gy + 1) * height) / gh);
+            const int stepY = std::max(1, (y1 - y0) / 8);
+            for (int gx = 0; gx < gw; gx++) {
+                const int x0 = (gx * width) / gw;
+                const int x1 = std::max(x0 + 1, ((gx + 1) * width) / gw);
+                const int stepX = std::max(1, (x1 - x0) / 8);
+                double sum = 0.0;
+                int cnt = 0;
+                for (int y = y0; y < y1; y += stepY) {
+                    const size_t rowOff = static_cast<size_t>(y) * static_cast<size_t>(width) * 4u;
+                    for (int x = x0; x < x1; x += stepX) {
+                        const size_t o = rowOff + static_cast<size_t>(x) * 4u;
+                        const double a = static_cast<double>(rgba[o + 3]) / 255.0;
+                        const double r = rgba[o + 0] * a;
+                        const double g = rgba[o + 1] * a;
+                        const double b = rgba[o + 2] * a;
+                        sum += 0.299 * r + 0.587 * g + 0.114 * b;
+                        cnt++;
+                    }
+                }
+                gray[static_cast<size_t>(gy) * static_cast<size_t>(gw) + static_cast<size_t>(gx)] =
+                        cnt > 0 ? static_cast<float>(sum / static_cast<double>(cnt)) : 0.0f;
+            }
+        }
+    };
+
+    std::vector<float> hGrid;
+    sampleGrid(9, 8, hGrid);
+    uint64_t hBits = 0;
+    int bit = 0;
+    for (int y = 0; y < 8; y++) {
+        for (int x = 0; x < 8; x++) {
+            if (hGrid[static_cast<size_t>(y) * 9u + static_cast<size_t>(x + 1)] >
+                hGrid[static_cast<size_t>(y) * 9u + static_cast<size_t>(x)]) {
+                hBits |= (1ULL << bit);
+            }
+            bit++;
+        }
+    }
+
+    std::vector<float> vGrid;
+    sampleGrid(8, 9, vGrid);
+    uint64_t vBits = 0;
+    bit = 0;
+    for (int y = 0; y < 8; y++) {
+        for (int x = 0; x < 8; x++) {
+            if (vGrid[static_cast<size_t>(y + 1) * 8u + static_cast<size_t>(x)] >
+                vGrid[static_cast<size_t>(y) * 8u + static_cast<size_t>(x)]) {
+                vBits |= (1ULL << bit);
+            }
+            bit++;
+        }
+    }
+
+    out.hBits = hBits;
+    out.vBits = vBits;
+    out.valid = true;
+    return out;
+}
+
+int perceptualHashDistance(const PerceptualHash& a, const PerceptualHash& b) {
+    if (!a.valid || !b.valid) return 128;
+    return static_cast<int>(std::popcount(a.hBits ^ b.hBits) + std::popcount(a.vBits ^ b.vBits));
+}
+
+uint16_t computeDominantColorMask(const uint8_t* rgba, const int width, const int height) {
+    if (rgba == nullptr || width <= 0 || height <= 0) return 0;
+
+    int counts[9] = {};  // 0:Red, 1:Orange, 2:Yellow, 3:Green, 4:Cyan, 5:Blue, 6:Purple, 7:Dark, 8:Light
+    int total = 0;
+
+    const int stepX = std::max(1, width / 20);
+    const int stepY = std::max(1, height / 20);
+    for (int y = 0; y < height; y += stepY) {
+        const size_t rowOff = static_cast<size_t>(y) * static_cast<size_t>(width) * 4u;
+        for (int x = 0; x < width; x += stepX) {
+            const size_t o = rowOff + static_cast<size_t>(x) * 4u;
+            if (rgba[o + 3] < 100) continue;
+            const float r = static_cast<float>(rgba[o + 0]) / 255.0f;
+            const float g = static_cast<float>(rgba[o + 1]) / 255.0f;
+            const float b = static_cast<float>(rgba[o + 2]) / 255.0f;
+            const float maxC = std::max({r, g, b});
+            const float minC = std::min({r, g, b});
+            const float delta = maxC - minC;
+            const float sat = (maxC > 1e-4f) ? (delta / maxC) : 0.0f;
+            const float val = maxC;
+
+            total++;
+            if (val < 0.22f) {
+                counts[7]++;  // Dark
+            } else if (sat < 0.17f) {
+                if (val >= 0.76f) counts[8]++;  // Light
+                else if (val <= 0.34f) counts[7]++;
+            } else {
+                float hue = 0.0f;
+                if (delta > 1e-5f) {
+                    if (maxC == r) hue = 60.0f * std::fmod((g - b) / delta, 6.0f);
+                    else if (maxC == g) hue = 60.0f * ((b - r) / delta + 2.0f);
+                    else hue = 60.0f * ((r - g) / delta + 4.0f);
+                    if (hue < 0.0f) hue += 360.0f;
+                }
+                if (hue < 18.0f || hue >= 342.0f) counts[0]++;       // Red
+                else if (hue < 42.0f) counts[1]++;                   // Orange
+                else if (hue < 68.0f) counts[2]++;                   // Yellow
+                else if (hue < 162.0f) counts[3]++;                  // Green
+                else if (hue < 202.0f) counts[4]++;                  // Cyan
+                else if (hue < 258.0f) counts[5]++;                  // Blue
+                else counts[6]++;                                    // Purple/Pink
+            }
+        }
+    }
+
+    if (total == 0) return 0;
+    uint16_t mask = 0;
+    int topChromaIdx = -1;
+    int topChromaCount = 0;
+    for (int i = 0; i < 9; i++) {
+        if (counts[i] * 100 >= total * 12) {
+            mask |= static_cast<uint16_t>(1u << i);
+        }
+        if (i < 7 && counts[i] > topChromaCount) {
+            topChromaCount = counts[i];
+            topChromaIdx = i;
+        }
+    }
+    if (topChromaIdx >= 0 && topChromaCount * 100 >= total * 6) {
+        mask |= static_cast<uint16_t>(1u << topChromaIdx);
+    }
+    return mask;
 }

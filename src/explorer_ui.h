@@ -80,7 +80,23 @@ enum class ExplorerDropdownKind {
     None,
     Sort,
     View,
+    Filter,
     Tools,
+};
+
+enum class ExplorerFilterType {
+    All,
+    Images,
+    Videos,
+    Animated,
+    Folders,
+};
+
+enum class ExplorerOrientationFilter {
+    Any,
+    Landscape,
+    Portrait,
+    Square,
 };
 
 enum class ExplorerMenuAction {
@@ -97,7 +113,19 @@ enum class ExplorerMenuAction {
     ToggleFilenames,
     ToggleFavoritesOnly,
     ToggleMinimalMode,
+    FilterTypeAll,
+    FilterTypeImages,
+    FilterTypeVideos,
+    FilterTypeAnimated,
+    FilterTypeFolders,
+    FilterOrientAny,
+    FilterOrientLandscape,
+    FilterOrientPortrait,
+    FilterOrientSquare,
+    FilterClearAll,
     ToolExactDuplicates,
+    ToolFindSimilar,
+    ToolRecycleSimilarLowerRes,
     ToolMoveFavorites,
 };
 
@@ -114,11 +142,14 @@ enum class ExplorerActionId {
     NavUp,
     NavRefresh,
     BreadcrumbClick,
+    SearchBoxClick,
+    SearchClear,
     CmdNewFolder,
     CmdRename,
     CmdDelete,
     CmdSortMenu,
     CmdViewMenu,
+    CmdFilterMenu,
     CmdToolsMenu,
     CmdToggleSort,
     CmdThumbSmaller,
@@ -128,6 +159,7 @@ enum class ExplorerActionId {
     CmdCheckDuplicates,
     CmdToggleChrome,
     DropdownItem,
+    DropdownColorSwatch,
     DropdownBackdrop,
     DropdownDismiss,
     NavTreeToggleExpand,
@@ -178,6 +210,7 @@ struct ExplorerRegions {
     UiRect addressPill;
     std::vector<UiRect> breadcrumbRects;
     UiRect searchPill;
+    UiRect searchClearRect;
 
     struct CmdButton {
         ExplorerActionId action = ExplorerActionId::None;
@@ -197,12 +230,14 @@ struct ExplorerRegions {
         std::string shortcut;
         UiRect rect;
         bool isSeparator = false;
+        bool isColorRow = false;
         bool checked = false;
         bool radio = false;
         bool enabled = true;
     };
     UiRect dropdownRect;
     std::vector<DropdownItem> dropdownItems;
+    std::vector<UiRect> dropdownColorRects;
 
     float navRowHeight = 28.0f;
     float navMaxScrollY = 0.0f;
@@ -236,7 +271,25 @@ struct ExplorerUiState {
     int sortOrder = 0;  // 0 = Modified, 1 = Name
     int thumbCellSize = 216;
     ExplorerDropdownKind openDropdown = ExplorerDropdownKind::None;
+    ExplorerFilterType filterType = ExplorerFilterType::All;
+    ExplorerOrientationFilter filterOrient = ExplorerOrientationFilter::Any;
+    int filterColor = 0;  // 0 = Any, 1..9 = Red, Orange, Yellow, Green, Cyan, Blue, Purple, Dark, Light
+    bool similarReviewActive = false;
+    size_t similarLowerResCount = 0;
+    std::string searchQuery;
+    bool searchFocused = false;
+    size_t searchCaretPos = 0;
+    bool searchCaretVisible = true;
     int navPaneWidthDip = 232;
+
+    bool hasActiveFilter() const {
+        return !searchQuery.empty() ||
+               favoritesOnly ||
+               filterType != ExplorerFilterType::All ||
+               filterOrient != ExplorerOrientationFilter::Any ||
+               filterColor != 0 ||
+               similarReviewActive;
+    }
     float navScrollY = 0.0f;
     bool navScrollbarDragging = false;
     double gridScrollY = 0.0;
