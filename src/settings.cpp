@@ -43,7 +43,7 @@ AppSettings SettingsStore::load() {
             else s.sortOrder = 0;
         } else if (key == "thumb_cell_size") {
             const int parsed = std::atoi(val.c_str());
-            if (parsed >= 96 && parsed <= 384) s.thumbCellSize = parsed;
+            if (parsed >= 96 && parsed <= 512) s.thumbCellSize = parsed;
         } else if (key == "view_size_mode") {
             if (val == "fullscreen" || val == "1") s.viewSizeMode = 1;
             else if (val == "actual" || val == "2") s.viewSizeMode = 2;
@@ -83,7 +83,7 @@ bool SettingsStore::save(const AppSettings& s) {
         std::ofstream out(tmpPath, std::ios::binary | std::ios::trunc);
         if (!out) return false;
         out << "sort_order=" << (s.sortOrder == 1 ? "name" : "last_modified") << "\n";
-        out << "thumb_cell_size=" << std::clamp(s.thumbCellSize, 96, 384) << "\n";
+        out << "thumb_cell_size=" << std::clamp(s.thumbCellSize, 96, 512) << "\n";
         out << "view_size_mode="
             << (s.viewSizeMode == 1 ? "fullscreen" : (s.viewSizeMode == 2 ? "actual" : "fit80")) << "\n";
         out << "black_background=" << (s.blackBackground ? "1" : "0") << "\n";

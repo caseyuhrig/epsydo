@@ -5,12 +5,47 @@
 #include "platform.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <string>
 
 namespace {
+
+const std::array<float, 256>& srgbToLinearLut() {
+    static const std::array<float, 256> lut = []() {
+        std::array<float, 256> t{};
+        for (int i = 0; i < 256; i++) {
+            const float s = static_cast<float>(i) / 255.0f;
+            t[static_cast<size_t>(i)] = (s <= 0.04045f)
+                    ? (s / 12.92f)
+                    : std::pow((s + 0.055f) / 1.055f, 2.4f);
+        }
+        return t;
+    }();
+    return lut;
+}
+
+const std::array<uint8_t, 4096>& linearToSrgbLut() {
+    static const std::array<uint8_t, 4096> lut = []() {
+        std::array<uint8_t, 4096> t{};
+        for (int i = 0; i < 4096; i++) {
+            const float lin = static_cast<float>(i) / 4095.0f;
+            const float s = (lin <= 0.0031308f)
+                    ? (lin * 12.92f)
+                    : (1.055f * std::pow(lin, 1.0f / 2.4f) - 0.055f);
+            t[static_cast<size_t>(i)] = static_cast<uint8_t>(std::clamp(std::lround(s * 255.0f), 0l, 255l));
+        }
+        return t;
+    }();
+    return lut;
+}
+
+inline uint8_t linearToSrgbByte(const float lin, const std::array<uint8_t, 4096>& lut) {
+    const int idx = static_cast<int>(std::clamp(lin, 0.0f, 1.0f) * 4095.0f + 0.5f);
+    return lut[static_cast<size_t>(std::clamp(idx, 0, 4095))];
+}
 
 bool isOpaqueFullFrameThumbnail(const uint8_t* rgba, const int w, const int h) {
     if (rgba == nullptr || w < 8 || h < 8) return false;
@@ -274,6 +309,114 @@ bool ThumbCache::hasPendingWork() const {
     return !pending_.empty() || !inFlight_.empty() || !completed_.empty();
 }
 
+std::vector<ThumbMipLevel> ThumbCache::buildMipChain(
+        const uint8_t* rgba, const int width, const int height, const bool opaqueEdgeClamp) {
+    std::vector<ThumbMipLevel> chain;
+    if (rgba == nullptr || width <= 0 || height <= 0 ||
+        width > MAX_THUMB_DIM || height > MAX_THUMB_DIM) {
+        return chain;
+    }
+
+    constexpr int kAlign = 1 << (THUMB_MIP_LEVELS - 1);  // 8
+    // Pad right/bottom to next multiple of 8 plus one extra 8px block (capped at MAX_THUMB_DIM)
+    // so bilinear taps at every mip level (up to level 3, scale 8) stay inside clean data.
+    const int padW = std::min(MAX_THUMB_DIM, ((width + kAlign - 1) & ~(kAlign - 1)) + kAlign);
+    const int padH = std::min(MAX_THUMB_DIM, ((height + kAlign - 1) & ~(kAlign - 1)) + kAlign);
+
+    chain.reserve(THUMB_MIP_LEVELS);
+    ThumbMipLevel base;
+    base.width = padW;
+    base.height = padH;
+    base.rgba.resize(static_cast<size_t>(padW) * static_cast<size_t>(padH) * 4u, 0);
+
+    const size_t srcRowBytes = static_cast<size_t>(width) * 4u;
+    const size_t dstRowBytes = static_cast<size_t>(padW) * 4u;
+    for (int y = 0; y < height; y++) {
+        uint8_t* dstRow = base.rgba.data() + static_cast<size_t>(y) * dstRowBytes;
+        const uint8_t* srcRow = rgba + static_cast<size_t>(y) * srcRowBytes;
+        std::memcpy(dstRow, srcRow, srcRowBytes);
+        if (opaqueEdgeClamp && padW > width) {
+            const uint8_t* edgePx = srcRow + static_cast<size_t>(width - 1) * 4u;
+            for (int x = width; x < padW; x++) {
+                std::memcpy(dstRow + static_cast<size_t>(x) * 4u, edgePx, 4u);
+            }
+        }
+    }
+    if (opaqueEdgeClamp && padH > height) {
+        const uint8_t* lastRow = base.rgba.data() + static_cast<size_t>(height - 1) * dstRowBytes;
+        for (int y = height; y < padH; y++) {
+            std::memcpy(base.rgba.data() + static_cast<size_t>(y) * dstRowBytes, lastRow, dstRowBytes);
+        }
+    }
+    chain.push_back(std::move(base));
+
+    const auto& toLin = srgbToLinearLut();
+    const auto& toSrgb = linearToSrgbLut();
+
+    for (uint8_t level = 1; level < THUMB_MIP_LEVELS; level++) {
+        const ThumbMipLevel& prev = chain.back();
+        const int dstW = std::max(1, prev.width / 2);
+        const int dstH = std::max(1, prev.height / 2);
+        ThumbMipLevel next;
+        next.width = dstW;
+        next.height = dstH;
+        next.rgba.resize(static_cast<size_t>(dstW) * static_cast<size_t>(dstH) * 4u, 0);
+
+        const uint8_t* src = prev.rgba.data();
+        uint8_t* dst = next.rgba.data();
+        const int pw = prev.width;
+        const int ph = prev.height;
+
+        for (int y = 0; y < dstH; y++) {
+            const int sy0 = y * 2;
+            const int sy1 = std::min(sy0 + 1, ph - 1);
+            const size_t row0 = static_cast<size_t>(sy0) * static_cast<size_t>(pw) * 4u;
+            const size_t row1 = static_cast<size_t>(sy1) * static_cast<size_t>(pw) * 4u;
+            const size_t dRow = static_cast<size_t>(y) * static_cast<size_t>(dstW) * 4u;
+
+            for (int x = 0; x < dstW; x++) {
+                const int sx0 = x * 2;
+                const int sx1 = std::min(sx0 + 1, pw - 1);
+                const uint8_t* p00 = src + row0 + static_cast<size_t>(sx0) * 4u;
+                const uint8_t* p10 = src + row0 + static_cast<size_t>(sx1) * 4u;
+                const uint8_t* p01 = src + row1 + static_cast<size_t>(sx0) * 4u;
+                const uint8_t* p11 = src + row1 + static_cast<size_t>(sx1) * 4u;
+                uint8_t* out = dst + dRow + static_cast<size_t>(x) * 4u;
+
+                if (opaqueEdgeClamp) {
+                    const float r = 0.25f * (toLin[p00[0]] + toLin[p10[0]] + toLin[p01[0]] + toLin[p11[0]]);
+                    const float g = 0.25f * (toLin[p00[1]] + toLin[p10[1]] + toLin[p01[1]] + toLin[p11[1]]);
+                    const float b = 0.25f * (toLin[p00[2]] + toLin[p10[2]] + toLin[p01[2]] + toLin[p11[2]]);
+                    out[0] = linearToSrgbByte(r, toSrgb);
+                    out[1] = linearToSrgbByte(g, toSrgb);
+                    out[2] = linearToSrgbByte(b, toSrgb);
+                    out[3] = 255;
+                } else {
+                    const float a00 = static_cast<float>(p00[3]) * (1.0f / 255.0f);
+                    const float a10 = static_cast<float>(p10[3]) * (1.0f / 255.0f);
+                    const float a01 = static_cast<float>(p01[3]) * (1.0f / 255.0f);
+                    const float a11 = static_cast<float>(p11[3]) * (1.0f / 255.0f);
+                    const float sumA = a00 + a10 + a01 + a11;
+                    if (sumA > 1e-6f) {
+                        const float invA = 1.0f / sumA;
+                        const float r = (toLin[p00[0]] * a00 + toLin[p10[0]] * a10 + toLin[p01[0]] * a01 + toLin[p11[0]] * a11) * invA;
+                        const float g = (toLin[p00[1]] * a00 + toLin[p10[1]] * a10 + toLin[p01[1]] * a01 + toLin[p11[1]] * a11) * invA;
+                        const float b = (toLin[p00[2]] * a00 + toLin[p10[2]] * a10 + toLin[p01[2]] * a01 + toLin[p11[2]] * a11) * invA;
+                        out[0] = linearToSrgbByte(r, toSrgb);
+                        out[1] = linearToSrgbByte(g, toSrgb);
+                        out[2] = linearToSrgbByte(b, toSrgb);
+                        out[3] = static_cast<uint8_t>(std::clamp(std::lround(sumA * 0.25f * 255.0f), 0l, 255l));
+                    } else {
+                        out[0] = out[1] = out[2] = out[3] = 0;
+                    }
+                }
+            }
+        }
+        chain.push_back(std::move(next));
+    }
+    return chain;
+}
+
 std::filesystem::path ThumbCache::cachePathFor(const std::filesystem::path& sourcePath) {
     const std::filesystem::path full = resolveFullPath(sourcePath);
     std::filesystem::path out = platform::epsydoHomeDir() / "thumbs";
@@ -290,7 +433,7 @@ std::filesystem::path ThumbCache::cachePathFor(const std::filesystem::path& sour
 
     std::string filename = sanitizeComponentUtf8(utf8FromPath(full.filename()));
     if (filename.empty()) filename = "image";
-    out /= pathFromUtf8(filename + ".thumb.png");
+    out /= pathFromUtf8(filename + ".thumb512.png");
     return out;
 }
 
@@ -323,6 +466,8 @@ CompletedThumb ThumbCache::loadOrGenerate(
                     result.rgba.data(), result.width, result.height, bgR, bgG, bgB);
             result.colorMask = computeDominantColorMask(
                     result.rgba.data(), result.width, result.height);
+            result.mips = buildMipChain(
+                    result.rgba.data(), result.width, result.height, result.isFullFrameThumb);
         }
     };
 
@@ -483,6 +628,7 @@ CompletedThumb ThumbCache::loadOrGenerate(
     return result;
     } catch (...) {
         result.rgba.clear();
+        result.mips.clear();
         result.width = 0;
         result.height = 0;
         result.failed = true;
@@ -521,6 +667,9 @@ void ThumbCache::workerLoop() {
             done.fileIndex = jobIndex;
             done.failed = true;
         }
+        // Release the unpadded staging buffer once mip levels are built so queued thumbnails stay lean.
+        done.rgba.clear();
+        done.rgba.shrink_to_fit();
 
         {
             const std::lock_guard<std::mutex> lock(mutex_);
@@ -530,7 +679,7 @@ void ThumbCache::workerLoop() {
             if (!stopping_ &&
                 jobGen == folderGeneration_ &&
                 jobToken == workToken_.load(std::memory_order_acquire) &&
-                (done.failed || !done.rgba.empty())) {
+                (done.failed || !done.mips.empty())) {
                 completedIndices_.insert(jobIndex);
                 completed_.push_back(std::move(done));
             }

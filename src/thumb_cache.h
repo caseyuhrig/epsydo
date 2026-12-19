@@ -11,12 +11,19 @@
 #include <unordered_set>
 #include <vector>
 
+struct ThumbMipLevel {
+    int width = 0;
+    int height = 0;
+    std::vector<uint8_t> rgba;
+};
+
 struct CompletedThumb {
     uint64_t folderGeneration = 0;
     size_t fileIndex = 0;
     int width = 0;
     int height = 0;
     std::vector<uint8_t> rgba;
+    std::vector<ThumbMipLevel> mips;
     bool bottomIsLight = false;
     bool isFullFrameThumb = false;
     uint16_t colorMask = 0;
@@ -24,10 +31,16 @@ struct CompletedThumb {
 };
 
 // Multi-threaded SIMD-accelerated thumbnail loader and disk cache.
-// Stores generated PNG thumbnails under ~/.epsydo/thumbs/<path>/<filename>.thumb.png.
+// Stores generated PNG thumbnails under ~/.epsydo/thumbs/<path>/<filename>.thumb512.png.
 class ThumbCache {
 public:
-    static constexpr int MAX_THUMB_DIM = 256;
+    static constexpr int MAX_THUMB_DIM = 512;
+    static constexpr uint8_t THUMB_MIP_LEVELS = 4;  // 512, 256, 128, 64
+
+    // Builds an edge-padded sRGB-correct mipmap chain (THUMB_MIP_LEVELS levels) safe for
+    // sub-rect SAMPLER_2D_ARRAY uploads with LINEAR_MIPMAP_LINEAR filtering.
+    static std::vector<ThumbMipLevel> buildMipChain(
+            const uint8_t* rgba, int width, int height, bool opaqueEdgeClamp);
 
     ThumbCache() = default;
     ~ThumbCache();
@@ -58,7 +71,7 @@ public:
     // Returns true if worker threads still have pending or in-flight thumbnails.
     bool hasPendingWork() const;
 
-    // Computes ~/.epsydo/thumbs/<path>/<filename>.thumb.png for a resolved source path.
+    // Computes ~/.epsydo/thumbs/<path>/<filename>.thumb512.png for a resolved source path.
     static std::filesystem::path cachePathFor(const std::filesystem::path& sourcePath);
 
 private:

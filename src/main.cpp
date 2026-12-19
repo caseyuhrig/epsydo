@@ -140,10 +140,18 @@ constexpr float CLEAR_LINEAR = 0.007f;
 // Thumbnail grid GPU cache sizing & runtime-configurable layout (borders/insets default to 0).
 // 1022 dynamic LRU layers keep ~15-25 full pages resident in VRAM; the final 2 layers hold
 // reusable "Rendering..." and "Unavailable" placeholders drawn in the same single draw call.
-constexpr uint32_t THUMB_GPU_SLOTS = 1024;
+constexpr uint32_t THUMB_GPU_SLOTS = 512;
 constexpr uint32_t THUMB_DYNAMIC_SLOTS = THUMB_GPU_SLOTS - 2;
 constexpr uint32_t THUMB_LOADING_LAYER = THUMB_GPU_SLOTS - 2;
 constexpr uint32_t THUMB_FAILED_LAYER = THUMB_GPU_SLOTS - 1;
+
+inline filament::TextureSampler thumbArraySampler() {
+    filament::TextureSampler sampler(
+            filament::TextureSampler::MinFilter::LINEAR_MIPMAP_LINEAR,
+            filament::TextureSampler::MagFilter::LINEAR,
+            filament::TextureSampler::WrapMode::CLAMP_TO_EDGE);
+    return sampler;
+}
 
 enum class ThumbScaleMode {
     Contain,  // Fit entire image inside the square cell (letterboxed/pillarboxed)
@@ -1997,7 +2005,7 @@ struct ViewerApp {
 
     void adjustThumbCellSize(const int deltaPx) {
         if (!thumbnailMode || deltaPx == 0) return;
-        const int next = std::clamp(thumbLayout.cellSize + deltaPx, 96, 384);
+        const int next = std::clamp(thumbLayout.cellSize + deltaPx, 96, 512);
         if (next == thumbLayout.cellSize) return;
         thumbLayout.cellSize = next;
         saveSettings();
@@ -2883,25 +2891,30 @@ struct ViewerApp {
         platform::drawCenteredTextOnRgba(
                 rgba.data(), dim, dim,
                 16, 16, dim - 16, dim - 16,
-                label, 20, false, textR, textG, textB, true);
+                label, std::max(18, dim / 12), false, textR, textG, textB, true);
         return rgba;
     }
 
-    void uploadThumbPlaceholderLayer(const uint32_t layer, std::vector<uint8_t> rgba) {
-        auto* kept = new std::vector<uint8_t>(std::move(rgba));
-        filament::Texture::PixelBufferDescriptor buffer(
-                kept->data(),
-                kept->size(),
-                filament::Texture::Format::RGBA,
-                filament::Texture::Type::UBYTE,
-                [](void*, size_t, void* user) { delete static_cast<std::vector<uint8_t>*>(user); },
-                kept);
-        thumbArrayTexture->setImage(*engine, 0,
-                0, 0, layer,
-                static_cast<uint32_t>(ThumbCache::MAX_THUMB_DIM),
-                static_cast<uint32_t>(ThumbCache::MAX_THUMB_DIM),
-                1,
-                std::move(buffer));
+    void uploadThumbPlaceholderLayer(const uint32_t layer, const std::vector<uint8_t>& rgba) {
+        auto mips = ThumbCache::buildMipChain(
+                rgba.data(), ThumbCache::MAX_THUMB_DIM, ThumbCache::MAX_THUMB_DIM, /*opaqueEdgeClamp=*/true);
+        for (uint8_t level = 0; level < mips.size(); level++) {
+            auto& m = mips[level];
+            auto* kept = new std::vector<uint8_t>(std::move(m.rgba));
+            filament::Texture::PixelBufferDescriptor buffer(
+                    kept->data(),
+                    kept->size(),
+                    filament::Texture::Format::RGBA,
+                    filament::Texture::Type::UBYTE,
+                    [](void*, size_t, void* user) { delete static_cast<std::vector<uint8_t>*>(user); },
+                    kept);
+            thumbArrayTexture->setImage(*engine, level,
+                    0, 0, layer,
+                    static_cast<uint32_t>(m.width),
+                    static_cast<uint32_t>(m.height),
+                    1,
+                    std::move(buffer));
+        }
     }
 
     void ensureThumbResourcesInitialized() {
@@ -2911,7 +2924,7 @@ struct ViewerApp {
                 .width(ThumbCache::MAX_THUMB_DIM)
                 .height(ThumbCache::MAX_THUMB_DIM)
                 .depth(THUMB_GPU_SLOTS)
-                .levels(1)
+                .levels(ThumbCache::THUMB_MIP_LEVELS)
                 .sampler(filament::Texture::Sampler::SAMPLER_2D_ARRAY)
                 .format(filament::Texture::InternalFormat::SRGB8_A8)
                 .build(*engine);
@@ -2927,11 +2940,7 @@ struct ViewerApp {
 
         thumbMaterialInstance = shared->thumbMaterial->createInstance();
         thumbMaterialInstance->setParameter("background", float3{CLEAR_LINEAR, CLEAR_LINEAR, CLEAR_LINEAR});
-        filament::TextureSampler sampler(
-                filament::TextureSampler::MinFilter::LINEAR,
-                filament::TextureSampler::MagFilter::LINEAR,
-                filament::TextureSampler::WrapMode::CLAMP_TO_EDGE);
-        thumbMaterialInstance->setParameter("thumbs", thumbArrayTexture, sampler);
+        thumbMaterialInstance->setParameter("thumbs", thumbArrayTexture, thumbArraySampler());
 
         thumbGridEntity = utils::EntityManager::get().create();
         thumbCache.start();
@@ -3665,10 +3674,9 @@ struct ViewerApp {
         bool changed = false;
         for (CompletedThumb& done : ready) {
             if (done.folderGeneration != thumbFolderGen) continue;
-            if (done.failed || done.rgba.empty() ||
+            if (done.failed || done.mips.empty() ||
                 done.width <= 0 || done.height <= 0 ||
-                done.width > ThumbCache::MAX_THUMB_DIM || done.height > ThumbCache::MAX_THUMB_DIM ||
-                done.rgba.size() < static_cast<size_t>(done.width) * static_cast<size_t>(done.height) * 4u) {
+                done.width > ThumbCache::MAX_THUMB_DIM || done.height > ThumbCache::MAX_THUMB_DIM) {
                 thumbFailedIndices.insert(done.fileIndex);
                 changed = true;
                 continue;
@@ -3739,18 +3747,22 @@ struct ViewerApp {
                 }
             }
 
-            auto* kept = new std::vector<uint8_t>(std::move(done.rgba));
-            filament::Texture::PixelBufferDescriptor buffer(
-                    kept->data(),
-                    kept->size(),
-                    filament::Texture::Format::RGBA,
-                    filament::Texture::Type::UBYTE,
-                    [](void*, size_t, void* user) { delete static_cast<std::vector<uint8_t>*>(user); },
-                    kept);
-            thumbArrayTexture->setImage(*engine, 0,
-                    0, 0, slotIdx,
-                    static_cast<uint32_t>(done.width), static_cast<uint32_t>(done.height), 1,
-                    std::move(buffer));
+            for (uint8_t level = 0; level < done.mips.size(); level++) {
+                ThumbMipLevel& m = done.mips[level];
+                if (m.width <= 0 || m.height <= 0 || m.rgba.empty()) continue;
+                auto* kept = new std::vector<uint8_t>(std::move(m.rgba));
+                filament::Texture::PixelBufferDescriptor buffer(
+                        kept->data(),
+                        kept->size(),
+                        filament::Texture::Format::RGBA,
+                        filament::Texture::Type::UBYTE,
+                        [](void*, size_t, void* user) { delete static_cast<std::vector<uint8_t>*>(user); },
+                        kept);
+                thumbArrayTexture->setImage(*engine, level,
+                        0, 0, slotIdx,
+                        static_cast<uint32_t>(m.width), static_cast<uint32_t>(m.height), 1,
+                        std::move(buffer));
+            }
             changed = true;
         }
         return changed;
@@ -5823,7 +5835,7 @@ struct ViewerApp {
 
     void setThumbCellSizePreset(const int px) {
         if (!thumbnailMode) return;
-        const int clamped = std::clamp(px, 96, 384);
+        const int clamped = std::clamp(px, 96, 512);
         if (thumbLayout.cellSize == clamped) return;
         thumbLayout.cellSize = clamped;
         cachedGalleryValid = false;
@@ -8941,10 +8953,7 @@ void dockWindowIntoTarget(SharedRuntime& shared, PendingDock&& req) {
     if (src->thumbArrayTexture != nullptr && target->thumbArrayTexture != nullptr &&
         src->thumbMaterialInstance != nullptr && target->thumbMaterialInstance != nullptr) {
         std::swap(target->thumbArrayTexture, src->thumbArrayTexture);
-        filament::TextureSampler sampler(
-                filament::TextureSampler::MinFilter::LINEAR,
-                filament::TextureSampler::MagFilter::LINEAR,
-                filament::TextureSampler::WrapMode::CLAMP_TO_EDGE);
+        const filament::TextureSampler sampler = thumbArraySampler();
         target->thumbMaterialInstance->setParameter("thumbs", target->thumbArrayTexture, sampler);
         src->thumbMaterialInstance->setParameter("thumbs", src->thumbArrayTexture, sampler);
 
@@ -9026,7 +9035,7 @@ std::unique_ptr<ViewerApp> createWindowApp(
     app.slots[0].index = 0;
     app.slots[1].index = 1;
 
-    app.thumbLayout.cellSize = std::clamp(savedSettings.thumbCellSize, 96, 384);
+    app.thumbLayout.cellSize = std::clamp(savedSettings.thumbCellSize, 96, 512);
     app.folderIndex.setSortOrder(savedSettings.sortOrder == 1 ? FolderSortOrder::Name : FolderSortOrder::LastModified);
     app.viewSizeMode = (savedSettings.viewSizeMode == 1) ? ViewSizeMode::Fullscreen
             : (savedSettings.viewSizeMode == 2 ? ViewSizeMode::Actual : ViewSizeMode::Fit80);
@@ -9259,7 +9268,7 @@ void spawnTornOffWindow(SharedRuntime& shared, PendingTearOff&& req) {
     if (reusedSpare) {
         winPtr = std::move(shared.spareWindow);
         ViewerApp& w = *winPtr;
-        w.thumbLayout.cellSize = std::clamp(s.thumbCellSize, 96, 384);
+        w.thumbLayout.cellSize = std::clamp(s.thumbCellSize, 96, 512);
         w.navPaneWidthDip = std::clamp(s.navPaneWidthDip, 140, 520);
         w.explorerChromeVisible = s.explorerChromeVisible;
         w.thumbCaptionsVisible = s.thumbCaptionsVisible;
@@ -9298,10 +9307,7 @@ void spawnTornOffWindow(SharedRuntime& shared, PendingTearOff&& req) {
     if (src != nullptr && src->thumbnailMode && src->thumbArrayTexture != nullptr &&
         src->activeTabIndex == req.tabIndex && src->thumbMaterialInstance != nullptr) {
         std::swap(win.thumbArrayTexture, src->thumbArrayTexture);
-        filament::TextureSampler sampler(
-                filament::TextureSampler::MinFilter::LINEAR,
-                filament::TextureSampler::MagFilter::LINEAR,
-                filament::TextureSampler::WrapMode::CLAMP_TO_EDGE);
+        const filament::TextureSampler sampler = thumbArraySampler();
         win.thumbMaterialInstance->setParameter("thumbs", win.thumbArrayTexture, sampler);
         src->thumbMaterialInstance->setParameter("thumbs", src->thumbArrayTexture, sampler);
 
@@ -9733,7 +9739,7 @@ void run(StartupTarget target) {
     try {
         shared.initEngineAndMaterials();
         const AppSettings savedSettings = SettingsStore::load();
-        const ThumbLayout initLayout{std::clamp(savedSettings.thumbCellSize, 96, 384)};
+        const ThumbLayout initLayout{std::clamp(savedSettings.thumbCellSize, 96, 512)};
         const ViewSizeMode initViewMode = (savedSettings.viewSizeMode == 1) ? ViewSizeMode::Fullscreen
                 : (savedSettings.viewSizeMode == 2 ? ViewSizeMode::Actual : ViewSizeMode::Fit80);
         log("Settings loaded: view_mode=" + std::to_string(savedSettings.viewSizeMode)
