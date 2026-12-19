@@ -205,6 +205,10 @@ struct ExplorerUiState {
 
     ExplorerHitResult hovered;
     ExplorerHitResult pressed;
+
+    // Live tab drag (horizontal reorder) feedback.
+    int draggingTabIndex = -1;
+    float draggingTabOffsetX = 0.0f;
 };
 
 // Direct arithmetic region computation (no layout manager).

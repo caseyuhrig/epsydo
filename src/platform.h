@@ -230,6 +230,10 @@ bool isSystemDarkMode();
 SystemThemeInfo querySystemThemeInfo();
 Rect monitorBoundsAtCursor();
 Rect monitorWorkAreaAtCursor();
+Rect monitorWorkAreaAtPoint(int screenX, int screenY);
+bool cursorScreenPos(int& outX, int& outY);
+bool isPrimaryMouseButtonDown();
+bool launchSelfInstance(const std::vector<std::string>& args);
 bool isHiddenDirectory(const std::filesystem::path& dirPath);
 bool isHiddenFile(const std::filesystem::path& filePath);
 bool replaceFileAtomic(const std::filesystem::path& tempPath, const std::filesystem::path& targetPath);
@@ -324,6 +328,10 @@ public:
     void updateCursorAutoHide(int activeSlot, bool allowHide);
 
     bool screenToClient(int slotIndex, int screenX, int screenY, int& clientX, int& clientY) const;
+    bool clientToScreen(int slotIndex, int clientX, int clientY, int& screenX, int& screenY) const;
+    void setMouseCapture(int slotIndex, bool capture);
+    void setSlotPosition(int slotIndex, int x, int y);
+    void beginWindowDrag(int slotIndex);
     MenuAction showContextMenu(int activeSlot, int screenX, int screenY, const ContextMenuState& state);
 
     bool isMetadataWindowOpen() const;

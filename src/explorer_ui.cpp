@@ -641,18 +641,24 @@ void buildExplorerUiMesh(
             mb.rect(r.navPane.x1, r.navPane.y0, r.navPane.x1 + 1.0f, r.navPane.y1, theme.subtleDivider);
         }
 
-        // 2. Tabs in Title Bar.
+        // 2. Tabs in Title Bar (draw non-dragged tabs first, then dragged tab on top so it slides cleanly).
         const float tabRad = dip(6.0f, s);
         const float iconSz = dip(16.0f, s);
-        for (size_t i = 0; i < state.tabs.size() && i < r.tabRects.size(); i++) {
+        auto drawTab = [&](const size_t i, const float offsetX, const bool lifted) {
             const ExplorerTabView& tab = state.tabs[i];
-            const UiRect& tr = r.tabRects[i];
+            const UiRect baseR = r.tabRects[i];
+            const UiRect tr{baseR.x0 + offsetX, baseR.y0, baseR.x1 + offsetX, baseR.y1};
+            const UiRect baseClose = r.tabCloseRects[i];
+            const UiRect closeR{baseClose.x0 + offsetX, baseClose.y0, baseClose.x1 + offsetX, baseClose.y1};
             const bool tabHovered = (state.hovered.action == ExplorerActionId::TabSelect ||
                                      state.hovered.action == ExplorerActionId::TabClose) &&
                                     state.hovered.index == static_cast<int>(i);
-            if (tab.active) {
+            if (tab.active || lifted) {
                 // Active tab merges smoothly into the address bar band below.
                 mb.rect(tr.x0, tr.y0, tr.x1, tr.y1 + tabRad, theme.activeTabBg, tabRad);
+                if (lifted) {
+                    mb.rect(tr.x0, tr.y0, tr.x1, tr.y1, theme.accent, tabRad, 1.0f);
+                }
             } else if (tabHovered) {
                 mb.rect(tr.x0, tr.y0, tr.x1, tr.y1 - dip(2.0f, s), theme.tabHoverBg, tabRad);
             } else if (i + 1 < state.tabs.size() && !state.tabs[i + 1].active) {
@@ -665,13 +671,13 @@ void buildExplorerUiMesh(
                 mb.icon(textX, cy - iconSz * 0.5f, textX + iconSz, cy + iconSz * 0.5f, tab.iconLayer);
                 textX += iconSz + dip(7.0f, s);
             }
-            const UiRect& closeR = r.tabCloseRects[i];
             const float maxLabelW = std::max(0.0f, closeR.x0 - textX - dip(4.0f, s));
             const std::string label = font.truncateToWidth(tab.title, UiFontSize::Regular, maxLabelW);
             mb.text(font, label, UiFontSize::Regular, textX, tr.y0, tr.height(), true,
                     tab.active ? theme.textPrimary : theme.textSecondary, &tr);
 
-            const bool closeHover = state.hovered.action == ExplorerActionId::TabClose &&
+            const bool closeHover = !lifted &&
+                                    state.hovered.action == ExplorerActionId::TabClose &&
                                     state.hovered.index == static_cast<int>(i);
             if (closeHover) {
                 mb.rect(closeR, theme.itemHover, dip(4.0f, s));
@@ -686,6 +692,16 @@ void buildExplorerUiMesh(
                     mb.drawCloseX(ccx, ccy, dip(4.0f, s), stroke1, col);
                 }
             }
+        };
+        const int dragIdx = state.draggingTabIndex;
+        for (size_t i = 0; i < state.tabs.size() && i < r.tabRects.size(); i++) {
+            if (static_cast<int>(i) == dragIdx) continue;
+            drawTab(i, 0.0f, false);
+        }
+        if (dragIdx >= 0 && static_cast<size_t>(dragIdx) < state.tabs.size() &&
+            static_cast<size_t>(dragIdx) < r.tabRects.size()) {
+            drawTab(static_cast<size_t>(dragIdx), state.draggingTabOffsetX,
+                    std::abs(state.draggingTabOffsetX) > dip(3.0f, s));
         }
 
         // "+" new tab button.
@@ -956,11 +972,18 @@ void buildExplorerUiMesh(
             }
         }
 
-        // 6. Status Bar (text shifted up 2px for crisp vertical balance).
+        // 6. Status Bar (same Regular font size as file navigation, shifted up 2px for crisp balance).
         const float statusTextTop = r.statusBar.y0 - dip(2.0f, s);
-        mb.text(font, state.statusLeftText, UiFontSize::Small,
-                r.statusBar.x0 + dip(12.0f, s), statusTextTop, r.statusBar.height(), true,
-                theme.textSecondary, &r.statusBar);
+        const float rw = state.statusRightText.empty()
+                ? 0.0f
+                : font.measureWidth(state.statusRightText, UiFontSize::Regular);
+        const float statusLeftX = r.statusBar.x0 + dip(12.0f, s);
+        const float statusLeftRightLimit = r.statusThumbMinus.x0 - dip(18.0f, s) - rw;
+        const std::string leftStatus = font.truncateToWidth(
+                state.statusLeftText, UiFontSize::Regular, std::max(0.0f, statusLeftRightLimit - statusLeftX));
+        mb.text(font, leftStatus, UiFontSize::Regular,
+                statusLeftX, statusTextTop, r.statusBar.height(), true,
+                theme.textPrimary, &r.statusBar);
 
         if (state.hovered.action == ExplorerActionId::CmdThumbSmaller && r.statusThumbMinus.valid()) {
             mb.rect(r.statusThumbMinus, theme.itemHover, dip(3.0f, s));
@@ -976,10 +999,9 @@ void buildExplorerUiMesh(
                 dip(4.0f, s), stroke1, theme.iconDefault);
 
         if (!state.statusRightText.empty()) {
-            const float rw = font.measureWidth(state.statusRightText, UiFontSize::Small);
-            mb.text(font, state.statusRightText, UiFontSize::Small,
+            mb.text(font, state.statusRightText, UiFontSize::Regular,
                     r.statusThumbMinus.x0 - dip(10.0f, s) - rw, statusTextTop, r.statusBar.height(),
-                    true, theme.textSecondary, &r.statusBar);
+                    true, theme.textPrimary, &r.statusBar);
         }
     }
 

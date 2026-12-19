@@ -417,6 +417,10 @@ struct CommandLineOptions {
     bool install = false;
     bool uninstall = false;
     std::filesystem::path imagePath;
+    std::optional<platform::Rect> windowRect;
+    bool dragGrab = false;
+    int dragGrabX = 60;
+    int dragGrabY = 20;
 };
 
 void showUserMessage(const std::string& message, const bool isError) {
@@ -440,6 +444,10 @@ struct StartupTarget {
     bool isDirectory = false;
     bool launchedIntoExplorer = false;
     std::filesystem::path path;
+    std::optional<platform::Rect> windowRect;
+    bool dragGrab = false;
+    int dragGrabX = 60;
+    int dragGrabY = 20;
     LoadedImage image;
     std::vector<std::filesystem::path> folderDirs;
     std::vector<std::filesystem::path> folderFiles;
@@ -454,6 +462,19 @@ CommandLineOptions parseCommandLine(const int argc, char** argv) {
             options.install = true;
         } else if (arg == "uninstall") {
             options.uninstall = true;
+        } else if (arg.rfind("--rect=", 0) == 0) {
+            int rx = 0, ry = 0, rw = 0, rh = 0;
+            if (std::sscanf(arg.c_str() + 7, "%d,%d,%d,%d", &rx, &ry, &rw, &rh) == 4 &&
+                rw >= MIN_WINDOW_SIZE && rh >= MIN_WINDOW_SIZE) {
+                options.windowRect = platform::Rect{rx, ry, rw, rh};
+            }
+        } else if (arg.rfind("--drag-grab=", 0) == 0) {
+            int gx = 60, gy = 20;
+            if (std::sscanf(arg.c_str() + 12, "%d,%d", &gx, &gy) == 2) {
+                options.dragGrab = true;
+                options.dragGrabX = std::clamp(gx, 12, 240);
+                options.dragGrabY = std::clamp(gy, 8, 48);
+            }
         } else if (options.imagePath.empty()) {
             options.imagePath = pathFromUtf8(arg);
         }
@@ -894,20 +915,210 @@ struct WindowSlot {
     int swapChainHeight = 0;
 };
 
+struct ViewerApp;
+
+struct PendingTearOff {
+    ViewerApp* source = nullptr;
+    size_t tabIndex = 0;
+    ExplorerTab tab;
+    WindowRect rect{};
+    int grabX = 60;
+    int grabY = 20;
+    int thumbCellSize = 216;
+    int navPaneWidthDip = 232;
+    bool chromeVisible = true;
+    bool captionsVisible = true;
+    FolderSortOrder sortOrder = FolderSortOrder::LastModified;
+};
+
+struct SharedRuntime {
+    filament::Engine* engine = nullptr;
+    filament::Material* imageMaterial = nullptr;
+    filament::Material* thumbMaterial = nullptr;
+    filament::Material* starMaterial = nullptr;
+    filament::Material* hudMaterial = nullptr;
+    filament::Material* uiMaterial = nullptr;
+
+    // Shared Cobbletext UI font atlas & Windows Shell icon array texture (created once per process!).
+    UiFontAtlas uiFont;
+    filament::Texture* uiFontTexture = nullptr;
+    uint64_t uploadedFontGen = 0;
+    float uiFontDpi = 0.0f;
+
+    filament::Texture* uiIconArrayTexture = nullptr;
+    std::unordered_map<std::string, int> navIconKeyToLayer;
+    int nextUiIconLayer = 0;
+    int defaultFolderIconLayer = -1;
+    std::vector<NavTreeItem> templateNavRoots;
+    bool navInitialized = false;
+
+    std::vector<std::unique_ptr<ViewerApp>> windows;
+    std::unique_ptr<ViewerApp> spareWindow;
+    std::optional<PendingTearOff> pendingTearOff;
+
+    void initEngineAndMaterials() {
+        engine = filament::Engine::Builder()
+                .backend(filament::Engine::Backend::VULKAN)
+                .build();
+        if (engine == nullptr) {
+            throw std::runtime_error("Filament Vulkan engine could not be started");
+        }
+        log("Filament Vulkan engine initialized");
+
+        imageMaterial = filament::Material::Builder()
+                .package(IMAGE_MATERIAL, sizeof(IMAGE_MATERIAL))
+                .build(*engine);
+        thumbMaterial = filament::Material::Builder()
+                .package(THUMB_GRID_MATERIAL, sizeof(THUMB_GRID_MATERIAL))
+                .build(*engine);
+        starMaterial = filament::Material::Builder()
+                .package(STAR_MATERIAL, sizeof(STAR_MATERIAL))
+                .build(*engine);
+        hudMaterial = filament::Material::Builder()
+                .package(HUD_MATERIAL, sizeof(HUD_MATERIAL))
+                .build(*engine);
+        uiMaterial = filament::Material::Builder()
+                .package(UI_MATERIAL, sizeof(UI_MATERIAL))
+                .build(*engine);
+    }
+
+    int uploadUiIconRgba(const std::string& key, const platform::RgbaBitmap& bmp) {
+        if (uiIconArrayTexture == nullptr || engine == nullptr) return -1;
+        if (bmp.width <= 0 || bmp.height <= 0 || bmp.rgba.empty()) return -1;
+        if (const auto it = navIconKeyToLayer.find(key); it != navIconKeyToLayer.end()) {
+            return it->second;
+        }
+        if (nextUiIconLayer >= static_cast<int>(UI_ICON_SLOTS)) {
+            return -1;
+        }
+        std::vector<uint8_t> sized;
+        if (bmp.width == UI_ICON_TEX_DIM && bmp.height == UI_ICON_TEX_DIM) {
+            sized = bmp.rgba;
+        } else {
+            sized = resizeRgbaSrgb(bmp.rgba.data(), bmp.width, bmp.height, UI_ICON_TEX_DIM, UI_ICON_TEX_DIM);
+        }
+        if (sized.size() != static_cast<size_t>(UI_ICON_TEX_DIM) * static_cast<size_t>(UI_ICON_TEX_DIM) * 4u) {
+            return -1;
+        }
+
+        const int layer = nextUiIconLayer++;
+        auto* kept = new std::vector<uint8_t>(std::move(sized));
+        filament::Texture::PixelBufferDescriptor buf(
+                kept->data(),
+                kept->size(),
+                filament::Texture::Format::RGBA,
+                filament::Texture::Type::UBYTE,
+                [](void*, size_t, void* user) { delete static_cast<std::vector<uint8_t>*>(user); },
+                kept);
+        uiIconArrayTexture->setImage(*engine, 0,
+                0, 0, static_cast<uint32_t>(layer),
+                static_cast<uint32_t>(UI_ICON_TEX_DIM),
+                static_cast<uint32_t>(UI_ICON_TEX_DIM),
+                1,
+                std::move(buf));
+        navIconKeyToLayer[key] = layer;
+        return layer;
+    }
+
+    int getOrLoadNavIconLayer(const platform::NavNode& node) {
+        const std::string key = !node.iconKey.empty() ? node.iconKey : ("node:" + std::to_string(node.id));
+        if (const auto it = navIconKeyToLayer.find(key); it != navIconKeyToLayer.end()) {
+            return it->second;
+        }
+        const platform::RgbaBitmap bmp = platform::extractNavNodeIconRgba(node, UI_ICON_TEX_DIM);
+        return uploadUiIconRgba(key, bmp);
+    }
+
+    void ensureTemplateNavTreeLoaded() {
+        if (navInitialized) return;
+        navInitialized = true;
+        templateNavRoots.clear();
+
+        std::vector<platform::NavNode> roots = platform::loadRootNavNodes();
+        templateNavRoots.reserve(roots.size());
+        for (platform::NavNode& r : roots) {
+            NavTreeItem item;
+            item.node = std::move(r);
+            item.depth = 0;
+            getOrLoadNavIconLayer(item.node);
+            if (defaultFolderIconLayer < 0 && !item.node.fsPath.empty()) {
+                defaultFolderIconLayer = getOrLoadNavIconLayer(item.node);
+            }
+            const bool autoExpand = item.node.isHomeRoot ||
+                    item.node.label == "This PC" ||
+                    item.node.label == "Computer";
+            if (autoExpand && item.node.hasChildren) {
+                std::vector<platform::NavNode> kids = platform::loadChildNavNodes(item.node);
+                item.childrenLoaded = true;
+                item.expanded = !kids.empty();
+                item.children.reserve(kids.size());
+                for (platform::NavNode& k : kids) {
+                    NavTreeItem child;
+                    child.node = std::move(k);
+                    child.depth = 1;
+                    getOrLoadNavIconLayer(child.node);
+                    item.children.push_back(std::move(child));
+                }
+            }
+            templateNavRoots.push_back(std::move(item));
+        }
+        log("Loaded Windows Shell Namespace tree: roots=" + std::to_string(templateNavRoots.size()));
+    }
+
+    void ensureUiSharedInitialized(const float dpi);
+    void syncUiFontTextureForAllWindows(ViewerApp* initiator = nullptr);
+
+    void destroy() {
+        if (engine != nullptr) {
+            engine->flushAndWait();
+            if (uiFontTexture != nullptr) {
+                engine->destroy(uiFontTexture);
+                uiFontTexture = nullptr;
+            }
+            if (uiIconArrayTexture != nullptr) {
+                engine->destroy(uiIconArrayTexture);
+                uiIconArrayTexture = nullptr;
+            }
+            if (uiMaterial != nullptr) {
+                engine->destroy(uiMaterial);
+                uiMaterial = nullptr;
+            }
+            if (hudMaterial != nullptr) {
+                engine->destroy(hudMaterial);
+                hudMaterial = nullptr;
+            }
+            if (starMaterial != nullptr) {
+                engine->destroy(starMaterial);
+                starMaterial = nullptr;
+            }
+            if (thumbMaterial != nullptr) {
+                engine->destroy(thumbMaterial);
+                thumbMaterial = nullptr;
+            }
+            if (imageMaterial != nullptr) {
+                engine->destroy(imageMaterial);
+                imageMaterial = nullptr;
+            }
+            filament::Engine::destroy(&engine);
+            engine = nullptr;
+        }
+    }
+};
+
 struct ViewerApp {
+    SharedRuntime* shared = nullptr;
     platform::WindowHost windowHost;
     std::string currentTitle = "epsydo";
     std::filesystem::path currentFilePath;
     WindowSlot slots[2];
     int activeSlot = 0;
 
-    filament::Engine* engine = nullptr;
+    filament::Engine* engine = nullptr;  // Non-owning pointer to shared->engine
     filament::Scene* scene = nullptr;
     filament::Camera* camera = nullptr;
     utils::Entity cameraEntity;
 
     // Single-image rendering resources.
-    filament::Material* material = nullptr;
     filament::MaterialInstance* materialInstance = nullptr;
     filament::VertexBuffer* vertexBuffer = nullptr;
     filament::IndexBuffer* indexBuffer = nullptr;
@@ -918,7 +1129,6 @@ struct ViewerApp {
     bool showingEmptyMessage = false;
 
     // Thumbnail grid rendering resources (single draw call via SAMPLER_2D_ARRAY).
-    filament::Material* thumbMaterial = nullptr;
     filament::MaterialInstance* thumbMaterialInstance = nullptr;
     filament::Texture* thumbArrayTexture = nullptr;
     filament::VertexBuffer* thumbVertexBuffer = nullptr;
@@ -930,7 +1140,6 @@ struct ViewerApp {
     bool thumbGridBuilt = false;
 
     // Favorite star overlay rendering resources (transparent SDF star rendered on top).
-    filament::Material* starMaterial = nullptr;
     filament::MaterialInstance* starMaterialInstance = nullptr;
     filament::VertexBuffer* starVertexBuffer = nullptr;
     filament::IndexBuffer* starIndexBuffer = nullptr;
@@ -942,7 +1151,6 @@ struct ViewerApp {
     bool starDirty = true;
 
     // HUD / auto-fading toast pill overlay rendering resources.
-    filament::Material* hudMaterial = nullptr;
     filament::MaterialInstance* hudMaterialInstance = nullptr;
     filament::Texture* hudTexture = nullptr;
     filament::VertexBuffer* hudVertexBuffer = nullptr;
@@ -984,15 +1192,9 @@ struct ViewerApp {
     std::vector<std::filesystem::path> slideshowOrder;
     size_t slideshowPos = 0;
 
-    // Explorer UI overlay rendering resources (single draw call via UI_MATERIAL + Cobbletext font atlas).
+    // Explorer UI overlay rendering resources (single draw call via shared UI_MATERIAL + Cobbletext font atlas).
     ExplorerTheme explorerTheme;
-    UiFontAtlas uiFont;
-    uint64_t uploadedFontGen = 0;
-    float uiFontDpi = 0.0f;
-    filament::Material* uiMaterial = nullptr;
     filament::MaterialInstance* uiMaterialInstance = nullptr;
-    filament::Texture* uiFontTexture = nullptr;
-    filament::Texture* uiIconArrayTexture = nullptr;
     filament::VertexBuffer* uiVertexBuffer = nullptr;
     filament::IndexBuffer* uiIndexBuffer = nullptr;
     uint32_t uiVertexCapacity = 0;
@@ -1021,6 +1223,17 @@ struct ViewerApp {
     bool gridScrollbarHovered = false;
     ExplorerHitResult explorerPressedHit{};
     bool explorerPressedMiddle = false;
+    bool tabDragging = false;
+    size_t tabDragIndex = 0;
+    float tabDragStartX = 0.0f;
+    float tabDragStartY = 0.0f;
+    float tabDragGrabOffsetX = 0.0f;
+    float tabDragOffsetX = 0.0f;
+    bool tearOffDragActive = false;
+    int tearOffDragGrabX = 60;
+    int tearOffDragGrabY = 20;
+    int tearOffLastWinX = INT32_MIN;
+    int tearOffLastWinY = INT32_MIN;
     bool modalActive = false;
     ModalDialogState modalState;
     ModalDialogLayout modalLayout;
@@ -1029,9 +1242,6 @@ struct ViewerApp {
     std::vector<ExplorerTab> explorerTabs;
     size_t activeTabIndex = 0;
     std::vector<NavTreeItem> navRoots;
-    std::unordered_map<std::string, int> navIconKeyToLayer;
-    int nextUiIconLayer = 0;
-    int defaultFolderIconLayer = -1;
     ExplorerRegions explorerRegions;
     ExplorerUiState explorerState;
     std::vector<ExplorerTileCaption> currentVisibleCaptions;
@@ -1063,6 +1273,9 @@ struct ViewerApp {
     bool navBackRequested = false;
     bool navForwardRequested = false;
     bool refreshFolderRequested = false;
+    bool pendingAsyncTabReload = false;
+    std::optional<std::filesystem::path> pendingAsyncTabFocus;
+    std::optional<double> pendingAsyncTabScrollY;
     bool themeChangedRequested = false;
     bool toggleMaximizeRequested = false;
 
@@ -2252,21 +2465,16 @@ struct ViewerApp {
                 .format(filament::Texture::InternalFormat::SRGB8_A8)
                 .build(*engine);
 
-        uploadThumbPlaceholderLayer(
-                THUMB_LOADING_LAYER,
-                renderThumbPlaceholderRgba(
-                        ThumbCache::MAX_THUMB_DIM, "Rendering...",
-                        28, 31, 37, 46, 51, 61, 168, 178, 194));
-        uploadThumbPlaceholderLayer(
-                THUMB_FAILED_LAYER,
-                renderThumbPlaceholderRgba(
-                        ThumbCache::MAX_THUMB_DIM, "Unavailable",
-                        44, 24, 26, 72, 38, 42, 204, 150, 154));
+        static const std::vector<uint8_t> kLoadingPlaceholder = renderThumbPlaceholderRgba(
+                ThumbCache::MAX_THUMB_DIM, "Rendering...",
+                28, 31, 37, 46, 51, 61, 168, 178, 194);
+        static const std::vector<uint8_t> kFailedPlaceholder = renderThumbPlaceholderRgba(
+                ThumbCache::MAX_THUMB_DIM, "Unavailable",
+                44, 24, 26, 72, 38, 42, 204, 150, 154);
+        uploadThumbPlaceholderLayer(THUMB_LOADING_LAYER, kLoadingPlaceholder);
+        uploadThumbPlaceholderLayer(THUMB_FAILED_LAYER, kFailedPlaceholder);
 
-        thumbMaterial = filament::Material::Builder()
-                .package(THUMB_GRID_MATERIAL, sizeof(THUMB_GRID_MATERIAL))
-                .build(*engine);
-        thumbMaterialInstance = thumbMaterial->createInstance();
+        thumbMaterialInstance = shared->thumbMaterial->createInstance();
         thumbMaterialInstance->setParameter("background", float3{CLEAR_LINEAR, CLEAR_LINEAR, CLEAR_LINEAR});
         filament::TextureSampler sampler(
                 filament::TextureSampler::MinFilter::LINEAR,
@@ -2304,129 +2512,21 @@ struct ViewerApp {
     }
 
     void syncUiFontTextureIfNeeded() {
-        if (engine == nullptr || uiMaterialInstance == nullptr || !uiFont.isValid()) return;
-        const uint64_t gen = uiFont.atlasGeneration();
-        if (uiFontTexture != nullptr && gen == uploadedFontGen) return;
-
-        const uint32_t w = static_cast<uint32_t>(uiFont.atlasWidth());
-        const uint32_t h = static_cast<uint32_t>(uiFont.atlasHeight());
-        if (w == 0 || h == 0 || uiFont.atlasR8().empty()) return;
-
-        filament::Texture* oldTex = uiFontTexture;
-        uiFontTexture = filament::Texture::Builder()
-                .width(w)
-                .height(h)
-                .levels(1)
-                .sampler(filament::Texture::Sampler::SAMPLER_2D)
-                .format(filament::Texture::InternalFormat::R8)
-                .build(*engine);
-
-        auto* kept = new std::vector<uint8_t>(uiFont.atlasR8());
-        filament::Texture::PixelBufferDescriptor buf(
-                kept->data(),
-                kept->size(),
-                filament::Texture::Format::R,
-                filament::Texture::Type::UBYTE,
-                [](void*, size_t, void* user) { delete static_cast<std::vector<uint8_t>*>(user); },
-                kept);
-        uiFontTexture->setImage(*engine, 0, std::move(buf));
-
-        filament::TextureSampler sampler(
-                filament::TextureSampler::MinFilter::LINEAR,
-                filament::TextureSampler::MagFilter::LINEAR,
-                filament::TextureSampler::WrapMode::CLAMP_TO_EDGE);
-        uiMaterialInstance->setParameter("fontAtlas", uiFontTexture, sampler);
-        uploadedFontGen = gen;
-
-        if (oldTex != nullptr) {
-            engine->flushAndWait();
-            engine->destroy(oldTex);
+        if (shared != nullptr) {
+            shared->syncUiFontTextureForAllWindows(this);
         }
-    }
-
-    int uploadUiIconRgba(const std::string& key, const platform::RgbaBitmap& bmp) {
-        if (uiIconArrayTexture == nullptr || engine == nullptr) return -1;
-        if (bmp.width <= 0 || bmp.height <= 0 || bmp.rgba.empty()) return -1;
-        if (const auto it = navIconKeyToLayer.find(key); it != navIconKeyToLayer.end()) {
-            return it->second;
-        }
-        if (nextUiIconLayer >= static_cast<int>(UI_ICON_SLOTS)) {
-            return -1;
-        }
-        std::vector<uint8_t> sized;
-        if (bmp.width == UI_ICON_TEX_DIM && bmp.height == UI_ICON_TEX_DIM) {
-            sized = bmp.rgba;
-        } else {
-            sized = resizeRgbaSrgb(bmp.rgba.data(), bmp.width, bmp.height, UI_ICON_TEX_DIM, UI_ICON_TEX_DIM);
-        }
-        if (sized.size() != static_cast<size_t>(UI_ICON_TEX_DIM) * static_cast<size_t>(UI_ICON_TEX_DIM) * 4u) {
-            return -1;
-        }
-
-        const int layer = nextUiIconLayer++;
-        auto* kept = new std::vector<uint8_t>(std::move(sized));
-        filament::Texture::PixelBufferDescriptor buf(
-                kept->data(),
-                kept->size(),
-                filament::Texture::Format::RGBA,
-                filament::Texture::Type::UBYTE,
-                [](void*, size_t, void* user) { delete static_cast<std::vector<uint8_t>*>(user); },
-                kept);
-        uiIconArrayTexture->setImage(*engine, 0,
-                0, 0, static_cast<uint32_t>(layer),
-                static_cast<uint32_t>(UI_ICON_TEX_DIM),
-                static_cast<uint32_t>(UI_ICON_TEX_DIM),
-                1,
-                std::move(buf));
-        navIconKeyToLayer[key] = layer;
-        return layer;
     }
 
     int getOrLoadNavIconLayer(const platform::NavNode& node) {
-        const std::string key = !node.iconKey.empty() ? node.iconKey : ("node:" + std::to_string(node.id));
-        if (const auto it = navIconKeyToLayer.find(key); it != navIconKeyToLayer.end()) {
-            return it->second;
-        }
-        const platform::RgbaBitmap bmp = platform::extractNavNodeIconRgba(node, UI_ICON_TEX_DIM);
-        return uploadUiIconRgba(key, bmp);
+        return shared != nullptr ? shared->getOrLoadNavIconLayer(node) : -1;
     }
 
     void ensureNavTreeLoaded() {
-        if (navInitialized) return;
+        if (navInitialized || shared == nullptr) return;
+        shared->ensureTemplateNavTreeLoaded();
+        navRoots = shared->templateNavRoots;
         navInitialized = true;
-        navRoots.clear();
-
-        std::vector<platform::NavNode> roots = platform::loadRootNavNodes();
-        navRoots.reserve(roots.size());
-        for (platform::NavNode& r : roots) {
-            NavTreeItem item;
-            item.node = std::move(r);
-            item.depth = 0;
-            getOrLoadNavIconLayer(item.node);
-            if (defaultFolderIconLayer < 0 && !item.node.fsPath.empty()) {
-                defaultFolderIconLayer = getOrLoadNavIconLayer(item.node);
-            }
-            // Auto-expand Home (Quick Access pinned folders) and This PC (drives) like Windows 11 Explorer.
-            const bool autoExpand = item.node.isHomeRoot ||
-                    item.node.label == "This PC" ||
-                    item.node.label == "Computer";
-            if (autoExpand && item.node.hasChildren) {
-                std::vector<platform::NavNode> kids = platform::loadChildNavNodes(item.node);
-                item.childrenLoaded = true;
-                item.expanded = !kids.empty();
-                item.children.reserve(kids.size());
-                for (platform::NavNode& k : kids) {
-                    NavTreeItem child;
-                    child.node = std::move(k);
-                    child.depth = 1;
-                    getOrLoadNavIconLayer(child.node);
-                    item.children.push_back(std::move(child));
-                }
-            }
-            navRoots.push_back(std::move(item));
-        }
         navRowsCacheDirty = true;
-        log("Loaded Windows Shell Namespace tree: roots=" + std::to_string(navRoots.size()));
     }
 
     NavTreeItem* findNavTreeItem(std::vector<NavTreeItem>& items, const uint64_t nodeId) {
@@ -2452,10 +2552,12 @@ struct ViewerApp {
             row.isPinned = item.node.isPinned;
             row.isVirtualLink = item.node.isVirtualLink;
             row.selected = !activeDir.empty() && !item.node.fsPath.empty() && pathsEqual(item.node.fsPath, activeDir);
-            if (const auto it = navIconKeyToLayer.find(
-                    !item.node.iconKey.empty() ? item.node.iconKey : ("node:" + std::to_string(item.node.id)));
-                it != navIconKeyToLayer.end()) {
-                row.iconLayer = it->second;
+            if (shared != nullptr) {
+                if (const auto it = shared->navIconKeyToLayer.find(
+                        !item.node.iconKey.empty() ? item.node.iconKey : ("node:" + std::to_string(item.node.id)));
+                    it != shared->navIconKeyToLayer.end()) {
+                    row.iconLayer = it->second;
+                }
             }
             out.push_back(std::move(row));
             if (item.expanded && !item.children.empty()) {
@@ -2495,45 +2597,23 @@ struct ViewerApp {
     }
 
     void ensureUiResourcesInitialized() {
-        if (engine == nullptr) return;
+        if (engine == nullptr || shared == nullptr) return;
         const float dpi = windowHost.windowDpiScale(activeSlot);
-        if (uiMaterial == nullptr) {
+        shared->ensureUiSharedInitialized(dpi);
+        if (uiMaterialInstance == nullptr) {
             explorerTheme = ExplorerTheme::fromWindowsSystem();
-            uiMaterial = filament::Material::Builder()
-                    .package(UI_MATERIAL, sizeof(UI_MATERIAL))
-                    .build(*engine);
-            uiMaterialInstance = uiMaterial->createInstance();
-
-            uiIconArrayTexture = filament::Texture::Builder()
-                    .width(UI_ICON_TEX_DIM)
-                    .height(UI_ICON_TEX_DIM)
-                    .depth(UI_ICON_SLOTS)
-                    .levels(1)
-                    .sampler(filament::Texture::Sampler::SAMPLER_2D_ARRAY)
-                    .format(filament::Texture::InternalFormat::RGBA8)
-                    .build(*engine);
-            // Zero-initialize layer 0 so sampler is always valid even before icons load.
-            auto* blank = new std::vector<uint8_t>(static_cast<size_t>(UI_ICON_TEX_DIM) * UI_ICON_TEX_DIM * 4u, 0);
-            filament::Texture::PixelBufferDescriptor zeroBuf(
-                    blank->data(), blank->size(),
-                    filament::Texture::Format::RGBA, filament::Texture::Type::UBYTE,
-                    [](void*, size_t, void* user) { delete static_cast<std::vector<uint8_t>*>(user); }, blank);
-            uiIconArrayTexture->setImage(*engine, 0, 0, 0, 0, UI_ICON_TEX_DIM, UI_ICON_TEX_DIM, 1, std::move(zeroBuf));
-
-            filament::TextureSampler iconSampler(
+            uiMaterialInstance = shared->uiMaterial->createInstance();
+            filament::TextureSampler sampler(
                     filament::TextureSampler::MinFilter::LINEAR,
                     filament::TextureSampler::MagFilter::LINEAR,
                     filament::TextureSampler::WrapMode::CLAMP_TO_EDGE);
-            uiMaterialInstance->setParameter("iconAtlas", uiIconArrayTexture, iconSampler);
-
+            uiMaterialInstance->setParameter("iconAtlas", shared->uiIconArrayTexture, sampler);
+            if (shared->uiFontTexture != nullptr) {
+                uiMaterialInstance->setParameter("fontAtlas", shared->uiFontTexture, sampler);
+            }
             uiEntity = utils::EntityManager::get().create();
         }
-        if (!uiFont.isValid() || std::abs(uiFontDpi - dpi) > 0.05f) {
-            uiFontDpi = dpi;
-            uploadedFontGen = 0;
-            uiFont.build(platform::defaultUiFontPath(), dpi, platform::defaultUiIconFontPath());
-            syncUiFontTextureIfNeeded();
-        }
+        syncUiFontTextureIfNeeded();
         ensureNavTreeLoaded();
     }
 
@@ -2589,6 +2669,8 @@ struct ViewerApp {
         explorerState.gridScrollY = thumbScrollY;
         explorerState.gridScrollbarDragging = gridScrollbarDragging;
         explorerState.pressed = explorerPressedHit;
+        explorerState.draggingTabIndex = tabDragging ? static_cast<int>(tabDragIndex) : -1;
+        explorerState.draggingTabOffsetX = tabDragging ? tabDragOffsetX : 0.0f;
 
         const ExplorerTab& activeTab = explorerTabs[activeTabIndex];
         explorerState.canGoBack = !activeTab.backHistory.empty();
@@ -2603,11 +2685,12 @@ struct ViewerApp {
         }
 
         // Only rebuild tab views if count, active index, or any tab directory/icon changed.
+        const int folderIconLayer = shared != nullptr ? shared->defaultFolderIconLayer : -1;
         bool tabsNeedRebuild = explorerState.tabs.size() != explorerTabs.size();
         if (!tabsNeedRebuild) {
             for (size_t i = 0; i < explorerTabs.size(); i++) {
                 if (explorerState.tabs[i].active != (i == activeTabIndex) ||
-                    explorerState.tabs[i].iconLayer != defaultFolderIconLayer ||
+                    explorerState.tabs[i].iconLayer != folderIconLayer ||
                     explorerState.tabs[i].directory != explorerTabs[i].directory) {
                     tabsNeedRebuild = true;
                     break;
@@ -2622,7 +2705,7 @@ struct ViewerApp {
                 tv.title = folderDisplayName(explorerTabs[i].directory);
                 tv.directory = explorerTabs[i].directory;
                 tv.active = (i == activeTabIndex);
-                tv.iconLayer = defaultFolderIconLayer;
+                tv.iconLayer = folderIconLayer;
                 explorerState.tabs.push_back(std::move(tv));
             }
         }
@@ -2656,7 +2739,7 @@ struct ViewerApp {
         explorerState.statusLeftText = std::move(leftStatus);
         explorerState.statusRightText = std::to_string(thumbLayout.cellSize) + "px";
 
-        explorerRegions = computeExplorerRegions(fbWidth, fbHeight, dpi, explorerTheme, explorerState, uiFont);
+        explorerRegions = computeExplorerRegions(fbWidth, fbHeight, dpi, explorerTheme, explorerState, shared->uiFont);
         const ThumbGridMetrics gm = computeThumbMetrics(fbWidth, fbHeight);
         explorerState.gridMaxScrollY = gm.maxScrollY;
         explorerState.gridViewportH = static_cast<double>(gm.gridH);
@@ -2705,6 +2788,13 @@ struct ViewerApp {
             }
             if (needsRender) {
                 renderSlot(active());
+            }
+            if (shared != nullptr) {
+                for (auto& other : shared->windows) {
+                    if (other.get() != this && other->needsRender) {
+                        other->renderSlot(other->active());
+                    }
+                }
             }
             glfwWaitEventsTimeout(modalState.config.hasInput ? 0.08 : 0.05);
         }
@@ -2770,17 +2860,28 @@ struct ViewerApp {
         std::vector<UiVertex> vertices;
         std::vector<uint32_t> indices;
 
-        if (thumbnailMode) {
-            if (!alreadyPrepared) {
-                prepareExplorerStateAndRegions(fbWidth, fbHeight);
+        // If building the UI mesh rasterizes a new glyph/icon, Cobbletext repacks the entire atlas
+        // (changing UVs of glyphs emitted earlier in the same pass). Re-emit once when atlasGeneration
+        // advances so every vertex UV is guaranteed to match the uploaded atlas texture on Frame 1.
+        for (int pass = 0; pass < 2; pass++) {
+            const uint64_t genBefore = shared->uiFont.atlasGeneration();
+            vertices.clear();
+            indices.clear();
+            if (thumbnailMode) {
+                if (pass == 0 && !alreadyPrepared) {
+                    prepareExplorerStateAndRegions(fbWidth, fbHeight);
+                }
+                explorerState.visibleCaptions = currentVisibleCaptions;
+                buildExplorerUiMesh(explorerRegions, explorerTheme, explorerState, shared->uiFont, vertices, indices);
             }
-            explorerState.visibleCaptions = currentVisibleCaptions;
-            buildExplorerUiMesh(explorerRegions, explorerTheme, explorerState, uiFont, vertices, indices);
-        }
-        if (modalActive) {
-            const float dpi = windowHost.windowDpiScale(activeSlot);
-            modalLayout = computeModalDialogLayout(fbWidth, fbHeight, dpi, modalState, uiFont);
-            appendModalDialogMesh(modalLayout, explorerTheme, modalState, uiFont, vertices, indices);
+            if (modalActive) {
+                const float dpi = windowHost.windowDpiScale(activeSlot);
+                modalLayout = computeModalDialogLayout(fbWidth, fbHeight, dpi, modalState, shared->uiFont);
+                appendModalDialogMesh(modalLayout, explorerTheme, modalState, shared->uiFont, vertices, indices);
+            }
+            if (shared->uiFont.atlasGeneration() == genBefore) {
+                break;
+            }
         }
         syncUiFontTextureIfNeeded();
 
@@ -4668,7 +4769,9 @@ struct ViewerApp {
     void navigateThumbnailDirectory(
             const std::filesystem::path& dirPath,
             const std::optional<std::filesystem::path>& focusChildPath = std::nullopt,
-            const bool recordHistory = true) {
+            const bool recordHistory = true,
+            const std::optional<double> restoreScrollY = std::nullopt,
+            const int maxPreloadMs = 380) {
         if (activeWindow() == nullptr) return;
         const std::filesystem::path cleanDir = resolveFullPath(stripTrailingSeparators(dirPath));
         std::error_code ec;
@@ -4711,13 +4814,28 @@ struct ViewerApp {
                                 ? defaultExplorerWindowRect(monitor)
                                 : centeredThumbWindowRect(thumbFiles.size(), monitor, thumbLayout)));
         prepareExplorerStateAndRegions(targetRect.width, targetRect.height);
-        thumbScrollY = 0.0;
-        ensureSelectedThumbVisible(targetRect.width, targetRect.height);
+        if (restoreScrollY.has_value()) {
+            const ThumbGridMetrics gm = computeThumbMetrics(targetRect.width, targetRect.height);
+            thumbScrollY = std::clamp(*restoreScrollY, 0.0, gm.maxScrollY);
+        } else {
+            thumbScrollY = 0.0;
+            ensureSelectedThumbVisible(targetRect.width, targetRect.height);
+        }
         // Decode & upload the visible page of icons/thumbnails behind the scenes while the
-        // previous folder stays undisturbed on the front buffer, then flip atomically on VBlank!
-        preloadVisibleThumbsBeforePresent(targetRect.width, targetRect.height, 380);
+        // previous folder stays undisturbed on screen, then present atomically in a single VSync!
+        if (maxPreloadMs > 0) {
+            preloadVisibleThumbsBeforePresent(targetRect.width, targetRect.height, maxPreloadMs);
+        } else {
+            scheduleVisibleThumbnails(targetRect.width, targetRect.height);
+        }
         setSceneMode(true);
-        swapToStandby(targetRect, std::nullopt);
+        if (shown && windowHost.matchesWindowRect(activeSlot, targetRect) && !windowHost.hasClipRegion(activeSlot)) {
+            // Same window rect: render in-place on the active Vulkan swapchain (zero HWND hide/show DWM flash!).
+            updateSlotLayout(active(), targetRect.width, targetRect.height);
+            renderSlot(active(), /*waitForPresent=*/true, /*revealIfFirst=*/false);
+        } else {
+            swapToStandby(targetRect, std::nullopt);
+        }
         updateWindowTitle(cleanDir);
         log("Opened Explorer directory: " + utf8FromPath(activeFolderPath())
                 + " (items=" + std::to_string(thumbFiles.size())
@@ -4776,10 +4894,10 @@ struct ViewerApp {
         const std::optional<std::filesystem::path> focus = tab.selectedPath.empty()
                 ? std::nullopt
                 : std::optional<std::filesystem::path>(tab.selectedPath);
-        navigateThumbnailDirectory(tab.directory, focus, false);
+        navigateThumbnailDirectory(tab.directory, focus, false, tab.scrollY, /*maxPreloadMs=*/120);
     }
 
-    void closeExplorerTab(const size_t idx) {
+    void closeExplorerTab(const size_t idx, const int maxPreloadMs = 380) {
         if (!thumbnailMode || idx >= explorerTabs.size()) return;
         if (explorerTabs.size() <= 1) {
             closeRequested = true;
@@ -4797,11 +4915,61 @@ struct ViewerApp {
             const std::optional<std::filesystem::path> focus = tab.selectedPath.empty()
                     ? std::nullopt
                     : std::optional<std::filesystem::path>(tab.selectedPath);
-            navigateThumbnailDirectory(tab.directory, focus, false);
+            navigateThumbnailDirectory(tab.directory, focus, false, tab.scrollY, maxPreloadMs);
         } else {
             uiDirty = true;
             needsRender = true;
         }
+    }
+
+    void cancelTabDrag() {
+        if (!tabDragging) return;
+        tabDragging = false;
+        tabDragOffsetX = 0.0f;
+        windowHost.setMouseCapture(activeSlot, false);
+        uiDirty = true;
+        needsRender = true;
+    }
+
+    void detachTabToNewWindow(const size_t idx, const float clientDropX, const float clientDropY) {
+        if (!thumbnailMode || shared == nullptr || idx >= explorerTabs.size() || explorerTabs.size() <= 1) return;
+        syncActiveTabState(activeFolderPath());
+        const ExplorerTab& tab = explorerTabs[idx];
+        if (tab.directory.empty()) return;
+
+        int screenX = 0;
+        int screenY = 0;
+        if (!platform::cursorScreenPos(screenX, screenY)) {
+            if (!windowHost.clientToScreen(activeSlot,
+                    static_cast<int>(std::lround(clientDropX)),
+                    static_cast<int>(std::lround(clientDropY)),
+                    screenX, screenY)) {
+                const WindowRect cur = currentWindowRect();
+                screenX = cur.x + 48;
+                screenY = cur.y + 48;
+            }
+        }
+
+        const WindowRect cur = currentWindowRect();
+        const platform::Rect work = platform::monitorWorkAreaAtPoint(screenX, screenY);
+        const int w = std::clamp(cur.width, MIN_WINDOW_SIZE, std::max(MIN_WINDOW_SIZE, work.width));
+        const int h = std::clamp(cur.height, MIN_WINDOW_SIZE, std::max(MIN_WINDOW_SIZE, work.height));
+        const int grabX = std::clamp(static_cast<int>(std::lround(tabDragGrabOffsetX)), 16, 180);
+        const int grabY = 20;
+
+        PendingTearOff req;
+        req.source = this;
+        req.tabIndex = idx;
+        req.tab = tab;
+        req.rect = {screenX - grabX, screenY - grabY, w, h};
+        req.grabX = grabX;
+        req.grabY = grabY;
+        req.thumbCellSize = thumbLayout.cellSize;
+        req.navPaneWidthDip = navPaneWidthDip;
+        req.chromeVisible = explorerChromeVisible;
+        req.captionsVisible = thumbCaptionsVisible;
+        req.sortOrder = folderIndex.sortOrder();
+        shared->pendingTearOff = std::move(req);
     }
 
     void toggleExplorerChrome() {
@@ -5582,14 +5750,6 @@ struct ViewerApp {
                 utils::EntityManager::get().destroy(uiEntity);
                 uiEntity = {};
             }
-            if (uiFontTexture != nullptr) {
-                engine->destroy(uiFontTexture);
-                uiFontTexture = nullptr;
-            }
-            if (uiIconArrayTexture != nullptr) {
-                engine->destroy(uiIconArrayTexture);
-                uiIconArrayTexture = nullptr;
-            }
             if (uiVertexBuffer != nullptr) {
                 engine->destroy(uiVertexBuffer);
                 uiVertexBuffer = nullptr;
@@ -5601,10 +5761,6 @@ struct ViewerApp {
             if (uiMaterialInstance != nullptr) {
                 engine->destroy(uiMaterialInstance);
                 uiMaterialInstance = nullptr;
-            }
-            if (uiMaterial != nullptr) {
-                engine->destroy(uiMaterial);
-                uiMaterial = nullptr;
             }
             if (hudInScene) {
                 scene->remove(hudEntity);
@@ -5635,10 +5791,6 @@ struct ViewerApp {
                 engine->destroy(hudMaterialInstance);
                 hudMaterialInstance = nullptr;
             }
-            if (hudMaterial != nullptr) {
-                engine->destroy(hudMaterial);
-                hudMaterial = nullptr;
-            }
             if (starInScene) {
                 scene->remove(starEntity);
                 starInScene = false;
@@ -5663,10 +5815,6 @@ struct ViewerApp {
             if (starMaterialInstance != nullptr) {
                 engine->destroy(starMaterialInstance);
                 starMaterialInstance = nullptr;
-            }
-            if (starMaterial != nullptr) {
-                engine->destroy(starMaterial);
-                starMaterial = nullptr;
             }
             if (thumbGridInScene) {
                 scene->remove(thumbGridEntity);
@@ -5694,10 +5842,6 @@ struct ViewerApp {
                 engine->destroy(thumbMaterialInstance);
                 thumbMaterialInstance = nullptr;
             }
-            if (thumbMaterial != nullptr) {
-                engine->destroy(thumbMaterial);
-                thumbMaterial = nullptr;
-            }
             if (quadInScene) {
                 scene->remove(quadEntity);
                 quadInScene = false;
@@ -5714,10 +5858,6 @@ struct ViewerApp {
             if (materialInstance != nullptr) {
                 engine->destroy(materialInstance);
                 materialInstance = nullptr;
-            }
-            if (material != nullptr) {
-                engine->destroy(material);
-                material = nullptr;
             }
             if (vertexBuffer != nullptr) {
                 engine->destroy(vertexBuffer);
@@ -5751,7 +5891,6 @@ struct ViewerApp {
                 engine->destroy(scene);
                 scene = nullptr;
             }
-            filament::Engine::destroy(&engine);
             engine = nullptr;
         }
         for (WindowSlot& slot : slots) {
@@ -5761,9 +5900,92 @@ struct ViewerApp {
             }
         }
         windowHost.detachAndDestroy();
-        log("Shutdown complete");
+        log("Window closed cleanly");
     }
 };
+
+void SharedRuntime::ensureUiSharedInitialized(const float dpi) {
+    if (engine == nullptr) return;
+    if (uiIconArrayTexture == nullptr) {
+        uiIconArrayTexture = filament::Texture::Builder()
+                .width(UI_ICON_TEX_DIM)
+                .height(UI_ICON_TEX_DIM)
+                .depth(UI_ICON_SLOTS)
+                .levels(1)
+                .sampler(filament::Texture::Sampler::SAMPLER_2D_ARRAY)
+                .format(filament::Texture::InternalFormat::RGBA8)
+                .build(*engine);
+        auto* blank = new std::vector<uint8_t>(static_cast<size_t>(UI_ICON_TEX_DIM) * UI_ICON_TEX_DIM * 4u, 0);
+        filament::Texture::PixelBufferDescriptor zeroBuf(
+                blank->data(), blank->size(),
+                filament::Texture::Format::RGBA, filament::Texture::Type::UBYTE,
+                [](void*, size_t, void* user) { delete static_cast<std::vector<uint8_t>*>(user); }, blank);
+        uiIconArrayTexture->setImage(*engine, 0, 0, 0, 0, UI_ICON_TEX_DIM, UI_ICON_TEX_DIM, 1, std::move(zeroBuf));
+    }
+    if (!uiFont.isValid() || std::abs(uiFontDpi - dpi) > 0.05f) {
+        uiFontDpi = dpi;
+        uploadedFontGen = 0;
+        uiFont.build(platform::defaultUiFontPath(), dpi, platform::defaultUiIconFontPath());
+        syncUiFontTextureForAllWindows(nullptr);
+    }
+    ensureTemplateNavTreeLoaded();
+}
+
+void SharedRuntime::syncUiFontTextureForAllWindows(ViewerApp* initiator) {
+    if (engine == nullptr || !uiFont.isValid()) return;
+    const uint64_t gen = uiFont.atlasGeneration();
+    if (uiFontTexture != nullptr && gen == uploadedFontGen) return;
+
+    const uint32_t w = static_cast<uint32_t>(uiFont.atlasWidth());
+    const uint32_t h = static_cast<uint32_t>(uiFont.atlasHeight());
+    if (w == 0 || h == 0 || uiFont.atlasR8().empty()) return;
+
+    filament::Texture* oldTex = uiFontTexture;
+    uiFontTexture = filament::Texture::Builder()
+            .width(w)
+            .height(h)
+            .levels(1)
+            .sampler(filament::Texture::Sampler::SAMPLER_2D)
+            .format(filament::Texture::InternalFormat::R8)
+            .build(*engine);
+
+    auto* kept = new std::vector<uint8_t>(uiFont.atlasR8());
+    filament::Texture::PixelBufferDescriptor buf(
+            kept->data(),
+            kept->size(),
+            filament::Texture::Format::R,
+            filament::Texture::Type::UBYTE,
+            [](void*, size_t, void* user) { delete static_cast<std::vector<uint8_t>*>(user); },
+            kept);
+    uiFontTexture->setImage(*engine, 0, std::move(buf));
+
+    filament::TextureSampler sampler(
+            filament::TextureSampler::MinFilter::LINEAR,
+            filament::TextureSampler::MagFilter::LINEAR,
+            filament::TextureSampler::WrapMode::CLAMP_TO_EDGE);
+    for (auto& wptr : windows) {
+        if (wptr && wptr->uiMaterialInstance != nullptr) {
+            wptr->uiMaterialInstance->setParameter("fontAtlas", uiFontTexture, sampler);
+            if (wptr.get() != initiator) {
+                wptr->uiDirty = true;
+                wptr->needsRender = true;
+            }
+        }
+    }
+    if (spareWindow && spareWindow->uiMaterialInstance != nullptr) {
+        spareWindow->uiMaterialInstance->setParameter("fontAtlas", uiFontTexture, sampler);
+        spareWindow->uiDirty = true;
+    }
+    if (initiator != nullptr && initiator->uiMaterialInstance != nullptr) {
+        initiator->uiMaterialInstance->setParameter("fontAtlas", uiFontTexture, sampler);
+    }
+    uploadedFontGen = gen;
+
+    if (oldTex != nullptr) {
+        engine->flushAndWait();
+        engine->destroy(oldTex);
+    }
+}
 
 void ViewerApp::checkForDuplicates() {
     if (transferInProgress || showingEmptyMessage) return;
@@ -6341,7 +6563,9 @@ void onKey(GLFWwindow* window, const int key, int, const int action, const int m
             return;
         }
         if (key == GLFW_KEY_ESCAPE) {
-            if (app->windowHost.isMetadataWindowOpen()) {
+            if (app->tabDragging) {
+                app->cancelTabDrag();
+            } else if (app->windowHost.isMetadataWindowOpen()) {
                 app->closeMetadataWindow();
             } else if (app->slideshowActive) {
                 app->stopSlideshow(true);
@@ -6440,7 +6664,7 @@ void onMouseButton(GLFWwindow* window, const int button, const int action, int) 
         if (action == GLFW_PRESS) {
             if (hit == ModalHitId::InputBox && app->modalState.config.hasInput) {
                 const size_t pos = app->modalState.byteIndexForInputX(
-                        app->modalLayout, app->uiFont, static_cast<float>(cx));
+                        app->modalLayout, app->shared->uiFont, static_cast<float>(cx));
                 app->modalState.clearSelectionTo(pos);
                 app->modalState.draggingSelection = true;
             } else if (hit == ModalHitId::CancelButton || hit == ModalHitId::ConfirmButton) {
@@ -6490,6 +6714,10 @@ void onMouseButton(GLFWwindow* window, const int button, const int action, int) 
 
     if ((button == GLFW_MOUSE_BUTTON_LEFT || button == GLFW_MOUSE_BUTTON_MIDDLE) && action == GLFW_RELEASE) {
         if (button == GLFW_MOUSE_BUTTON_LEFT) {
+            if (app->tabDragging) {
+                app->cancelTabDrag();
+                return;
+            }
             if (app->navSplitterDragging) {
                 app->navSplitterDragging = false;
                 app->saveSettings();
@@ -6590,10 +6818,25 @@ void onMouseButton(GLFWwindow* window, const int button, const int action, int) 
         app->needsRender = true;
         return;
     }
-    // Switching tabs with left-click fires immediately on press; all window/toolbar/nav buttons
-    // arm on press and execute on mouse-up (so closing/minimizing never leaks mouse-up to windows below).
+    // Switching tabs with left-click fires immediately on press and arms tab drag/tear-off;
+    // all window/toolbar/nav buttons arm on press and execute on mouse-up.
     if (uiHit.action == ExplorerActionId::TabSelect && !middleClick) {
         app->handleExplorerAction(uiHit, false);
+        if (uiHit.index >= 0 && static_cast<size_t>(uiHit.index) < app->explorerTabs.size()) {
+            app->tabDragging = true;
+            app->tabDragIndex = static_cast<size_t>(uiHit.index);
+            app->tabDragStartX = static_cast<float>(cx);
+            app->tabDragStartY = static_cast<float>(cy);
+            app->tabDragOffsetX = 0.0f;
+            if (app->tabDragIndex < app->explorerRegions.tabRects.size()) {
+                app->tabDragGrabOffsetX = std::clamp(
+                        static_cast<float>(cx) - app->explorerRegions.tabRects[app->tabDragIndex].x0,
+                        16.0f, 180.0f);
+            } else {
+                app->tabDragGrabOffsetX = 60.0f;
+            }
+            app->windowHost.setMouseCapture(app->activeSlot, true);
+        }
         return;
     }
     if (uiHit.action != ExplorerActionId::None &&
@@ -6642,7 +6885,7 @@ void onCursorPos(GLFWwindow* window, const double xpos, const double ypos) {
                 app->modalState.draggingSelection = false;
             } else {
                 app->modalState.caretPos = app->modalState.byteIndexForInputX(
-                        app->modalLayout, app->uiFont, static_cast<float>(xpos));
+                        app->modalLayout, app->shared->uiFont, static_cast<float>(xpos));
                 app->modalState.resetBlink();
                 app->uiDirty = true;
                 app->needsRender = true;
@@ -6665,6 +6908,70 @@ void onCursorPos(GLFWwindow* window, const double xpos, const double ypos) {
     }
 
     if (app->thumbnailMode) {
+        if (app->tabDragging) {
+            if (glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) != GLFW_PRESS) {
+                app->cancelTabDrag();
+                return;
+            }
+            const float mx = static_cast<float>(xpos);
+            const float my = static_cast<float>(ypos);
+
+            // Dragging the only tab moves the whole window (just like Chrome / Windows 11 Explorer).
+            if (app->explorerTabs.size() <= 1) {
+                if (std::hypot(mx - app->tabDragStartX, my - app->tabDragStartY) > 6.0f) {
+                    app->cancelTabDrag();
+                    app->windowHost.beginWindowDrag(app->activeSlot);
+                }
+                return;
+            }
+
+            const float dpi = std::max(1.0f, app->explorerRegions.dpiScale);
+            const float dy = my - app->tabDragStartY;
+            const bool pulledOffTabBar =
+                    (std::abs(dy) >= std::round(10.0f * dpi)) ||
+                    (mx < -std::round(10.0f * dpi)) ||
+                    (mx > static_cast<float>(app->active().viewportWidth) + std::round(10.0f * dpi));
+            if (pulledOffTabBar) {
+                // Immediately detach & spawn the new window right under the cursor (no preview box!).
+                const size_t draggedIdx = app->tabDragIndex;
+                app->cancelTabDrag();
+                app->detachTabToNewWindow(draggedIdx, mx, my);
+                return;
+            }
+
+            if (app->tabDragIndex < app->explorerRegions.tabRects.size()) {
+                app->tabDragOffsetX = mx - app->tabDragStartX;
+                const UiRect& curTabR = app->explorerRegions.tabRects[app->tabDragIndex];
+                const float draggedCenter = (curTabR.x0 + curTabR.x1) * 0.5f + app->tabDragOffsetX;
+                if (app->tabDragIndex > 0) {
+                    const UiRect& leftR = app->explorerRegions.tabRects[app->tabDragIndex - 1];
+                    if (draggedCenter < (leftR.x0 + leftR.x1) * 0.5f) {
+                        const float pitch = curTabR.x0 - leftR.x0;
+                        std::swap(app->explorerTabs[app->tabDragIndex], app->explorerTabs[app->tabDragIndex - 1]);
+                        app->tabDragIndex--;
+                        app->activeTabIndex = app->tabDragIndex;
+                        app->tabDragStartX -= pitch;
+                        app->tabDragOffsetX = mx - app->tabDragStartX;
+                    }
+                }
+                if (app->tabDragIndex + 1 < app->explorerTabs.size() &&
+                    app->tabDragIndex + 1 < app->explorerRegions.tabRects.size()) {
+                    const UiRect& rightR = app->explorerRegions.tabRects[app->tabDragIndex + 1];
+                    if (draggedCenter > (rightR.x0 + rightR.x1) * 0.5f) {
+                        const float pitch = rightR.x0 - curTabR.x0;
+                        std::swap(app->explorerTabs[app->tabDragIndex], app->explorerTabs[app->tabDragIndex + 1]);
+                        app->tabDragIndex++;
+                        app->activeTabIndex = app->tabDragIndex;
+                        app->tabDragStartX += pitch;
+                        app->tabDragOffsetX = mx - app->tabDragStartX;
+                    }
+                }
+            }
+            app->windowHost.setCursorShape(app->activeSlot, platform::CursorShape::Hand);
+            app->uiDirty = true;
+            app->needsRender = true;
+            return;
+        }
         if (app->navSplitterDragging) {
             if (glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) != GLFW_PRESS) {
                 app->navSplitterDragging = false;
@@ -6835,35 +7142,595 @@ void onDrop(GLFWwindow* window, const int pathCount, const char** paths) {
     }
 }
 
+std::unique_ptr<ViewerApp> createWindowApp(
+        SharedRuntime& shared,
+        const WindowRect& initialRect,
+        const AppSettings& savedSettings,
+        const bool launchedIntoExplorer) {
+    auto appPtr = std::make_unique<ViewerApp>();
+    ViewerApp& app = *appPtr;
+    app.shared = &shared;
+    app.engine = shared.engine;
+    app.slots[0].index = 0;
+    app.slots[1].index = 1;
+
+    app.thumbLayout.cellSize = std::clamp(savedSettings.thumbCellSize, 96, 384);
+    app.folderIndex.setSortOrder(savedSettings.sortOrder == 1 ? FolderSortOrder::Name : FolderSortOrder::LastModified);
+    app.viewSizeMode = (savedSettings.viewSizeMode == 1) ? ViewSizeMode::Fullscreen
+            : (savedSettings.viewSizeMode == 2 ? ViewSizeMode::Actual : ViewSizeMode::Fit80);
+    app.blackBackground = savedSettings.blackBackground;
+    app.slideshowIntervalMs = savedSettings.slideshowIntervalMs;
+    app.slideshowShuffle = savedSettings.slideshowShuffle;
+    app.hudPinned = savedSettings.hudPinned;
+    app.explorerChromeVisible = savedSettings.explorerChromeVisible;
+    app.thumbCaptionsVisible = savedSettings.thumbCaptionsVisible;
+    app.navPaneWidthDip = std::clamp(savedSettings.navPaneWidthDip, 140, 520);
+    app.launchedIntoExplorer = launchedIntoExplorer;
+    app.explorerTheme = ExplorerTheme::fromWindowsSystem();
+
+    platform::WindowHostCallbacks hostCallbacks;
+    hostCallbacks.isMonitorBackdropActive = [&app]() { return app.useMonitorBackdropWindow(); };
+    hostCallbacks.isThumbnailMode = [&app]() { return app.thumbnailMode || app.modalActive; };
+    hostCallbacks.isImageZoomed = [&app]() { return app.isImageZoomed(); };
+    hostCallbacks.isTransferInProgress = [&app]() { return app.transferInProgress; };
+    hostCallbacks.hitTestThumbnail = [&app](const int x, const int y) { return app.hitTestThumbnail(x, y); };
+    hostCallbacks.hitTestExplorerChrome = [&app](const int x, const int y) {
+        if (app.modalActive) return platform::ChromeHit::Client;
+        return hitTestExplorerWindowChrome(app.explorerRegions, app.explorerState,
+                static_cast<float>(x), static_cast<float>(y));
+    };
+    hostCallbacks.onCloseRequested = [&app]() { app.closeRequested = true; };
+    hostCallbacks.onContextMenuRequested = [&app](const int sx, const int sy) {
+        if (app.modalActive) return;
+        app.pendingContextMenu = true;
+        app.pendingContextMenuX = sx;
+        app.pendingContextMenuY = sy;
+    };
+    hostCallbacks.onParentFolderRequested = [&app]() {
+        if (app.thumbnailMode) app.navBackRequested = true;
+        else app.parentFolderRequested = true;
+    };
+    hostCallbacks.onForwardNavRequested = [&app]() { app.navForwardRequested = true; };
+    hostCallbacks.onNeedRender = [&app]() { app.needsRender = true; };
+    hostCallbacks.onDisplayChanged = [&app]() { app.displayChangedRequested = true; };
+    hostCallbacks.onThemeChanged = [&app]() { app.themeChangedRequested = true; };
+    hostCallbacks.onFocusChanged = [&app](const bool focused) {
+        app.explorerFocused = focused;
+        app.uiDirty = true;
+        app.needsRender = true;
+    };
+    hostCallbacks.onCaptionDoubleClick = [&app]() { app.toggleMaximizeRequested = true; };
+    hostCallbacks.onLiveResizeTick = [&app](const bool isFinal) {
+        if (app.suppressResizeRender || !app.shown) return;
+        int curW = 0, curH = 0;
+        app.windowHost.getClientSize(app.activeSlot, curW, curH);
+        if (curW <= 0 || curH <= 0) return;
+        const bool sizeChanged = (curW != app.lastPresentedWidth || curH != app.lastPresentedHeight);
+        if (app.resizePendingPresent || sizeChanged || (isFinal && app.needsRender)) {
+            app.renderSlot(app.active(), /*waitForPresent=*/isFinal);
+            app.lastResizePresentTime = std::chrono::steady_clock::now();
+        }
+    };
+    app.windowHost.initOwner(initialRect, std::move(hostCallbacks));
+
+    glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
+    glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+    glfwWindowHint(GLFW_DECORATED, GLFW_FALSE);
+    glfwWindowHint(GLFW_RESIZABLE, GLFW_TRUE);
+    glfwWindowHint(GLFW_SCALE_TO_MONITOR, GLFW_FALSE);
+
+    for (WindowSlot& slot : app.slots) {
+        slot.window = glfwCreateWindow(initialRect.width, initialRect.height, "epsydo", nullptr, nullptr);
+        if (slot.window == nullptr) {
+            app.destroy();
+            throw std::runtime_error("Window could not be created");
+        }
+        glfwSetWindowPos(slot.window, initialRect.x, initialRect.y);
+        glfwSetWindowSizeLimits(slot.window, MIN_WINDOW_SIZE, MIN_WINDOW_SIZE, GLFW_DONT_CARE, GLFW_DONT_CARE);
+        glfwSetWindowUserPointer(slot.window, &app);
+        glfwSetKeyCallback(slot.window, onKey);
+        glfwSetCharCallback(slot.window, onChar);
+        glfwSetMouseButtonCallback(slot.window, onMouseButton);
+        glfwSetCursorPosCallback(slot.window, onCursorPos);
+        glfwSetScrollCallback(slot.window, onScroll);
+        glfwSetFramebufferSizeCallback(slot.window, onFramebufferSize);
+        glfwSetWindowRefreshCallback(slot.window, onWindowRefresh);
+        glfwSetDropCallback(slot.window, onDrop);
+        app.windowHost.attachSlot(slot.index, slot.window);
+    }
+
+    app.scene = app.engine->createScene();
+    app.cameraEntity = utils::EntityManager::get().create();
+    app.camera = app.engine->createCamera(app.cameraEntity);
+    app.camera->setProjection(filament::Camera::Projection::ORTHO, -1.0, 1.0, -1.0, 1.0, -1.0, 1.0);
+
+    filament::Renderer::ClearOptions clear;
+    clear.clearColor = {CLEAR_SRGB, CLEAR_SRGB, CLEAR_SRGB, 1.0f};
+    clear.clear = true;
+
+    filament::Renderer::DisplayInfo displayInfo;
+    displayInfo.refreshRate = 0.0f;  // Let Vulkan FIFO handle VSync; don't drop live resize frames.
+
+    for (WindowSlot& slot : app.slots) {
+        slot.swapChain = app.engine->createSwapChain(app.windowHost.nativeSwapChainHandle(slot.window));
+        app.windowHost.getClientSize(slot.index, slot.swapChainWidth, slot.swapChainHeight);
+        slot.renderer = app.engine->createRenderer();
+        slot.renderer->setDisplayInfo(displayInfo);
+        slot.renderer->setClearOptions(clear);
+        slot.view = app.engine->createView();
+        slot.view->setScene(app.scene);
+        slot.view->setCamera(app.camera);
+        slot.view->setPostProcessingEnabled(false);
+        slot.view->setShadowingEnabled(false);
+    }
+
+    app.materialInstance = shared.imageMaterial->createInstance();
+    app.materialInstance->setParameter("background", float3{CLEAR_LINEAR, CLEAR_LINEAR, CLEAR_LINEAR});
+
+    std::vector<QuadVertex> vertices = {
+            {-1.0f,  1.0f, 0.0f, 0.0f, 0.0f},
+            { 1.0f,  1.0f, 0.0f, 1.0f, 0.0f},
+            { 1.0f, -1.0f, 0.0f, 1.0f, 1.0f},
+            {-1.0f, -1.0f, 0.0f, 0.0f, 1.0f},
+            { 0.0f,  0.0f, 0.0f, 0.0f, 0.0f},
+    };
+    std::vector<uint16_t> indices = {0, 1, 2, 0, 2, 3};
+
+    app.vertexBuffer = filament::VertexBuffer::Builder()
+            .vertexCount(static_cast<uint32_t>(vertices.size()))
+            .bufferCount(1)
+            .attribute(filament::VertexAttribute::POSITION, 0, filament::VertexBuffer::AttributeType::FLOAT3,
+                    offsetof(QuadVertex, x), sizeof(QuadVertex))
+            .attribute(filament::VertexAttribute::UV0, 0, filament::VertexBuffer::AttributeType::FLOAT2,
+                    offsetof(QuadVertex, u), sizeof(QuadVertex))
+            .build(*app.engine);
+    app.vertexBuffer->setBufferAt(*app.engine, 0, handedOver(std::move(vertices)));
+
+    app.indexBuffer = filament::IndexBuffer::Builder()
+            .indexCount(static_cast<uint32_t>(indices.size()))
+            .bufferType(filament::IndexBuffer::IndexType::USHORT)
+            .build(*app.engine);
+    app.indexBuffer->setBuffer(*app.engine, handedOver(std::move(indices)));
+
+    app.quadEntity = utils::EntityManager::get().create();
+    filament::Box bounds;
+    bounds.set({-1.0f, -1.0f, -0.01f}, {1.0f, 1.0f, 0.01f});
+    filament::RenderableManager::Builder(1)
+            .boundingBox(bounds)
+            .material(0, app.materialInstance)
+            .geometry(0, filament::RenderableManager::PrimitiveType::TRIANGLES, app.vertexBuffer, app.indexBuffer, 0, 6)
+            .culling(false)
+            .receiveShadows(false)
+            .castShadows(false)
+            .build(*app.engine, app.quadEntity);
+    app.engine->getTransformManager().create(app.quadEntity);
+
+    app.starMaterialInstance = shared.starMaterial->createInstance();
+    app.starEntity = utils::EntityManager::get().create();
+
+    app.hudMaterialInstance = shared.hudMaterial->createInstance();
+    app.hudMaterialInstance->setParameter("opacity", 1.0f);
+    app.hudEntity = utils::EntityManager::get().create();
+    app.favorites.load();
+    app.prefetcher.start(app.folderIndex);
+    return appPtr;
+}
+
+void spawnTornOffWindow(SharedRuntime& shared, PendingTearOff&& req) {
+    const auto t0 = std::chrono::steady_clock::now();
+    AppSettings s;
+    s.thumbCellSize = req.thumbCellSize;
+    s.navPaneWidthDip = req.navPaneWidthDip;
+    s.explorerChromeVisible = req.chromeVisible;
+    s.thumbCaptionsVisible = req.captionsVisible;
+    s.sortOrder = (req.sortOrder == FolderSortOrder::Name) ? 1 : 0;
+
+    int curX = 0, curY = 0;
+    WindowRect initialRect = req.rect;
+    if (platform::cursorScreenPos(curX, curY)) {
+        initialRect.x = curX - req.grabX;
+        initialRect.y = curY - req.grabY;
+    }
+
+    const bool reusedSpare = (shared.spareWindow != nullptr);
+    std::unique_ptr<ViewerApp> winPtr;
+    if (reusedSpare) {
+        winPtr = std::move(shared.spareWindow);
+        ViewerApp& w = *winPtr;
+        w.thumbLayout.cellSize = std::clamp(s.thumbCellSize, 96, 384);
+        w.navPaneWidthDip = std::clamp(s.navPaneWidthDip, 140, 520);
+        w.explorerChromeVisible = s.explorerChromeVisible;
+        w.thumbCaptionsVisible = s.thumbCaptionsVisible;
+        w.folderIndex.setSortOrder(req.sortOrder);
+        if (req.source != nullptr) {
+            w.explorerTheme = req.source->explorerTheme;
+        }
+        int curW = 0, curH = 0;
+        w.windowHost.getClientSize(w.activeSlot, curW, curH);
+        if (curW != initialRect.width || curH != initialRect.height) {
+            w.windowHost.moveAndResizeSlot(w.activeSlot, initialRect, /*isHidden=*/true, w.suppressResizeRender);
+        } else {
+            w.windowHost.setSlotPosition(w.activeSlot, initialRect.x, initialRect.y);
+        }
+    } else {
+        winPtr = createWindowApp(shared, initialRect, s, /*launchedIntoExplorer=*/true);
+        winPtr->ensureThumbResourcesInitialized();
+        winPtr->ensureUiResourcesInitialized();
+    }
+    const auto t1 = std::chrono::steady_clock::now();
+    ViewerApp& win = *winPtr;
+    win.thumbnailMode = true;
+    win.applyBackgroundClearColors();
+
+    // Transfer the torn-off tab's full state (history, scroll, selection) to the new window.
+    win.explorerTabs.clear();
+    win.explorerTabs.push_back(req.tab);
+    win.activeTabIndex = 0;
+    win.thumbFolderGen = 1;
+
+    // Fast path: if the source window currently has this exact tab active, swap its already-uploaded
+    // GPU thumbArrayTexture directly into the new window — 0ms thumbnail decode!
+    bool transferredGpuThumbs = false;
+    ViewerApp* src = req.source;
+    if (src != nullptr && src->thumbnailMode && src->thumbArrayTexture != nullptr &&
+        src->activeTabIndex == req.tabIndex && src->thumbMaterialInstance != nullptr) {
+        std::swap(win.thumbArrayTexture, src->thumbArrayTexture);
+        filament::TextureSampler sampler(
+                filament::TextureSampler::MinFilter::LINEAR,
+                filament::TextureSampler::MagFilter::LINEAR,
+                filament::TextureSampler::WrapMode::CLAMP_TO_EDGE);
+        win.thumbMaterialInstance->setParameter("thumbs", win.thumbArrayTexture, sampler);
+        src->thumbMaterialInstance->setParameter("thumbs", src->thumbArrayTexture, sampler);
+
+        win.thumbFiles = src->thumbFiles;
+        win.thumbFilenamesUtf8 = src->thumbFilenamesUtf8;
+        win.thumbDirCount = src->thumbDirCount;
+        win.thumbSelected = src->thumbSelected;
+        win.thumbScrollY = src->thumbScrollY;
+        win.thumbGpuSlots = src->thumbGpuSlots;
+        for (auto& gs : win.thumbGpuSlots) {
+            if (gs.occupied) gs.folderGeneration = win.thumbFolderGen;
+        }
+        win.thumbFileToSlot = src->thumbFileToSlot;
+        win.thumbFailedIndices = src->thumbFailedIndices;
+        win.thumbLruTick = src->thumbLruTick;
+
+        src->thumbGpuSlots = {};
+        src->thumbFileToSlot.clear();
+        src->thumbFailedIndices.clear();
+        transferredGpuThumbs = true;
+    }
+
+    win.folderIndex.setDirectory(req.tab.directory);
+    win.folderWatcher.watch(req.tab.directory);
+    if (!transferredGpuThumbs) {
+        win.syncThumbFilesFromFolderIndex(
+                req.tab.selectedPath.empty() ? std::nullopt : std::optional<std::filesystem::path>(req.tab.selectedPath),
+                0);
+        win.thumbScrollY = req.tab.scrollY;
+    }
+    win.thumbCache.setFolder(win.thumbFolderGen, win.thumbFiles);
+    win.updateWindowTitle(req.tab.directory);
+    win.prepareExplorerStateAndRegions(initialRect.width, initialRect.height);
+    if (!transferredGpuThumbs) {
+        win.preloadVisibleThumbsBeforePresent(initialRect.width, initialRect.height, 80);
+    }
+    win.updateSlotLayout(win.active(), initialRect.width, initialRect.height);
+    win.setSceneMode(true);
+
+    if (platform::cursorScreenPos(curX, curY)) {
+        const int nx = curX - req.grabX;
+        const int ny = curY - req.grabY;
+        win.windowHost.setSlotPosition(win.activeSlot, nx, ny);
+        win.tearOffLastWinX = nx;
+        win.tearOffLastWinY = ny;
+    }
+    if (platform::isPrimaryMouseButtonDown()) {
+        win.tearOffDragActive = true;
+        win.tearOffDragGrabX = req.grabX;
+        win.tearOffDragGrabY = req.grabY;
+    }
+    // Reveal + UpdateWindow FIRST, then present directly into the visible HWND so Windows DWM
+    // latches the full rendered frame immediately (never a hollow border until mouse release).
+    win.windowHost.revealFirstWindow(win.activeSlot);
+    win.shown = true;
+    win.renderSlot(win.active(), /*waitForPresent=*/true, /*revealIfFirst=*/false);
+    win.needsRender = true;
+    const auto t2 = std::chrono::steady_clock::now();
+    win.resetCursorIdle(false);
+    shared.windows.push_back(std::move(winPtr));
+
+    // Remove the torn-off tab from the source window NON-BLOCKINGLY: kick off background folder
+    // indexing for the remaining tab and redraw its tab bar immediately so the new window's
+    // live drag never stalls waiting on disk I/O.
+    if (src != nullptr && req.tabIndex < src->explorerTabs.size() && src->explorerTabs.size() > 1) {
+        const bool closingActive = (req.tabIndex == src->activeTabIndex);
+        src->explorerTabs.erase(src->explorerTabs.begin() + static_cast<std::ptrdiff_t>(req.tabIndex));
+        if (src->activeTabIndex >= src->explorerTabs.size()) {
+            src->activeTabIndex = src->explorerTabs.size() - 1;
+        } else if (req.tabIndex < src->activeTabIndex) {
+            src->activeTabIndex--;
+        }
+        if (closingActive) {
+            const ExplorerTab& nextTab = src->explorerTabs[src->activeTabIndex];
+            src->folderIndex.setDirectory(nextTab.directory);
+            src->folderWatcher.watch(nextTab.directory);
+            src->pendingAsyncTabReload = true;
+            src->pendingAsyncTabFocus = nextTab.selectedPath.empty()
+                    ? std::nullopt
+                    : std::optional<std::filesystem::path>(nextTab.selectedPath);
+            src->pendingAsyncTabScrollY = nextTab.scrollY;
+            src->thumbFiles.clear();
+            src->thumbFilenamesUtf8.clear();
+            src->thumbGridDirty = true;
+        }
+        src->uiDirty = true;
+        src->needsRender = true;
+    }
+
+    const auto msCreate = std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
+    const auto msRender = std::chrono::duration_cast<std::chrono::milliseconds>(t2 - t1).count();
+    const auto msTotal = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - t0).count();
+    log("Tear-off window spawned in " + std::to_string(msTotal) + "ms (create=" +
+            std::to_string(msCreate) + "ms, setup+render=" + std::to_string(msRender) +
+            "ms, spare=" + std::to_string(reusedSpare ? 1 : 0) +
+            ", gpuTransfer=" + std::to_string(transferredGpuThumbs ? 1 : 0) + ")");
+}
+
+void tickWindowApp(ViewerApp& app) {
+    if (std::exchange(app.pendingContextMenu, false)) {
+        app.showContextMenu(app.pendingContextMenuX, app.pendingContextMenuY);
+    }
+    if (std::exchange(app.copyImageRequested, false)) {
+        const std::filesystem::path imgPath = app.activeContextFilePath();
+        const std::filesystem::path itemPath = app.activeContextPath();
+        if (!imgPath.empty()) {
+            if (copyImageToClipboard(app.activeWindow(), imgPath)) {
+                app.showToast("Copied image");
+            }
+        } else if (!itemPath.empty()) {
+            if (platform::copyTextToClipboard(app.activeWindow(), utf8FromPath(resolveFullPath(itemPath).filename()))) {
+                app.showToast("Copied filename");
+            }
+        }
+    }
+    if (std::exchange(app.copyPathRequested, false)) {
+        const std::filesystem::path itemPath = app.activeContextPath();
+        if (!itemPath.empty()) {
+            if (platform::copyTextToClipboard(app.activeWindow(), utf8FromPath(resolveFullPath(itemPath)))) {
+                app.showToast("Copied path");
+            }
+        }
+    }
+    if (std::exchange(app.renameRequested, false)) {
+        app.renameCurrentFile();
+    }
+    if (std::exchange(app.toggleThumbnailModeRequested, false)) {
+        if (app.thumbnailMode) {
+            app.exitThumbnailModeAndOpenSelected(true);
+        } else {
+            app.enterThumbnailMode();
+        }
+    }
+    if (app.pendingAsyncTabReload && app.folderIndex.isReady()) {
+        app.pendingAsyncTabReload = false;
+        const auto focus = std::exchange(app.pendingAsyncTabFocus, std::nullopt);
+        const auto scrollY = std::exchange(app.pendingAsyncTabScrollY, std::nullopt);
+        app.syncThumbFilesFromFolderIndex(focus, 0);
+        const int fbW = app.active().viewportWidth;
+        const int fbH = app.active().viewportHeight;
+        app.prepareExplorerStateAndRegions(fbW, fbH);
+        if (scrollY.has_value()) {
+            const ThumbGridMetrics gm = app.computeThumbMetrics(fbW, fbH);
+            app.thumbScrollY = std::clamp(*scrollY, 0.0, gm.maxScrollY);
+        } else {
+            app.thumbScrollY = 0.0;
+            app.ensureSelectedThumbVisible(fbW, fbH);
+        }
+        app.updateWindowTitle(app.activeFolderPath());
+        app.thumbQueueDirty = true;
+        app.thumbGridDirty = true;
+        app.uiDirty = true;
+        app.needsRender = true;
+    }
+    if (std::exchange(app.parentFolderRequested, false)) {
+        app.navigateToParentFolder();
+    }
+    if (std::exchange(app.cycleSortRequested, false)) {
+        app.cycleSortOrder();
+    }
+    if (std::exchange(app.toggleFavoriteRequested, false)) {
+        app.toggleFavorite();
+    }
+    if (std::exchange(app.toggleFavoritesFilterRequested, false)) {
+        app.toggleFavoritesFilter();
+    }
+    if (std::exchange(app.moveFavoritesRequested, false)) {
+        app.moveFavorites();
+    }
+    if (std::exchange(app.toggleInfoRequested, false)) {
+        app.toggleMetadataWindow();
+    }
+    if (std::exchange(app.deleteRequested, false)) {
+        app.deleteCurrentImage();
+    }
+    if (std::exchange(app.toggleHudRequested, false)) {
+        app.toggleHudPinned();
+    }
+    if (std::exchange(app.toggleSlideshowRequested, false)) {
+        app.toggleSlideshow();
+    }
+    if (std::exchange(app.toggleAnimPauseRequested, false)) {
+        app.toggleAnimPause();
+    }
+    if (const int animStep = std::exchange(app.pendingAnimFrameStep, 0); animStep != 0) {
+        app.stepAnimationFrame(animStep);
+    }
+    if (std::exchange(app.resetZoomRequested, false)) {
+        app.resetZoom();
+    }
+    if (const int rotDelta = std::exchange(app.pendingRotateDelta, 0); rotDelta != 0) {
+        app.rotateImage(rotDelta);
+    }
+    if (std::exchange(app.flipHRequested, false)) {
+        app.flipImage(true);
+    }
+    if (std::exchange(app.flipVRequested, false)) {
+        app.flipImage(false);
+    }
+    if (std::exchange(app.hasPendingImageZoom, false)) {
+        const double factor = std::exchange(app.pendingImageZoomFactor, 1.0);
+        app.zoomImageAt(factor, app.pendingImageZoomCursorX, app.pendingImageZoomCursorY);
+    }
+    if (const int thumbDelta = std::exchange(app.pendingThumbSizeDelta, 0); thumbDelta != 0) {
+        app.adjustThumbCellSize(thumbDelta);
+    }
+    if (std::exchange(app.openSelectedThumbRequested, false)) {
+        app.exitThumbnailModeAndOpenSelected();
+    }
+    if (std::exchange(app.toggleFullscreenRequested, false)) {
+        app.cycleViewSizeMode();
+    }
+    if (std::exchange(app.toggleBlackBackgroundRequested, false)) {
+        app.toggleBlackBackground();
+    }
+    if (std::exchange(app.exitFullscreenRequested, false)) {
+        app.exitFullscreen();
+    }
+    if (std::exchange(app.displayChangedRequested, false)) {
+        app.handleDisplayChanged();
+    }
+    if (std::exchange(app.themeChangedRequested, false)) {
+        app.refreshSystemTheme();
+    }
+    if (std::exchange(app.toggleMaximizeRequested, false)) {
+        app.toggleExplorerMaximize();
+    }
+    if (std::exchange(app.toggleExplorerChromeRequested, false)) {
+        app.toggleExplorerChrome();
+    }
+    if (std::exchange(app.toggleCaptionsRequested, false)) {
+        app.toggleThumbCaptions();
+    }
+    if (std::exchange(app.newTabRequested, false)) {
+        app.openNewExplorerTab(platform::userHomeDir());
+    }
+    if (std::exchange(app.closeTabRequested, false)) {
+        app.closeExplorerTab(app.activeTabIndex);
+    }
+    if (const int tabDelta = std::exchange(app.cycleTabDelta, 0); tabDelta != 0 && app.explorerTabs.size() > 1) {
+        const ptrdiff_t n = static_cast<ptrdiff_t>(app.explorerTabs.size());
+        ptrdiff_t next = (static_cast<ptrdiff_t>(app.activeTabIndex) + tabDelta) % n;
+        if (next < 0) next += n;
+        app.switchExplorerTab(static_cast<size_t>(next));
+    }
+    if (std::exchange(app.navBackRequested, false)) {
+        app.navigateBackInTab();
+    }
+    if (std::exchange(app.navForwardRequested, false)) {
+        app.navigateForwardInTab();
+    }
+    if (std::exchange(app.refreshFolderRequested, false)) {
+        if (!app.activeFolderPath().empty()) {
+            app.navigateThumbnailDirectory(app.activeFolderPath(), std::nullopt, false);
+            app.showToast("Refreshed");
+        }
+    }
+    if (!app.pendingDropPath.empty()) {
+        const std::filesystem::path dropped = std::exchange(app.pendingDropPath, {});
+        app.handleDroppedPath(dropped);
+    }
+    if (!app.transferInProgress && app.folderWatcher.consumeDebouncedChange()) {
+        app.handleExternalFolderChange();
+    }
+    if (const int favStep = std::exchange(app.pendingFavStep, 0); favStep != 0) {
+        app.navigateFavorite(favStep);
+    }
+    if (app.pendingAsyncTabReload && app.folderIndex.isReady()) {
+        app.pendingAsyncTabReload = false;
+        const auto focus = std::exchange(app.pendingAsyncTabFocus, std::nullopt);
+        const auto scrollY = std::exchange(app.pendingAsyncTabScrollY, std::nullopt);
+        app.syncThumbFilesFromFolderIndex(focus, 0);
+        const int fbW = app.active().viewportWidth;
+        const int fbH = app.active().viewportHeight;
+        app.prepareExplorerStateAndRegions(fbW, fbH);
+        if (scrollY.has_value()) {
+            const ThumbGridMetrics gm = app.computeThumbMetrics(fbW, fbH);
+            app.thumbScrollY = std::clamp(*scrollY, 0.0, gm.maxScrollY);
+        } else {
+            app.thumbScrollY = 0.0;
+            app.ensureSelectedThumbVisible(fbW, fbH);
+        }
+        app.updateWindowTitle(app.activeFolderPath());
+        app.thumbQueueDirty = true;
+        app.thumbGridDirty = true;
+        app.uiDirty = true;
+        app.needsRender = true;
+    }
+    if (app.thumbnailMode) {
+        app.handleThumbNavigation();
+        if (app.pollAndUploadCompletedThumbs()) {
+            app.thumbGridDirty = true;
+            app.needsRender = true;
+        }
+    } else {
+        if (const int step = std::exchange(app.pendingStep, 0); step != 0) {
+            app.navigateFolder(step);
+            if (app.slideshowActive) {
+                app.nextSlideshowTime = std::chrono::steady_clock::now() +
+                        std::chrono::milliseconds(app.slideshowIntervalMs);
+            }
+        }
+        app.advanceAnimationIfDue();
+        app.advanceSlideshowIfDue();
+    }
+    if (app.tearOffDragActive) {
+        if (!platform::isPrimaryMouseButtonDown()) {
+            app.tearOffDragActive = false;
+        } else {
+            int cx = 0, cy = 0;
+            if (platform::cursorScreenPos(cx, cy)) {
+                const int nx = cx - app.tearOffDragGrabX;
+                const int ny = cy - app.tearOffDragGrabY;
+                if (nx != app.tearOffLastWinX || ny != app.tearOffLastWinY) {
+                    app.windowHost.setSlotPosition(app.activeSlot, nx, ny);
+                    app.tearOffLastWinX = nx;
+                    app.tearOffLastWinY = ny;
+                }
+            }
+        }
+    }
+    app.updateCursorAutoHide();
+    if (app.hasActiveToast()) {
+        const auto now = std::chrono::steady_clock::now();
+        const auto remMs = std::chrono::duration_cast<std::chrono::milliseconds>(app.toastExpiresAt - now).count();
+        if (remMs <= 340) app.needsRender = true;
+    } else if (!app.toastText.empty()) {
+        app.needsRender = true;
+    }
+    if (app.needsRender) {
+        app.renderSlot(app.active());
+    }
+}
+
 void run(StartupTarget target) {
     glfwSetErrorCallback(onGlfwError);
     if (!glfwInit()) throw std::runtime_error("GLFW could not be started");
     log("GLFW initialized");
 
-    ViewerApp app;
-    app.slots[0].index = 0;
-    app.slots[1].index = 1;
-
+    SharedRuntime shared;
     try {
+        shared.initEngineAndMaterials();
         const AppSettings savedSettings = SettingsStore::load();
-        app.thumbLayout.cellSize = std::clamp(savedSettings.thumbCellSize, 96, 384);
-        app.folderIndex.setSortOrder(savedSettings.sortOrder == 1 ? FolderSortOrder::Name : FolderSortOrder::LastModified);
-        app.viewSizeMode = (savedSettings.viewSizeMode == 1) ? ViewSizeMode::Fullscreen
+        const ThumbLayout initLayout{std::clamp(savedSettings.thumbCellSize, 96, 384)};
+        const ViewSizeMode initViewMode = (savedSettings.viewSizeMode == 1) ? ViewSizeMode::Fullscreen
                 : (savedSettings.viewSizeMode == 2 ? ViewSizeMode::Actual : ViewSizeMode::Fit80);
-        app.blackBackground = savedSettings.blackBackground;
-        app.slideshowIntervalMs = savedSettings.slideshowIntervalMs;
-        app.slideshowShuffle = savedSettings.slideshowShuffle;
-        app.hudPinned = savedSettings.hudPinned;
-        app.explorerChromeVisible = savedSettings.explorerChromeVisible;
-        app.thumbCaptionsVisible = savedSettings.thumbCaptionsVisible;
-        app.navPaneWidthDip = std::clamp(savedSettings.navPaneWidthDip, 140, 520);
-        app.launchedIntoExplorer = target.launchedIntoExplorer;
-        app.explorerTheme = ExplorerTheme::fromWindowsSystem();
         log("Settings loaded: view_mode=" + std::to_string(savedSettings.viewSizeMode)
                 + ", sort=" + std::to_string(savedSettings.sortOrder)
-                + ", thumb_size=" + std::to_string(app.thumbLayout.cellSize)
-                + ", black_bg=" + std::to_string(app.blackBackground ? 1 : 0)
-                + ", explorer_chrome=" + std::to_string(app.explorerChromeVisible ? 1 : 0));
+                + ", thumb_size=" + std::to_string(initLayout.cellSize)
+                + ", black_bg=" + std::to_string(savedSettings.blackBackground ? 1 : 0)
+                + ", explorer_chrome=" + std::to_string(savedSettings.explorerChromeVisible ? 1 : 0));
 
         // Open on whichever monitor currently holds the mouse cursor!
         const platform::Rect cursorMonRect = platform::monitorBoundsAtCursor();
@@ -6878,187 +7745,34 @@ void run(StartupTarget target) {
                 target.folderDirs.size() + target.folderFiles.size() + target.folderOtherFiles.size();
         WindowRect initialRect;
         if (target.isDirectory) {
-            initialRect = app.explorerChromeVisible
-                    ? ViewerApp::defaultExplorerWindowRect(launchWorkArea)
-                    : centeredThumbWindowRect(initialThumbCount, launchWorkArea, app.thumbLayout);
+            if (target.windowRect.has_value()) {
+                const WindowRect req = *target.windowRect;
+                const platform::Rect work = platform::monitorWorkAreaAtPoint(
+                        req.x + req.width / 2, req.y + req.height / 2);
+                const int w = std::clamp(req.width, MIN_WINDOW_SIZE, std::max(MIN_WINDOW_SIZE, work.width));
+                const int h = std::clamp(req.height, MIN_WINDOW_SIZE, std::max(MIN_WINDOW_SIZE, work.height));
+                const int x = std::clamp(req.x, work.x, std::max(work.x, work.x + work.width - w));
+                const int y = std::clamp(req.y, work.y, std::max(work.y, work.y + work.height - h));
+                initialRect = {x, y, w, h};
+            } else {
+                initialRect = savedSettings.explorerChromeVisible
+                        ? ViewerApp::defaultExplorerWindowRect(launchWorkArea)
+                        : centeredThumbWindowRect(initialThumbCount, launchWorkArea, initLayout);
+            }
         } else {
-            app.fullscreen = (app.viewSizeMode == ViewSizeMode::Fullscreen);
-            if (app.fullscreen || app.blackBackground) {
-                app.fullscreenMonitor = launchMonitor;
+            const bool initFs = (initViewMode == ViewSizeMode::Fullscreen);
+            if (initFs || savedSettings.blackBackground) {
                 initialRect = {launchMonitor.x, launchMonitor.y, launchMonitor.width, launchMonitor.height + WINDOW_ROWS_BELOW_MONITOR};
             } else {
-                initialRect = windowRectForImage(target.image.width, target.image.height, launchWorkArea, app.viewSizeMode);
+                initialRect = windowRectForImage(target.image.width, target.image.height, launchWorkArea, initViewMode);
             }
         }
         log("Launch monitor (at cursor): " + std::to_string(launchMonitor.width) + "x" + std::to_string(launchMonitor.height)
                 + " at (" + std::to_string(launchMonitor.x) + "," + std::to_string(launchMonitor.y) + "), initial rect: "
                 + std::to_string(initialRect.width) + "x" + std::to_string(initialRect.height));
 
-        platform::WindowHostCallbacks hostCallbacks;
-        hostCallbacks.isMonitorBackdropActive = [&app]() { return app.useMonitorBackdropWindow(); };
-        hostCallbacks.isThumbnailMode = [&app]() { return app.thumbnailMode || app.modalActive; };
-        hostCallbacks.isImageZoomed = [&app]() { return app.isImageZoomed(); };
-        hostCallbacks.isTransferInProgress = [&app]() { return app.transferInProgress; };
-        hostCallbacks.hitTestThumbnail = [&app](const int x, const int y) { return app.hitTestThumbnail(x, y); };
-        hostCallbacks.hitTestExplorerChrome = [&app](const int x, const int y) {
-            if (app.modalActive) return platform::ChromeHit::Client;
-            return hitTestExplorerWindowChrome(app.explorerRegions, app.explorerState,
-                    static_cast<float>(x), static_cast<float>(y));
-        };
-        hostCallbacks.onCloseRequested = [&app]() { app.closeRequested = true; };
-        hostCallbacks.onContextMenuRequested = [&app](const int sx, const int sy) {
-            if (app.modalActive) return;
-            app.pendingContextMenu = true;
-            app.pendingContextMenuX = sx;
-            app.pendingContextMenuY = sy;
-        };
-        hostCallbacks.onParentFolderRequested = [&app]() {
-            if (app.thumbnailMode) app.navBackRequested = true;
-            else app.parentFolderRequested = true;
-        };
-        hostCallbacks.onForwardNavRequested = [&app]() { app.navForwardRequested = true; };
-        hostCallbacks.onNeedRender = [&app]() { app.needsRender = true; };
-        hostCallbacks.onDisplayChanged = [&app]() { app.displayChangedRequested = true; };
-        hostCallbacks.onThemeChanged = [&app]() { app.themeChangedRequested = true; };
-        hostCallbacks.onFocusChanged = [&app](const bool focused) {
-            app.explorerFocused = focused;
-            app.uiDirty = true;
-            app.needsRender = true;
-        };
-        hostCallbacks.onCaptionDoubleClick = [&app]() { app.toggleMaximizeRequested = true; };
-        hostCallbacks.onLiveResizeTick = [&app](const bool isFinal) {
-            if (app.suppressResizeRender || !app.shown) return;
-            int curW = 0, curH = 0;
-            app.windowHost.getClientSize(app.activeSlot, curW, curH);
-            if (curW <= 0 || curH <= 0) return;
-            const bool sizeChanged = (curW != app.lastPresentedWidth || curH != app.lastPresentedHeight);
-            if (app.resizePendingPresent || sizeChanged || (isFinal && app.needsRender)) {
-                app.renderSlot(app.active(), /*waitForPresent=*/isFinal);
-                app.lastResizePresentTime = std::chrono::steady_clock::now();
-            }
-        };
-        app.windowHost.initOwner(initialRect, std::move(hostCallbacks));
-
-        glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
-        glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
-        glfwWindowHint(GLFW_DECORATED, GLFW_FALSE);
-        glfwWindowHint(GLFW_RESIZABLE, GLFW_TRUE);
-        glfwWindowHint(GLFW_SCALE_TO_MONITOR, GLFW_FALSE);
-
-        for (WindowSlot& slot : app.slots) {
-            slot.window = glfwCreateWindow(initialRect.width, initialRect.height, "epsydo", nullptr, nullptr);
-            if (slot.window == nullptr) {
-                target.image.release();
-                throw std::runtime_error("Window could not be created");
-            }
-            glfwSetWindowPos(slot.window, initialRect.x, initialRect.y);
-            glfwSetWindowSizeLimits(slot.window, MIN_WINDOW_SIZE, MIN_WINDOW_SIZE, GLFW_DONT_CARE, GLFW_DONT_CARE);
-            glfwSetWindowUserPointer(slot.window, &app);
-            glfwSetKeyCallback(slot.window, onKey);
-            glfwSetCharCallback(slot.window, onChar);
-            glfwSetMouseButtonCallback(slot.window, onMouseButton);
-            glfwSetCursorPosCallback(slot.window, onCursorPos);
-            glfwSetScrollCallback(slot.window, onScroll);
-            glfwSetFramebufferSizeCallback(slot.window, onFramebufferSize);
-            glfwSetWindowRefreshCallback(slot.window, onWindowRefresh);
-            glfwSetDropCallback(slot.window, onDrop);
-
-            app.windowHost.attachSlot(slot.index, slot.window);
-        }
-
-        app.engine = filament::Engine::Builder()
-                .backend(filament::Engine::Backend::VULKAN)
-                .build();
-        if (app.engine == nullptr) {
-            target.image.release();
-            throw std::runtime_error("Filament Vulkan engine could not be started");
-        }
-        log("Filament Vulkan engine initialized");
-
-        app.scene = app.engine->createScene();
-        app.cameraEntity = utils::EntityManager::get().create();
-        app.camera = app.engine->createCamera(app.cameraEntity);
-        app.camera->setProjection(filament::Camera::Projection::ORTHO, -1.0, 1.0, -1.0, 1.0, -1.0, 1.0);
-
-        filament::Renderer::ClearOptions clear;
-        clear.clearColor = {CLEAR_SRGB, CLEAR_SRGB, CLEAR_SRGB, 1.0f};
-        clear.clear = true;
-
-        filament::Renderer::DisplayInfo displayInfo;
-        displayInfo.refreshRate = 0.0f;  // Let Vulkan FIFO handle VSync; don't drop live resize frames.
-
-        for (WindowSlot& slot : app.slots) {
-            slot.swapChain = app.engine->createSwapChain(app.windowHost.nativeSwapChainHandle(slot.window));
-            app.windowHost.getClientSize(slot.index, slot.swapChainWidth, slot.swapChainHeight);
-            slot.renderer = app.engine->createRenderer();
-            slot.renderer->setDisplayInfo(displayInfo);
-            slot.renderer->setClearOptions(clear);
-            slot.view = app.engine->createView();
-            slot.view->setScene(app.scene);
-            slot.view->setCamera(app.camera);
-            slot.view->setPostProcessingEnabled(false);
-            slot.view->setShadowingEnabled(false);
-        }
-
-        app.material = filament::Material::Builder()
-                .package(IMAGE_MATERIAL, sizeof(IMAGE_MATERIAL))
-                .build(*app.engine);
-        app.materialInstance = app.material->createInstance();
-        app.materialInstance->setParameter("background", float3{CLEAR_LINEAR, CLEAR_LINEAR, CLEAR_LINEAR});
-
-        std::vector<QuadVertex> vertices = {
-                {-1.0f,  1.0f, 0.0f, 0.0f, 0.0f},
-                { 1.0f,  1.0f, 0.0f, 1.0f, 0.0f},
-                { 1.0f, -1.0f, 0.0f, 1.0f, 1.0f},
-                {-1.0f, -1.0f, 0.0f, 0.0f, 1.0f},
-                { 0.0f,  0.0f, 0.0f, 0.0f, 0.0f},
-        };
-        std::vector<uint16_t> indices = {0, 1, 2, 0, 2, 3};
-
-        app.vertexBuffer = filament::VertexBuffer::Builder()
-                .vertexCount(static_cast<uint32_t>(vertices.size()))
-                .bufferCount(1)
-                .attribute(filament::VertexAttribute::POSITION, 0, filament::VertexBuffer::AttributeType::FLOAT3,
-                        offsetof(QuadVertex, x), sizeof(QuadVertex))
-                .attribute(filament::VertexAttribute::UV0, 0, filament::VertexBuffer::AttributeType::FLOAT2,
-                        offsetof(QuadVertex, u), sizeof(QuadVertex))
-                .build(*app.engine);
-        app.vertexBuffer->setBufferAt(*app.engine, 0, handedOver(std::move(vertices)));
-
-        app.indexBuffer = filament::IndexBuffer::Builder()
-                .indexCount(static_cast<uint32_t>(indices.size()))
-                .bufferType(filament::IndexBuffer::IndexType::USHORT)
-                .build(*app.engine);
-        app.indexBuffer->setBuffer(*app.engine, handedOver(std::move(indices)));
-
-        app.quadEntity = utils::EntityManager::get().create();
-        filament::Box bounds;
-        bounds.set({-1.0f, -1.0f, -0.01f}, {1.0f, 1.0f, 0.01f});
-        filament::RenderableManager::Builder(1)
-                .boundingBox(bounds)
-                .material(0, app.materialInstance)
-                .geometry(0, filament::RenderableManager::PrimitiveType::TRIANGLES, app.vertexBuffer, app.indexBuffer, 0, 6)
-                .culling(false)
-                .receiveShadows(false)
-                .castShadows(false)
-                .build(*app.engine, app.quadEntity);
-        app.engine->getTransformManager().create(app.quadEntity);
-
-        app.starMaterial = filament::Material::Builder()
-                .package(STAR_MATERIAL, sizeof(STAR_MATERIAL))
-                .build(*app.engine);
-        app.starMaterialInstance = app.starMaterial->createInstance();
-        app.starEntity = utils::EntityManager::get().create();
-
-        app.hudMaterial = filament::Material::Builder()
-                .package(HUD_MATERIAL, sizeof(HUD_MATERIAL))
-                .build(*app.engine);
-        app.hudMaterialInstance = app.hudMaterial->createInstance();
-        app.hudMaterialInstance->setParameter("opacity", 1.0f);
-        app.hudEntity = utils::EntityManager::get().create();
-        app.favorites.load();
-
-        app.prefetcher.start(app.folderIndex);
+        auto firstWin = createWindowApp(shared, initialRect, savedSettings, target.launchedIntoExplorer);
+        ViewerApp& app = *firstWin;
 
         if (target.isDirectory) {
             app.ensureThumbResourcesInitialized();
@@ -7082,11 +7796,30 @@ void run(StartupTarget target) {
             app.thumbCache.setFolder(app.thumbFolderGen, app.thumbFiles);
             app.updateWindowTitle(target.path);
             app.prepareExplorerStateAndRegions(initialRect.width, initialRect.height);
-            app.preloadVisibleThumbsBeforePresent(initialRect.width, initialRect.height, 550);
+            app.preloadVisibleThumbsBeforePresent(initialRect.width, initialRect.height, target.dragGrab ? 120 : 550);
             app.updateSlotLayout(app.active(), initialRect.width, initialRect.height);
             app.setSceneMode(true);
+            if (target.dragGrab) {
+                int curX = 0, curY = 0;
+                if (platform::cursorScreenPos(curX, curY)) {
+                    const int nx = curX - target.dragGrabX;
+                    const int ny = curY - target.dragGrabY;
+                    app.windowHost.setSlotPosition(app.activeSlot, nx, ny);
+                    app.tearOffLastWinX = nx;
+                    app.tearOffLastWinY = ny;
+                }
+                if (platform::isPrimaryMouseButtonDown()) {
+                    app.tearOffDragActive = true;
+                    app.tearOffDragGrabX = target.dragGrabX;
+                    app.tearOffDragGrabY = target.dragGrabY;
+                }
+            }
             app.renderSlot(app.active(), /*waitForPresent=*/true, /*revealIfFirst=*/true);
         } else {
+            app.fullscreen = (app.viewSizeMode == ViewSizeMode::Fullscreen);
+            if (app.fullscreen || app.blackBackground) {
+                app.fullscreenMonitor = launchMonitor;
+            }
             app.currentFilePath = resolveFullPath(target.path);
             app.uploadDecodedImage(target.image, utf8FromPath(target.path), false);
             if (app.fullscreen && !app.blackBackground) {
@@ -7101,209 +7834,106 @@ void run(StartupTarget target) {
         }
 
         app.resetCursorIdle(false);
+        shared.windows.push_back(std::move(firstWin));
         log("Main event loop started");
 
-        while (!app.closeRequested &&
-               !glfwWindowShouldClose(app.slots[0].window) &&
-               !glfwWindowShouldClose(app.slots[1].window)) {
-            if (std::exchange(app.pendingContextMenu, false)) {
-                app.showContextMenu(app.pendingContextMenuX, app.pendingContextMenuY);
+        while (!shared.windows.empty()) {
+            if (shared.pendingTearOff.has_value()) {
+                PendingTearOff req = std::exchange(shared.pendingTearOff, std::nullopt).value();
+                spawnTornOffWindow(shared, std::move(req));
             }
-            if (std::exchange(app.copyImageRequested, false)) {
-                const std::filesystem::path imgPath = app.activeContextFilePath();
-                const std::filesystem::path itemPath = app.activeContextPath();
-                if (!imgPath.empty()) {
-                    if (copyImageToClipboard(app.activeWindow(), imgPath)) {
-                        app.showToast("Copied image");
+            double waitSeconds = 0.05;
+            for (size_t i = 0; i < shared.windows.size(); ) {
+                ViewerApp& w = *shared.windows[i];
+                if (w.closeRequested ||
+                    glfwWindowShouldClose(w.slots[0].window) ||
+                    glfwWindowShouldClose(w.slots[1].window)) {
+                    w.destroy();
+                    shared.windows.erase(shared.windows.begin() + static_cast<std::ptrdiff_t>(i));
+                    continue;
+                }
+                tickWindowApp(w);
+                if (w.thumbnailMode && w.thumbCache.hasPendingWork()) {
+                    waitSeconds = std::min(waitSeconds, 0.012);
+                }
+                if (!w.thumbnailMode && !w.animPaused &&
+                    w.activeAnimation.has_value() && w.activeAnimation->isAnimated()) {
+                    const auto now = std::chrono::steady_clock::now();
+                    const auto remMs = std::chrono::duration_cast<std::chrono::milliseconds>(w.nextAnimFrameTime - now).count();
+                    waitSeconds = std::min(waitSeconds, std::max(0.004, static_cast<double>(remMs) * 0.001));
+                }
+                if (w.hasActiveToast()) {
+                    waitSeconds = std::min(waitSeconds, 0.016);
+                }
+                if (w.tearOffDragActive) {
+                    waitSeconds = std::min(waitSeconds, 0.004);
+                }
+                i++;
+            }
+            if (shared.windows.empty()) break;
+            if (shared.pendingTearOff.has_value()) continue;
+
+            // Quietly pre-warm one hidden spare Explorer window whenever any window has 2+ tabs
+            // and the UI is idle, so tearing off a tab opens in ~5ms with zero creation stall.
+            if (shared.spareWindow == nullptr) {
+                ViewerApp* multiTabWin = nullptr;
+                bool anyBusy = false;
+                for (auto& wp : shared.windows) {
+                    if (!wp) continue;
+                    if (wp->tabDragging || wp->tearOffDragActive || wp->navSplitterDragging ||
+                        wp->navScrollbarDragging || wp->gridScrollbarDragging ||
+                        wp->needsRender || wp->pendingAsyncTabReload || wp->modalActive) {
+                        anyBusy = true;
+                        break;
                     }
-                } else if (!itemPath.empty()) {
-                    if (platform::copyTextToClipboard(app.activeWindow(), utf8FromPath(resolveFullPath(itemPath).filename()))) {
-                        app.showToast("Copied filename");
-                    }
-                }
-            }
-            if (std::exchange(app.copyPathRequested, false)) {
-                const std::filesystem::path itemPath = app.activeContextPath();
-                if (!itemPath.empty()) {
-                    if (platform::copyTextToClipboard(app.activeWindow(), utf8FromPath(resolveFullPath(itemPath)))) {
-                        app.showToast("Copied path");
-                    }
-                }
-            }
-            if (std::exchange(app.renameRequested, false)) {
-                app.renameCurrentFile();
-            }
-            if (std::exchange(app.toggleThumbnailModeRequested, false)) {
-                if (app.thumbnailMode) {
-                    app.exitThumbnailModeAndOpenSelected(true);
-                } else {
-                    app.enterThumbnailMode();
-                }
-            }
-            if (std::exchange(app.parentFolderRequested, false)) {
-                app.navigateToParentFolder();
-            }
-            if (std::exchange(app.cycleSortRequested, false)) {
-                app.cycleSortOrder();
-            }
-            if (std::exchange(app.toggleFavoriteRequested, false)) {
-                app.toggleFavorite();
-            }
-            if (std::exchange(app.toggleFavoritesFilterRequested, false)) {
-                app.toggleFavoritesFilter();
-            }
-            if (std::exchange(app.moveFavoritesRequested, false)) {
-                app.moveFavorites();
-            }
-            if (std::exchange(app.toggleInfoRequested, false)) {
-                app.toggleMetadataWindow();
-            }
-            if (std::exchange(app.deleteRequested, false)) {
-                app.deleteCurrentImage();
-            }
-            if (std::exchange(app.toggleHudRequested, false)) {
-                app.toggleHudPinned();
-            }
-            if (std::exchange(app.toggleSlideshowRequested, false)) {
-                app.toggleSlideshow();
-            }
-            if (std::exchange(app.toggleAnimPauseRequested, false)) {
-                app.toggleAnimPause();
-            }
-            if (const int animStep = std::exchange(app.pendingAnimFrameStep, 0); animStep != 0) {
-                app.stepAnimationFrame(animStep);
-            }
-            if (std::exchange(app.resetZoomRequested, false)) {
-                app.resetZoom();
-            }
-            if (const int rotDelta = std::exchange(app.pendingRotateDelta, 0); rotDelta != 0) {
-                app.rotateImage(rotDelta);
-            }
-            if (std::exchange(app.flipHRequested, false)) {
-                app.flipImage(true);
-            }
-            if (std::exchange(app.flipVRequested, false)) {
-                app.flipImage(false);
-            }
-            if (std::exchange(app.hasPendingImageZoom, false)) {
-                const double factor = std::exchange(app.pendingImageZoomFactor, 1.0);
-                app.zoomImageAt(factor, app.pendingImageZoomCursorX, app.pendingImageZoomCursorY);
-            }
-            if (const int thumbDelta = std::exchange(app.pendingThumbSizeDelta, 0); thumbDelta != 0) {
-                app.adjustThumbCellSize(thumbDelta);
-            }
-            if (std::exchange(app.openSelectedThumbRequested, false)) {
-                app.exitThumbnailModeAndOpenSelected();
-            }
-            if (std::exchange(app.toggleFullscreenRequested, false)) {
-                app.cycleViewSizeMode();
-            }
-            if (std::exchange(app.toggleBlackBackgroundRequested, false)) {
-                app.toggleBlackBackground();
-            }
-            if (std::exchange(app.exitFullscreenRequested, false)) {
-                app.exitFullscreen();
-            }
-            if (std::exchange(app.displayChangedRequested, false)) {
-                app.handleDisplayChanged();
-            }
-            if (std::exchange(app.themeChangedRequested, false)) {
-                app.refreshSystemTheme();
-            }
-            if (std::exchange(app.toggleMaximizeRequested, false)) {
-                app.toggleExplorerMaximize();
-            }
-            if (std::exchange(app.toggleExplorerChromeRequested, false)) {
-                app.toggleExplorerChrome();
-            }
-            if (std::exchange(app.toggleCaptionsRequested, false)) {
-                app.toggleThumbCaptions();
-            }
-            if (std::exchange(app.newTabRequested, false)) {
-                app.openNewExplorerTab(platform::userHomeDir());
-            }
-            if (std::exchange(app.closeTabRequested, false)) {
-                app.closeExplorerTab(app.activeTabIndex);
-            }
-            if (const int tabDelta = std::exchange(app.cycleTabDelta, 0); tabDelta != 0 && app.explorerTabs.size() > 1) {
-                const ptrdiff_t n = static_cast<ptrdiff_t>(app.explorerTabs.size());
-                ptrdiff_t next = (static_cast<ptrdiff_t>(app.activeTabIndex) + tabDelta) % n;
-                if (next < 0) next += n;
-                app.switchExplorerTab(static_cast<size_t>(next));
-            }
-            if (std::exchange(app.navBackRequested, false)) {
-                app.navigateBackInTab();
-            }
-            if (std::exchange(app.navForwardRequested, false)) {
-                app.navigateForwardInTab();
-            }
-            if (std::exchange(app.refreshFolderRequested, false)) {
-                if (!app.activeFolderPath().empty()) {
-                    app.navigateThumbnailDirectory(app.activeFolderPath(), std::nullopt, false);
-                    app.showToast("Refreshed");
-                }
-            }
-            if (!app.pendingDropPath.empty()) {
-                const std::filesystem::path dropped = std::exchange(app.pendingDropPath, {});
-                app.handleDroppedPath(dropped);
-            }
-            if (!app.transferInProgress && app.folderWatcher.consumeDebouncedChange()) {
-                app.handleExternalFolderChange();
-            }
-            if (const int favStep = std::exchange(app.pendingFavStep, 0); favStep != 0) {
-                app.navigateFavorite(favStep);
-            }
-            if (app.thumbnailMode) {
-                app.handleThumbNavigation();
-                if (app.pollAndUploadCompletedThumbs()) {
-                    app.thumbGridDirty = true;
-                    app.needsRender = true;
-                }
-            } else {
-                if (const int step = std::exchange(app.pendingStep, 0); step != 0) {
-                    app.navigateFolder(step);
-                    if (app.slideshowActive) {
-                        app.nextSlideshowTime = std::chrono::steady_clock::now() +
-                                std::chrono::milliseconds(app.slideshowIntervalMs);
+                    if (wp->thumbnailMode && wp->explorerTabs.size() >= 2 && multiTabWin == nullptr) {
+                        multiTabWin = wp.get();
                     }
                 }
-                app.advanceAnimationIfDue();
-                app.advanceSlideshowIfDue();
+                if (!anyBusy && multiTabWin != nullptr) {
+                    const WindowRect matchRect = multiTabWin->currentWindowRect();
+                    if (matchRect.width >= MIN_WINDOW_SIZE && matchRect.height >= MIN_WINDOW_SIZE) {
+                        AppSettings spareSettings;
+                        spareSettings.thumbCellSize = multiTabWin->thumbLayout.cellSize;
+                        spareSettings.navPaneWidthDip = multiTabWin->navPaneWidthDip;
+                        spareSettings.explorerChromeVisible = multiTabWin->explorerChromeVisible;
+                        spareSettings.thumbCaptionsVisible = multiTabWin->thumbCaptionsVisible;
+                        spareSettings.sortOrder = (multiTabWin->folderIndex.sortOrder() == FolderSortOrder::Name) ? 1 : 0;
+                        auto sp = createWindowApp(shared, matchRect, spareSettings, /*launchedIntoExplorer=*/true);
+                        sp->ensureThumbResourcesInitialized();
+                        sp->ensureUiResourcesInitialized();
+                        shared.spareWindow = std::move(sp);
+                    }
+                }
             }
-            app.updateCursorAutoHide();
-            if (app.hasActiveToast()) {
-                const auto now = std::chrono::steady_clock::now();
-                const auto remMs = std::chrono::duration_cast<std::chrono::milliseconds>(app.toastExpiresAt - now).count();
-                if (remMs <= 340) app.needsRender = true;
-            } else if (!app.toastText.empty()) {
-                app.needsRender = true;
-            }
-            if (app.needsRender) {
-                app.renderSlot(app.active());
-            }
-            double waitSeconds = (app.thumbnailMode && app.thumbCache.hasPendingWork()) ? 0.012 : 0.05;
-            if (!app.thumbnailMode && !app.animPaused &&
-                app.activeAnimation.has_value() && app.activeAnimation->isAnimated()) {
-                const auto now = std::chrono::steady_clock::now();
-                const auto remMs = std::chrono::duration_cast<std::chrono::milliseconds>(app.nextAnimFrameTime - now).count();
-                waitSeconds = std::min(waitSeconds, std::max(0.004, static_cast<double>(remMs) * 0.001));
-            }
-            if (app.hasActiveToast()) {
-                waitSeconds = std::min(waitSeconds, 0.016);
-            }
+
             glfwWaitEventsTimeout(waitSeconds);
         }
-        log(std::string("Main event loop exited (closeRequested=")
-                + (app.closeRequested ? "1" : "0")
-                + ", slot0ShouldClose=" + (glfwWindowShouldClose(app.slots[0].window) ? "1" : "0")
-                + ", slot1ShouldClose=" + (glfwWindowShouldClose(app.slots[1].window) ? "1" : "0") + ")");
+        log("Main event loop exited (all windows closed)");
     } catch (...) {
-        app.destroy();
+        target.image.release();
+        if (shared.spareWindow) {
+            shared.spareWindow->destroy();
+            shared.spareWindow.reset();
+        }
+        for (auto& w : shared.windows) {
+            if (w) w->destroy();
+        }
+        shared.windows.clear();
+        shared.destroy();
         glfwTerminate();
         throw;
     }
 
-    app.destroy();
+    if (shared.spareWindow) {
+        shared.spareWindow->destroy();
+        shared.spareWindow.reset();
+    }
+    for (auto& w : shared.windows) {
+        if (w) w->destroy();
+    }
+    shared.windows.clear();
+    shared.destroy();
     glfwTerminate();
 }
 
@@ -7349,6 +7979,10 @@ int main(int argc, char** argv) {
 
     StartupTarget target;
     target.path = cleanTarget;
+    target.windowRect = options.windowRect;
+    target.dragGrab = options.dragGrab;
+    target.dragGrabX = options.dragGrabX;
+    target.dragGrabY = options.dragGrabY;
     if (std::filesystem::is_directory(cleanTarget, fsEc) && !fsEc) {
         target.isDirectory = true;
         target.launchedIntoExplorer = true;

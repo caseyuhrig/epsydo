@@ -937,12 +937,9 @@ Rect monitorBoundsAtCursor() {
     return out;
 }
 
-Rect monitorWorkAreaAtCursor() {
+Rect monitorWorkAreaAtPoint(const int screenX, const int screenY) {
     Rect out{0, 0, 1920, 1080};
-    POINT pt{};
-    if (!GetCursorPos(&pt)) {
-        pt = {0, 0};
-    }
+    POINT pt{screenX, screenY};
     HMONITOR mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
     MONITORINFO mi{};
     mi.cbSize = sizeof(mi);
@@ -953,6 +950,82 @@ Rect monitorWorkAreaAtCursor() {
         out.height = mi.rcWork.bottom - mi.rcWork.top;
     }
     return out;
+}
+
+Rect monitorWorkAreaAtCursor() {
+    POINT pt{};
+    if (!GetCursorPos(&pt)) {
+        pt = {0, 0};
+    }
+    return monitorWorkAreaAtPoint(pt.x, pt.y);
+}
+
+bool cursorScreenPos(int& outX, int& outY) {
+    POINT pt{};
+    if (!GetCursorPos(&pt)) return false;
+    outX = pt.x;
+    outY = pt.y;
+    return true;
+}
+
+bool isPrimaryMouseButtonDown() {
+    const int vk = GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON;
+    return (GetAsyncKeyState(vk) & 0x8000) != 0;
+}
+
+bool launchSelfInstance(const std::vector<std::string>& args) {
+    std::wstring exeBuf(32768, L'\0');
+    const DWORD len = GetModuleFileNameW(nullptr, exeBuf.data(), static_cast<DWORD>(exeBuf.size()));
+    if (len == 0 || len >= exeBuf.size()) return false;
+    exeBuf.resize(len);
+
+    auto quoteArg = [](const std::wstring& s) -> std::wstring {
+        if (!s.empty() && s.find_first_of(L" \t\n\v\"") == std::wstring::npos && s.back() != L'\\') {
+            return s;
+        }
+        std::wstring out;
+        out.push_back(L'"');
+        size_t backslashes = 0;
+        for (const wchar_t ch : s) {
+            if (ch == L'\\') {
+                backslashes++;
+            } else if (ch == L'"') {
+                out.append(backslashes * 2 + 1, L'\\');
+                out.push_back(L'"');
+                backslashes = 0;
+            } else {
+                out.append(backslashes, L'\\');
+                out.push_back(ch);
+                backslashes = 0;
+            }
+        }
+        out.append(backslashes * 2, L'\\');
+        out.push_back(L'"');
+        return out;
+    };
+
+    std::wstring cmdLine = quoteArg(exeBuf);
+    for (const std::string& a : args) {
+        cmdLine.push_back(L' ');
+        cmdLine += quoteArg(utf8ToWide(a));
+    }
+
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    std::vector<wchar_t> mutableCmd(cmdLine.begin(), cmdLine.end());
+    mutableCmd.push_back(L'\0');
+    if (!CreateProcessW(
+            exeBuf.c_str(),
+            mutableCmd.data(),
+            nullptr, nullptr, FALSE,
+            CREATE_DEFAULT_ERROR_MODE,
+            nullptr, nullptr, &si, &pi)) {
+        return false;
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return true;
 }
 
 bool isHiddenDirectory(const std::filesystem::path& dirPath) {
@@ -2440,6 +2513,8 @@ struct WindowHost::Impl {
             SetWindowLongPtrW(infoEditHwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(originalInfoEditProc));
             originalInfoEditProc = nullptr;
         }
+        if (infoEditHwnd != nullptr) gHwndToHost.erase(infoEditHwnd);
+        gHwndToHost.erase(infoHwnd);
         HWND toDestroy = infoHwnd;
         infoHwnd = nullptr;
         infoEditHwnd = nullptr;
@@ -2477,41 +2552,55 @@ struct WindowHost::Impl {
             }
         }
     }
-    inline static Impl* gActiveHost = nullptr;
+    inline static std::unordered_map<HWND, Impl*> gHwndToHost;
+    inline static int gHostRefCount = 0;
+
+    static Impl* findHost(HWND hwnd) {
+        if (hwnd == nullptr) return nullptr;
+        const auto it = gHwndToHost.find(hwnd);
+        return (it != gHwndToHost.end()) ? it->second : nullptr;
+    }
 
     static LRESULT CALLBACK ownerWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_NCCREATE) {
+        auto* cs = reinterpret_cast<CREATESTRUCTW*>(lParam);
+        if (cs != nullptr && cs->lpCreateParams != nullptr) {
+            gHwndToHost[hwnd] = static_cast<Impl*>(cs->lpCreateParams);
+        }
+    }
+    Impl* host = findHost(hwnd);
     if (msg == WM_CLOSE) {
-        if (gActiveHost != nullptr) {
-            if (gActiveHost->cb.isTransferInProgress && gActiveHost->cb.isTransferInProgress()) {
-                if (gActiveHost->progressHwnd != nullptr) {
-                    SetForegroundWindow(gActiveHost->progressHwnd);
-                    FlashWindow(gActiveHost->progressHwnd, TRUE);
+        if (host != nullptr) {
+            if (host->cb.isTransferInProgress && host->cb.isTransferInProgress()) {
+                if (host->progressHwnd != nullptr) {
+                    SetForegroundWindow(host->progressHwnd);
+                    FlashWindow(host->progressHwnd, TRUE);
                 }
                 return 0;
             }
-            if (gActiveHost->cb.onCloseRequested) {
-                gActiveHost->cb.onCloseRequested();
+            if (host->cb.onCloseRequested) {
+                host->cb.onCloseRequested();
             }
         }
         return 0;
     }
     if (msg == WM_ACTIVATE && LOWORD(wParam) != WA_INACTIVE && HIWORD(wParam) == 0) {
-        if (gActiveHost != nullptr && gActiveHost->shown && gActiveHost->activeHwnd() != nullptr) {
-            SetForegroundWindow(gActiveHost->activeHwnd());
-            SetFocus(gActiveHost->activeHwnd());
+        if (host != nullptr && host->shown && host->activeHwnd() != nullptr) {
+            SetForegroundWindow(host->activeHwnd());
+            SetFocus(host->activeHwnd());
         }
         return 0;
     }
     if (msg == WM_SETFOCUS) {
-        if (gActiveHost != nullptr && gActiveHost->shown && !IsIconic(hwnd) && gActiveHost->activeHwnd() != nullptr) {
-            SetFocus(gActiveHost->activeHwnd());
+        if (host != nullptr && host->shown && !IsIconic(hwnd) && host->activeHwnd() != nullptr) {
+            SetFocus(host->activeHwnd());
         }
         return 0;
     }
     if (msg == WM_SIZE && wParam == SIZE_RESTORED) {
-        if (gActiveHost != nullptr && gActiveHost->shown && gActiveHost->activeHwnd() != nullptr) {
-            SetFocus(gActiveHost->activeHwnd());
-            if (gActiveHost->cb.onNeedRender) gActiveHost->cb.onNeedRender();
+        if (host != nullptr && host->shown && host->activeHwnd() != nullptr) {
+            SetFocus(host->activeHwnd());
+            if (host->cb.onNeedRender) host->cb.onNeedRender();
         }
         return 0;
     }
@@ -2519,6 +2608,7 @@ struct WindowHost::Impl {
 }
 
     static LRESULT CALLBACK metadataEditProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    Impl* host = findHost(hwnd);
     if (msg == WM_CHAR && wParam == 1) {
         return 0;
     }
@@ -2530,68 +2620,75 @@ struct WindowHost::Impl {
             return 0;
         }
         if ((!ctrl && !alt && wParam == 'I') || wParam == VK_ESCAPE) {
-            if (gActiveHost != nullptr) {
-                gActiveHost->closeMetadataInternal(gActiveHost->currentActiveSlot);
+            if (host != nullptr) {
+                host->closeMetadataInternal(host->currentActiveSlot);
             }
             return 0;
         }
     }
-    if (gActiveHost != nullptr && gActiveHost->originalInfoEditProc != nullptr) {
-        return CallWindowProcW(gActiveHost->originalInfoEditProc, hwnd, msg, wParam, lParam);
+    if (host != nullptr && host->originalInfoEditProc != nullptr) {
+        return CallWindowProcW(host->originalInfoEditProc, hwnd, msg, wParam, lParam);
     }
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
     static LRESULT CALLBACK metadataWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_NCCREATE) {
+        auto* cs = reinterpret_cast<CREATESTRUCTW*>(lParam);
+        if (cs != nullptr && cs->lpCreateParams != nullptr) {
+            gHwndToHost[hwnd] = static_cast<Impl*>(cs->lpCreateParams);
+        }
+    }
+    Impl* host = findHost(hwnd);
     if ((msg == WM_CTLCOLORSTATIC || msg == WM_CTLCOLOREDIT) &&
-        gActiveHost != nullptr && gActiveHost->infoDarkMode) {
+        host != nullptr && host->infoDarkMode) {
         HDC hdc = reinterpret_cast<HDC>(wParam);
         SetTextColor(hdc, RGB(255, 255, 255));
         SetBkColor(hdc, RGB(0, 0, 0));
         return reinterpret_cast<LRESULT>(GetStockObject(BLACK_BRUSH));
     }
-    if (msg == WM_ERASEBKGND && gActiveHost != nullptr && gActiveHost->infoDarkMode) {
+    if (msg == WM_ERASEBKGND && host != nullptr && host->infoDarkMode) {
         HDC hdc = reinterpret_cast<HDC>(wParam);
         RECT rc{};
         GetClientRect(hwnd, &rc);
         FillRect(hdc, &rc, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
         return 1;
     }
-    if (msg == WM_SETTINGCHANGE && gActiveHost != nullptr) {
+    if (msg == WM_SETTINGCHANGE && host != nullptr) {
         const bool nowDark = isSystemDarkMode();
-        if (nowDark != gActiveHost->infoDarkMode) {
-            gActiveHost->infoDarkMode = nowDark;
+        if (nowDark != host->infoDarkMode) {
+            host->infoDarkMode = nowDark;
             applyImmersiveDarkTitleBar(hwnd, nowDark);
             InvalidateRect(hwnd, nullptr, TRUE);
-            if (gActiveHost->infoEditHwnd != nullptr) {
-                InvalidateRect(gActiveHost->infoEditHwnd, nullptr, TRUE);
+            if (host->infoEditHwnd != nullptr) {
+                InvalidateRect(host->infoEditHwnd, nullptr, TRUE);
             }
         }
     }
-    if (msg == WM_SIZE && gActiveHost != nullptr && gActiveHost->infoEditHwnd != nullptr) {
+    if (msg == WM_SIZE && host != nullptr && host->infoEditHwnd != nullptr) {
         RECT client{};
         GetClientRect(hwnd, &client);
-        MoveWindow(gActiveHost->infoEditHwnd, 0, 0,
+        MoveWindow(host->infoEditHwnd, 0, 0,
                 client.right - client.left, client.bottom - client.top, TRUE);
         return 0;
     }
-    if (msg == WM_SETFOCUS && gActiveHost != nullptr && gActiveHost->infoEditHwnd != nullptr) {
-        SetFocus(gActiveHost->infoEditHwnd);
+    if (msg == WM_SETFOCUS && host != nullptr && host->infoEditHwnd != nullptr) {
+        SetFocus(host->infoEditHwnd);
         return 0;
     }
     if (msg == WM_KEYDOWN) {
         const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
         const bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
         if ((!ctrl && !alt && wParam == 'I') || wParam == VK_ESCAPE) {
-            if (gActiveHost != nullptr) {
-                gActiveHost->closeMetadataInternal(gActiveHost->currentActiveSlot);
+            if (host != nullptr) {
+                host->closeMetadataInternal(host->currentActiveSlot);
             }
             return 0;
         }
     }
     if (msg == WM_CLOSE) {
-        if (gActiveHost != nullptr) {
-            gActiveHost->closeMetadataInternal(gActiveHost->currentActiveSlot);
+        if (host != nullptr) {
+            host->closeMetadataInternal(host->currentActiveSlot);
         }
         return 0;
     }
@@ -2599,16 +2696,23 @@ struct WindowHost::Impl {
 }
 
     static LRESULT CALLBACK progressWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_NCCREATE) {
+        auto* cs = reinterpret_cast<CREATESTRUCTW*>(lParam);
+        if (cs != nullptr && cs->lpCreateParams != nullptr) {
+            gHwndToHost[hwnd] = static_cast<Impl*>(cs->lpCreateParams);
+        }
+    }
+    Impl* host = findHost(hwnd);
     if (msg == WM_COMMAND) {
         const WORD id = LOWORD(wParam);
-        if ((id == ID_MOVE_PROGRESS_CANCEL || id == IDCANCEL) && gActiveHost != nullptr) {
-            gActiveHost->requestCancelProgress();
+        if ((id == ID_MOVE_PROGRESS_CANCEL || id == IDCANCEL) && host != nullptr) {
+            host->requestCancelProgress();
             return 0;
         }
     }
     if ((msg == WM_KEYDOWN && wParam == VK_ESCAPE) || msg == WM_CLOSE) {
-        if (gActiveHost != nullptr) {
-            gActiveHost->requestCancelProgress();
+        if (host != nullptr) {
+            host->requestCancelProgress();
         }
         return 0;
     }
@@ -2616,46 +2720,47 @@ struct WindowHost::Impl {
 }
 
     static LRESULT CALLBACK borderlessWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
-    const bool transferActive = gActiveHost != nullptr && gActiveHost->cb.isTransferInProgress &&
-            gActiveHost->cb.isTransferInProgress();
-    const bool thumbMode = gActiveHost != nullptr && gActiveHost->cb.isThumbnailMode &&
-            gActiveHost->cb.isThumbnailMode();
+    Impl* host = findHost(hwnd);
+    const bool transferActive = host != nullptr && host->cb.isTransferInProgress &&
+            host->cb.isTransferInProgress();
+    const bool thumbMode = host != nullptr && host->cb.isThumbnailMode &&
+            host->cb.isThumbnailMode();
 
-    if (msg == WM_DISPLAYCHANGE && gActiveHost != nullptr && gActiveHost->cb.onDisplayChanged) {
-        gActiveHost->cb.onDisplayChanged();
+    if (msg == WM_DISPLAYCHANGE && host != nullptr && host->cb.onDisplayChanged) {
+        host->cb.onDisplayChanged();
     }
     if ((msg == WM_SETTINGCHANGE || msg == WM_DWMCOLORIZATIONCOLORCHANGED || msg == WM_THEMECHANGED) &&
-        gActiveHost != nullptr && gActiveHost->cb.onThemeChanged) {
-        gActiveHost->cb.onThemeChanged();
+        host != nullptr && host->cb.onThemeChanged) {
+        host->cb.onThemeChanged();
     }
-    if (msg == WM_ACTIVATE && gActiveHost != nullptr) {
+    if (msg == WM_ACTIVATE && host != nullptr) {
         const bool nowFocused = (LOWORD(wParam) != WA_INACTIVE);
-        if (nowFocused != gActiveHost->windowFocused) {
-            gActiveHost->windowFocused = nowFocused;
-            if (gActiveHost->cb.onFocusChanged) {
-                gActiveHost->cb.onFocusChanged(nowFocused);
+        if (nowFocused != host->windowFocused) {
+            host->windowFocused = nowFocused;
+            if (host->cb.onFocusChanged) {
+                host->cb.onFocusChanged(nowFocused);
             }
         }
     }
     if (msg == WM_CLOSE && transferActive) {
-        if (gActiveHost->progressHwnd != nullptr) {
-            SetForegroundWindow(gActiveHost->progressHwnd);
-            FlashWindow(gActiveHost->progressHwnd, TRUE);
+        if (host->progressHwnd != nullptr) {
+            SetForegroundWindow(host->progressHwnd);
+            FlashWindow(host->progressHwnd, TRUE);
         }
         return 0;
     }
     if (msg == WM_NCHITTEST) {
-        if (gActiveHost != nullptr && gActiveHost->cb.isMonitorBackdropActive &&
-            gActiveHost->cb.isMonitorBackdropActive()) {
+        if (host != nullptr && host->cb.isMonitorBackdropActive &&
+            host->cb.isMonitorBackdropActive()) {
             return HTCLIENT;
         }
         const int x = static_cast<int>(static_cast<short>(LOWORD(lParam)));
         const int y = static_cast<int>(static_cast<short>(HIWORD(lParam)));
 
-        if (thumbMode && gActiveHost->cb.hitTestExplorerChrome) {
+        if (thumbMode && host->cb.hitTestExplorerChrome) {
             POINT clientPt{x, y};
             if (ScreenToClient(hwnd, &clientPt)) {
-                const ChromeHit hit = gActiveHost->cb.hitTestExplorerChrome(clientPt.x, clientPt.y);
+                const ChromeHit hit = host->cb.hitTestExplorerChrome(clientPt.x, clientPt.y);
                 switch (hit) {
                     case ChromeHit::Caption: return HTCAPTION;
                     case ChromeHit::ResizeLeft: return HTLEFT;
@@ -2688,14 +2793,14 @@ struct WindowHost::Impl {
         if (onTop) return HTTOP;
         if (onBottom) return HTBOTTOM;
 
-        if (thumbMode && gActiveHost->cb.hitTestThumbnail) {
+        if (thumbMode && host->cb.hitTestThumbnail) {
             POINT clientPt{x, y};
-            if (ScreenToClient(hwnd, &clientPt) && gActiveHost->cb.hitTestThumbnail(clientPt.x, clientPt.y) >= 0) {
+            if (ScreenToClient(hwnd, &clientPt) && host->cb.hitTestThumbnail(clientPt.x, clientPt.y) >= 0) {
                 return HTCLIENT;
             }
             return HTCAPTION;
         }
-        if (gActiveHost != nullptr && gActiveHost->cb.isImageZoomed && gActiveHost->cb.isImageZoomed()) {
+        if (host != nullptr && host->cb.isImageZoomed && host->cb.isImageZoomed()) {
             return HTCLIENT;
         }
         return HTCAPTION;
@@ -2714,27 +2819,27 @@ struct WindowHost::Impl {
             default: break;
         }
         if (wmsz != 0) {
-            if (gActiveHost != nullptr) {
-                gActiveHost->resetCursorIdle(gActiveHost->currentActiveSlot, true);
+            if (host != nullptr) {
+                host->resetCursorIdle(host->currentActiveSlot, true);
             }
             SendMessageW(hwnd, WM_SYSCOMMAND, SC_SIZE | wmsz, lParam);
             return 0;
         }
     }
-    if ((msg == WM_MOUSEMOVE || msg == WM_NCMOUSEMOVE) && gActiveHost != nullptr) {
+    if ((msg == WM_MOUSEMOVE || msg == WM_NCMOUSEMOVE) && host != nullptr) {
         POINT pt{};
         GetCursorPos(&pt);
-        if (pt.x != gActiveHost->lastCursorPos.x || pt.y != gActiveHost->lastCursorPos.y) {
-            gActiveHost->lastCursorPos = pt;
-            gActiveHost->lastCursorMoveTime = std::chrono::steady_clock::now();
-            gActiveHost->cursorHidden = false;
+        if (pt.x != host->lastCursorPos.x || pt.y != host->lastCursorPos.y) {
+            host->lastCursorPos = pt;
+            host->lastCursorMoveTime = std::chrono::steady_clock::now();
+            host->cursorHidden = false;
         }
     }
     if ((msg == WM_LBUTTONDOWN || msg == WM_NCLBUTTONDOWN ||
-         msg == WM_RBUTTONDOWN || msg == WM_NCRBUTTONDOWN) && gActiveHost != nullptr) {
-        gActiveHost->resetCursorIdle(gActiveHost->currentActiveSlot, true);
+         msg == WM_RBUTTONDOWN || msg == WM_NCRBUTTONDOWN) && host != nullptr) {
+        host->resetCursorIdle(host->currentActiveSlot, true);
     }
-    if (msg == WM_SETCURSOR && gActiveHost != nullptr && !gActiveHost->contextMenuOpen) {
+    if (msg == WM_SETCURSOR && host != nullptr && !host->contextMenuOpen) {
         const WORD hit = LOWORD(lParam);
         switch (hit) {
             case HTLEFT:
@@ -2756,75 +2861,75 @@ struct WindowHost::Impl {
             default:
                 break;
         }
-        if (gActiveHost->cursorHidden && !thumbMode) {
+        if (host->cursorHidden && !thumbMode) {
             if (hit == HTCLIENT || hit == HTCAPTION) {
                 SetCursor(nullptr);
                 return TRUE;
             }
         } else if (hit == HTCLIENT && thumbMode) {
-            SetCursor(Impl::cursorHandleForShape(gActiveHost->cursorShape));
+            SetCursor(Impl::cursorHandleForShape(host->cursorShape));
             return TRUE;
         }
     }
-    if (msg == WM_LBUTTONDOWN && thumbMode && !gActiveHost->cb.hitTestExplorerChrome) {
-        gActiveHost->thumbDragTracking = true;
-        gActiveHost->thumbDragStart = {
+    if (msg == WM_LBUTTONDOWN && thumbMode && !host->cb.hitTestExplorerChrome) {
+        host->thumbDragTracking = true;
+        host->thumbDragStart = {
                 static_cast<int>(static_cast<short>(LOWORD(lParam))),
                 static_cast<int>(static_cast<short>(HIWORD(lParam)))};
     }
-    if (msg == WM_MOUSEMOVE && thumbMode && gActiveHost->thumbDragTracking) {
+    if (msg == WM_MOUSEMOVE && thumbMode && host->thumbDragTracking) {
         if ((wParam & MK_LBUTTON) != 0) {
             const int mx = static_cast<int>(static_cast<short>(LOWORD(lParam)));
             const int my = static_cast<int>(static_cast<short>(HIWORD(lParam)));
-            if (std::abs(mx - gActiveHost->thumbDragStart.x) > 4 ||
-                std::abs(my - gActiveHost->thumbDragStart.y) > 4) {
-                gActiveHost->thumbDragTracking = false;
+            if (std::abs(mx - host->thumbDragStart.x) > 4 ||
+                std::abs(my - host->thumbDragStart.y) > 4) {
+                host->thumbDragTracking = false;
                 ReleaseCapture();
                 SendMessageW(hwnd, WM_SYSCOMMAND, SC_MOVE | HTCAPTION, 0);
                 return 0;
             }
         } else {
-            gActiveHost->thumbDragTracking = false;
+            host->thumbDragTracking = false;
         }
     }
-    if ((msg == WM_LBUTTONUP || msg == WM_CAPTURECHANGED || msg == WM_CANCELMODE) && gActiveHost != nullptr) {
-        gActiveHost->thumbDragTracking = false;
+    if ((msg == WM_LBUTTONUP || msg == WM_CAPTURECHANGED || msg == WM_CANCELMODE) && host != nullptr) {
+        host->thumbDragTracking = false;
     }
-    if ((msg == WM_XBUTTONDOWN || msg == WM_NCXBUTTONDOWN) && gActiveHost != nullptr && !transferActive) {
+    if ((msg == WM_XBUTTONDOWN || msg == WM_NCXBUTTONDOWN) && host != nullptr && !transferActive) {
         const WORD btn = GET_XBUTTON_WPARAM(wParam);
         if (btn == XBUTTON1 || btn == XBUTTON2) {
             return TRUE;
         }
     }
-    if ((msg == WM_XBUTTONUP || msg == WM_NCXBUTTONUP) && gActiveHost != nullptr && !transferActive) {
+    if ((msg == WM_XBUTTONUP || msg == WM_NCXBUTTONUP) && host != nullptr && !transferActive) {
         const WORD btn = GET_XBUTTON_WPARAM(wParam);
         if (btn == XBUTTON1) {
-            if (gActiveHost->cb.onParentFolderRequested) gActiveHost->cb.onParentFolderRequested();
+            if (host->cb.onParentFolderRequested) host->cb.onParentFolderRequested();
             return TRUE;
         }
         if (btn == XBUTTON2) {
-            if (gActiveHost->cb.onForwardNavRequested) gActiveHost->cb.onForwardNavRequested();
+            if (host->cb.onForwardNavRequested) host->cb.onForwardNavRequested();
             return TRUE;
         }
     }
-    if (msg == WM_APPCOMMAND && gActiveHost != nullptr && !transferActive) {
+    if (msg == WM_APPCOMMAND && host != nullptr && !transferActive) {
         const WORD cmd = GET_APPCOMMAND_LPARAM(lParam);
         if (cmd == APPCOMMAND_BROWSER_BACKWARD) {
-            if (gActiveHost->cb.onParentFolderRequested) gActiveHost->cb.onParentFolderRequested();
+            if (host->cb.onParentFolderRequested) host->cb.onParentFolderRequested();
             return TRUE;
         }
         if (cmd == APPCOMMAND_BROWSER_FORWARD) {
-            if (gActiveHost->cb.onForwardNavRequested) gActiveHost->cb.onForwardNavRequested();
+            if (host->cb.onForwardNavRequested) host->cb.onForwardNavRequested();
             return TRUE;
         }
     }
-    if (msg == WM_KEYDOWN && gActiveHost != nullptr && !transferActive) {
+    if (msg == WM_KEYDOWN && host != nullptr && !transferActive) {
         if (wParam == VK_BROWSER_BACK) {
-            if (gActiveHost->cb.onParentFolderRequested) gActiveHost->cb.onParentFolderRequested();
+            if (host->cb.onParentFolderRequested) host->cb.onParentFolderRequested();
             return 0;
         }
         if (wParam == VK_BROWSER_FORWARD) {
-            if (gActiveHost->cb.onForwardNavRequested) gActiveHost->cb.onForwardNavRequested();
+            if (host->cb.onForwardNavRequested) host->cb.onForwardNavRequested();
             return 0;
         }
     }
@@ -2835,31 +2940,35 @@ struct WindowHost::Impl {
         return 0;
     }
     if (msg == WM_NCRBUTTONUP || msg == WM_RBUTTONUP) {
-        if (gActiveHost != nullptr && gActiveHost->cb.onContextMenuRequested) {
+        if (host != nullptr && host->cb.onContextMenuRequested) {
             POINT pt{};
             GetCursorPos(&pt);
-            gActiveHost->cb.onContextMenuRequested(pt.x, pt.y);
+            host->cb.onContextMenuRequested(pt.x, pt.y);
         }
         return 0;
     }
-    if (msg == WM_ENTERSIZEMOVE && gActiveHost != nullptr) {
+    if (msg == WM_ENTERSIZEMOVE && host != nullptr) {
         SetTimer(hwnd, 0x51A3, 12, nullptr);
     }
-    if (msg == WM_TIMER && wParam == 0x51A3 && gActiveHost != nullptr) {
-        if (gActiveHost->cb.onLiveResizeTick) {
-            gActiveHost->cb.onLiveResizeTick(false);
+    if (msg == WM_TIMER && wParam == 0x51A3 && host != nullptr) {
+        if (host->cb.onLiveResizeTick) {
+            host->cb.onLiveResizeTick(false);
         }
         return 0;
     }
-    if (msg == WM_EXITSIZEMOVE && gActiveHost != nullptr) {
+    if (msg == WM_EXITSIZEMOVE && host != nullptr) {
         KillTimer(hwnd, 0x51A3);
-        if (gActiveHost->cb.onLiveResizeTick) {
-            gActiveHost->cb.onLiveResizeTick(true);
+        if (host->cb.onLiveResizeTick) {
+            host->cb.onLiveResizeTick(true);
         }
     }
     if (msg == WM_WINDOWPOSCHANGING) {
         auto* pos = reinterpret_cast<WINDOWPOS*>(lParam);
-        pos->flags |= SWP_NOCOPYBITS;
+        // Only suppress bitblt copying when the window is actually resizing;
+        // setting SWP_NOCOPYBITS on pure moves or show causes DWM to discard live Vulkan pixels!
+        if ((pos->flags & SWP_NOSIZE) == 0) {
+            pos->flags |= SWP_NOCOPYBITS;
+        }
     }
     if (msg == WM_GETMINMAXINFO) {
         auto* info = reinterpret_cast<MINMAXINFO*>(lParam);
@@ -2868,8 +2977,8 @@ struct WindowHost::Impl {
         return 0;
     }
     if (msg == WM_NCLBUTTONDBLCLK) {
-        if (wParam == HTCAPTION && thumbMode && gActiveHost != nullptr && gActiveHost->cb.onCaptionDoubleClick) {
-            gActiveHost->cb.onCaptionDoubleClick();
+        if (wParam == HTCAPTION && thumbMode && host != nullptr && host->cb.onCaptionDoubleClick) {
+            host->cb.onCaptionDoubleClick();
         }
         return 0;
     }
@@ -2882,8 +2991,8 @@ struct WindowHost::Impl {
     if (msg == WM_MENUCHAR) {
         return MAKELRESULT(0, MNC_CLOSE);
     }
-    if (gActiveHost != nullptr) {
-        if (auto* slot = gActiveHost->findSlot(hwnd); slot != nullptr && slot->originalWndProc != nullptr) {
+    if (host != nullptr) {
+        if (auto* slot = host->findSlot(hwnd); slot != nullptr && slot->originalWndProc != nullptr) {
             return CallWindowProcW(slot->originalWndProc, hwnd, msg, wParam, lParam);
         }
     }
@@ -2896,7 +3005,7 @@ WindowHost::~WindowHost() { detachAndDestroy(); }
 
 void WindowHost::initOwner(const Rect& initialRect, WindowHostCallbacks callbacks) {
     impl_->cb = std::move(callbacks);
-    Impl::gActiveHost = impl_.get();
+    Impl::gHostRefCount++;
 
     HINSTANCE instance = GetModuleHandleW(nullptr);
     impl_->appIconBig = static_cast<HICON>(LoadImageW(
@@ -2921,8 +3030,9 @@ void WindowHost::initOwner(const Rect& initialRect, WindowHostCallbacks callback
             L"epsydo",
             WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU,
             initialRect.x, initialRect.y, 1, 1,
-            nullptr, nullptr, instance, nullptr);
+            nullptr, nullptr, instance, impl_.get());
     if (impl_->ownerHwnd != nullptr) {
+        Impl::gHwndToHost[impl_->ownerHwnd] = impl_.get();
         if (impl_->appIconBig != nullptr) {
             SendMessageW(impl_->ownerHwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(impl_->appIconBig));
         }
@@ -2943,6 +3053,7 @@ void WindowHost::attachSlot(const int slotIndex, GLFWwindow* window) {
     slot.hwnd = glfwGetWin32Window(window);
     if (slot.hwnd == nullptr) return;
 
+    Impl::gHwndToHost[slot.hwnd] = impl_.get();
     if (impl_->appIconBig != nullptr) {
         SendMessageW(slot.hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(impl_->appIconBig));
     }
@@ -2969,29 +3080,36 @@ void WindowHost::detachAndDestroy() {
         DeleteObject(impl_->progressFont);
         impl_->progressFont = nullptr;
     }
-    UnregisterClassW(MOVE_PROGRESS_WINDOW_CLASS, GetModuleHandleW(nullptr));
 
     impl_->closeMetadataInternal(-1);
     if (impl_->infoFont != nullptr) {
         DeleteObject(impl_->infoFont);
         impl_->infoFont = nullptr;
     }
-    UnregisterClassW(METADATA_WINDOW_CLASS, GetModuleHandleW(nullptr));
 
     for (auto& slot : impl_->slots) {
-        if (slot.hwnd != nullptr && slot.originalWndProc != nullptr) {
-            if (IsWindow(slot.hwnd)) {
-                SetWindowLongPtrW(slot.hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(slot.originalWndProc));
+        if (slot.hwnd != nullptr) {
+            if (slot.originalWndProc != nullptr) {
+                if (IsWindow(slot.hwnd)) {
+                    SetWindowLongPtrW(slot.hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(slot.originalWndProc));
+                }
+                slot.originalWndProc = nullptr;
             }
-            slot.originalWndProc = nullptr;
+            Impl::gHwndToHost.erase(slot.hwnd);
         }
         slot.window = nullptr;
         slot.hwnd = nullptr;
     }
     if (impl_->ownerHwnd != nullptr) {
+        Impl::gHwndToHost.erase(impl_->ownerHwnd);
         DestroyWindow(impl_->ownerHwnd);
         impl_->ownerHwnd = nullptr;
-        UnregisterClassW(OWNER_WINDOW_CLASS, GetModuleHandleW(nullptr));
+        if (--Impl::gHostRefCount <= 0) {
+            Impl::gHostRefCount = 0;
+            UnregisterClassW(MOVE_PROGRESS_WINDOW_CLASS, GetModuleHandleW(nullptr));
+            UnregisterClassW(METADATA_WINDOW_CLASS, GetModuleHandleW(nullptr));
+            UnregisterClassW(OWNER_WINDOW_CLASS, GetModuleHandleW(nullptr));
+        }
     }
     if (impl_->appIconBig != nullptr) {
         DestroyIcon(impl_->appIconBig);
@@ -3000,9 +3118,6 @@ void WindowHost::detachAndDestroy() {
     if (impl_->appIconSmall != nullptr) {
         DestroyIcon(impl_->appIconSmall);
         impl_->appIconSmall = nullptr;
-    }
-    if (Impl::gActiveHost == impl_.get()) {
-        Impl::gActiveHost = nullptr;
     }
 }
 
@@ -3113,6 +3228,7 @@ void WindowHost::revealFirstWindow(const int slotIndex) {
     if (slot.hwnd != nullptr) {
         SetForegroundWindow(slot.hwnd);
         SetFocus(slot.hwnd);
+        UpdateWindow(slot.hwnd);
     }
     impl_->shown = true;
 }
@@ -3283,6 +3399,50 @@ bool WindowHost::screenToClient(
     clientX = pt.x;
     clientY = pt.y;
     return true;
+}
+
+bool WindowHost::clientToScreen(
+        const int slotIndex, const int clientX, const int clientY, int& screenX, int& screenY) const {
+    if (slotIndex < 0 || slotIndex >= 2) return false;
+    HWND hwnd = impl_->slots[slotIndex].hwnd;
+    if (hwnd == nullptr) return false;
+    POINT pt{clientX, clientY};
+    if (!ClientToScreen(hwnd, &pt)) return false;
+    screenX = pt.x;
+    screenY = pt.y;
+    return true;
+}
+
+void WindowHost::setMouseCapture(const int slotIndex, const bool capture) {
+    if (!capture) {
+        if (GetCapture() != nullptr) {
+            ReleaseCapture();
+        }
+        return;
+    }
+    if (slotIndex < 0 || slotIndex >= 2) return;
+    HWND hwnd = impl_->slots[slotIndex].hwnd;
+    if (hwnd != nullptr && IsWindow(hwnd)) {
+        SetCapture(hwnd);
+    }
+}
+
+void WindowHost::setSlotPosition(const int slotIndex, const int x, const int y) {
+    if (slotIndex < 0 || slotIndex >= 2) return;
+    HWND hwnd = impl_->slots[slotIndex].hwnd;
+    if (hwnd != nullptr && IsWindow(hwnd)) {
+        SetWindowPos(hwnd, nullptr, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+}
+
+void WindowHost::beginWindowDrag(const int slotIndex) {
+    if (slotIndex < 0 || slotIndex >= 2) return;
+    HWND hwnd = impl_->slots[slotIndex].hwnd;
+    if (hwnd == nullptr || !IsWindow(hwnd)) return;
+    if (GetCapture() != nullptr) {
+        ReleaseCapture();
+    }
+    SendMessageW(hwnd, WM_SYSCOMMAND, SC_MOVE | HTCAPTION, 0);
 }
 
 MenuAction WindowHost::showContextMenu(
@@ -3500,8 +3660,9 @@ void WindowHost::openMetadataWindow(
 
     impl_->infoHwnd = CreateWindowExW(
             0, METADATA_WINDOW_CLASS, L"Image Info", WS_OVERLAPPEDWINDOW,
-            winX, winY, winW, winH, impl_->ownerHwnd, nullptr, instance, nullptr);
+            winX, winY, winW, winH, impl_->ownerHwnd, nullptr, instance, impl_.get());
     if (impl_->infoHwnd == nullptr) return;
+    Impl::gHwndToHost[impl_->infoHwnd] = impl_.get();
 
     applyImmersiveDarkTitleBar(impl_->infoHwnd, impl_->infoDarkMode);
     if (impl_->appIconBig != nullptr) {
@@ -3536,6 +3697,7 @@ void WindowHost::openMetadataWindow(
         SendMessageW(impl_->infoEditHwnd, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(10, 10));
         impl_->originalInfoEditProc = reinterpret_cast<WNDPROC>(
                 SetWindowLongPtrW(impl_->infoEditHwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(Impl::metadataEditProc)));
+        Impl::gHwndToHost[impl_->infoEditHwnd] = impl_.get();
     }
 
     updateMetadataWindow(title, text);
@@ -3592,8 +3754,9 @@ void WindowHost::openProgressDialog(
     impl_->progressHwnd = CreateWindowExW(
             WS_EX_DLGMODALFRAME, MOVE_PROGRESS_WINDOW_CLASS, wTitle.c_str(),
             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
-            dlgX, dlgY, DLG_W, DLG_H, impl_->ownerHwnd, nullptr, instance, nullptr);
+            dlgX, dlgY, DLG_W, DLG_H, impl_->ownerHwnd, nullptr, instance, impl_.get());
     if (impl_->progressHwnd == nullptr) return;
+    Impl::gHwndToHost[impl_->progressHwnd] = impl_.get();
 
     if (impl_->appIconBig != nullptr) {
         SendMessageW(impl_->progressHwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(impl_->appIconBig));
@@ -3681,6 +3844,7 @@ void WindowHost::bringProgressDialogToFront() {
 
 void WindowHost::closeProgressDialog() {
     if (impl_->progressHwnd == nullptr) return;
+    Impl::gHwndToHost.erase(impl_->progressHwnd);
     HWND toDestroy = impl_->progressHwnd;
     impl_->progressHwnd = nullptr;
     impl_->progressLabel = nullptr;
