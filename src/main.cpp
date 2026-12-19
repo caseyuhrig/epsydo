@@ -1238,6 +1238,7 @@ struct ViewerApp {
     float tabDragStartY = 0.0f;
     float tabDragGrabOffsetX = 0.0f;
     float tabDragOffsetX = 0.0f;
+    float tabDragDetachThresholdDip = 10.0f;
     bool tearOffDragActive = false;
     int tearOffDragGrabX = 60;
     int tearOffDragGrabY = 20;
@@ -6839,6 +6840,7 @@ void onMouseButton(GLFWwindow* window, const int button, const int action, int) 
             app->tabDragStartX = static_cast<float>(cx);
             app->tabDragStartY = static_cast<float>(cy);
             app->tabDragOffsetX = 0.0f;
+            app->tabDragDetachThresholdDip = 10.0f;
             if (app->tabDragIndex < app->explorerRegions.tabRects.size()) {
                 app->tabDragGrabOffsetX = std::clamp(
                         static_cast<float>(cx) - app->explorerRegions.tabRects[app->tabDragIndex].x0,
@@ -6959,14 +6961,15 @@ void onCursorPos(GLFWwindow* window, const double xpos, const double ypos) {
                 my >= tb.y0 && my <= tb.y1) {
                 app->tabDragStartY = my;
             }
+            const float detachPx = std::round(app->tabDragDetachThresholdDip * dpi);
             const float dy = my - app->tabDragStartY;
             const bool movingIntoBar =
                     (app->tabDragStartY > tb.y1 && dy < 0.0f) ||
                     (app->tabDragStartY < tb.y0 && dy > 0.0f);
             const bool pulledOffTabBar =
-                    (!movingIntoBar && std::abs(dy) >= std::round(10.0f * dpi)) ||
-                    (mx < -std::round(10.0f * dpi)) ||
-                    (mx > static_cast<float>(app->active().viewportWidth) + std::round(10.0f * dpi));
+                    (!movingIntoBar && std::abs(dy) >= detachPx) ||
+                    (mx < -detachPx) ||
+                    (mx > static_cast<float>(app->active().viewportWidth) + detachPx);
             if (pulledOffTabBar) {
                 // Immediately detach & spawn the new window right under the cursor (no preview box!).
                 const size_t draggedIdx = app->tabDragIndex;
@@ -7349,13 +7352,22 @@ void dockWindowIntoTarget(SharedRuntime& shared, PendingDock&& req) {
     if (req.continueDragging && platform::isPrimaryMouseButtonDown() &&
         insertIdx < target->explorerRegions.tabRects.size()) {
         const UiRect& tabR = target->explorerRegions.tabRects[insertIdx];
+        // Reset drag origin to the live cursor position right as it locks in, and require
+        // extra travel (~28dip) before popping back out so hand momentum doesn't immediately re-tear.
+        int anchorX = req.targetClientX;
+        int anchorY = req.targetClientY;
+        int screenX = 0, screenY = 0;
+        if (platform::cursorScreenPos(screenX, screenY)) {
+            target->windowHost.screenToClient(target->activeSlot, screenX, screenY, anchorX, anchorY);
+        }
         target->tabDragging = true;
         target->tabDragIndex = insertIdx;
-        target->tabDragStartX = static_cast<float>(req.targetClientX);
-        target->tabDragStartY = static_cast<float>(req.targetClientY);
+        target->tabDragStartX = static_cast<float>(anchorX);
+        target->tabDragStartY = static_cast<float>(anchorY);
         target->tabDragGrabOffsetX = std::clamp(
-                static_cast<float>(req.targetClientX) - tabR.x0, 16.0f, 180.0f);
+                static_cast<float>(anchorX) - tabR.x0, 16.0f, 180.0f);
         target->tabDragOffsetX = 0.0f;
+        target->tabDragDetachThresholdDip = 28.0f;
         target->windowHost.setMouseCapture(target->activeSlot, true);
     }
     log("Docked window into target tab bar at index " + std::to_string(insertIdx));
