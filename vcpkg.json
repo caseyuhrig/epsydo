@@ -1,9 +1,14 @@
 {
   "name": "epsydo",
-  "version-string": "0.1.0",
+  "version-string": "2.1.0",
   "dependencies": [
     "glfw3",
     "stb",
-    "libwebp"
+    "libwebp",
+    "freetype",
+    "harfbuzz",
+    "icu",
+    "ms-gsl",
+    "boost-container-hash"
   ]
 }

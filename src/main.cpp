@@ -26,15 +26,19 @@
 //   Esc                              Quit (Image View) / return to Image View (Thumbnail View)
 //   Q                                Close
 
+#include "explorer_theme.h"
+#include "explorer_ui.h"
 #include "favorites.h"
 #include "folder_index.h"
 #include "folder_watcher.h"
 #include "image_io.h"
 #include "install.h"
 #include "metadata.h"
+#include "modal_dialog.h"
 #include "platform.h"
 #include "settings.h"
 #include "thumb_cache.h"
+#include "ui_font.h"
 
 #include <filament/Box.h>
 #include <filament/Camera.h>
@@ -109,6 +113,13 @@ constexpr uint8_t STAR_MATERIAL[] = {
 constexpr uint8_t HUD_MATERIAL[] = {
 #include "hud_material.inc"
 };
+
+constexpr uint8_t UI_MATERIAL[] = {
+#include "ui_material.inc"
+};
+
+constexpr uint32_t UI_ICON_SLOTS = 256;
+constexpr int UI_ICON_TEX_DIM = 32;
 
 constexpr char LOG_FILENAME[] = "epsydo.log";
 constexpr char PREV_LOG_FILENAME[] = "epsydo.prev.log";
@@ -427,10 +438,12 @@ std::filesystem::path stripTrailingSeparators(const std::filesystem::path& input
 
 struct StartupTarget {
     bool isDirectory = false;
+    bool launchedIntoExplorer = false;
     std::filesystem::path path;
     LoadedImage image;
     std::vector<std::filesystem::path> folderDirs;
     std::vector<std::filesystem::path> folderFiles;
+    std::vector<std::filesystem::path> folderOtherFiles;
 };
 
 CommandLineOptions parseCommandLine(const int argc, char** argv) {
@@ -831,12 +844,18 @@ struct ThumbGpuSlot {
     size_t fileIndex = 0;
     int width = 0;
     int height = 0;
+    bool bottomIsLight = false;
+    bool isFullFrameThumb = false;
     uint64_t lastUsedTick = 0;
 };
 
 struct ThumbGridMetrics {
     int fbWidth = 1;
     int fbHeight = 1;
+    int gridX = 0;
+    int gridY = 0;
+    int gridW = 1;
+    int gridH = 1;
     int cols = 1;
     int rows = 0;
     int visibleRows = 1;
@@ -844,6 +863,23 @@ struct ThumbGridMetrics {
     int stepY = 1;
     int gridLeft = 0;
     double maxScrollY = 0.0;
+};
+
+struct ExplorerTab {
+    std::filesystem::path directory;
+    std::vector<std::filesystem::path> backHistory;
+    std::vector<std::filesystem::path> forwardHistory;
+    std::filesystem::path selectedPath;
+    double scrollY = 0.0;
+    bool favoritesOnly = false;
+};
+
+struct NavTreeItem {
+    platform::NavNode node;
+    int depth = 0;
+    bool expanded = false;
+    bool childrenLoaded = false;
+    std::vector<NavTreeItem> children;
 };
 
 struct WindowSlot {
@@ -854,6 +890,8 @@ struct WindowSlot {
     filament::View* view = nullptr;
     int viewportWidth = 0;
     int viewportHeight = 0;
+    int swapChainWidth = 0;
+    int swapChainHeight = 0;
 };
 
 struct ViewerApp {
@@ -916,6 +954,7 @@ struct ViewerApp {
     std::string toastText;
     std::chrono::steady_clock::time_point toastExpiresAt{};
     std::string lastRenderedHudText;
+    int lastHudPillW = 0;
     int lastHudVpW = 0;
     int lastHudVpH = 0;
     float lastHudOpacity = -1.0f;
@@ -944,6 +983,88 @@ struct ViewerApp {
     std::chrono::steady_clock::time_point nextSlideshowTime{};
     std::vector<std::filesystem::path> slideshowOrder;
     size_t slideshowPos = 0;
+
+    // Explorer UI overlay rendering resources (single draw call via UI_MATERIAL + Cobbletext font atlas).
+    ExplorerTheme explorerTheme;
+    UiFontAtlas uiFont;
+    uint64_t uploadedFontGen = 0;
+    float uiFontDpi = 0.0f;
+    filament::Material* uiMaterial = nullptr;
+    filament::MaterialInstance* uiMaterialInstance = nullptr;
+    filament::Texture* uiFontTexture = nullptr;
+    filament::Texture* uiIconArrayTexture = nullptr;
+    filament::VertexBuffer* uiVertexBuffer = nullptr;
+    filament::IndexBuffer* uiIndexBuffer = nullptr;
+    uint32_t uiVertexCapacity = 0;
+    uint32_t uiIndexCapacity = 0;
+    utils::Entity uiEntity;
+    bool uiBuilt = false;
+    bool uiInScene = false;
+    bool uiDirty = true;
+
+    // Explorer View state (tabs, Windows Shell Namespace tree, custom Win11 border & chrome).
+    bool launchedIntoExplorer = false;
+    bool explorerChromeVisible = true;
+    bool thumbCaptionsVisible = true;
+    bool explorerMaximized = false;
+    bool explorerFocused = true;
+    WindowRect explorerSavedRect{};
+    bool hasExplorerSavedRect = false;
+    WindowRect explorerRestoreRect{};
+    int navPaneWidthDip = 232;
+    float navScrollY = 0.0f;
+    bool navSplitterDragging = false;
+    bool navScrollbarDragging = false;
+    float navScrollbarDragOffsetY = 0.0f;
+    bool gridScrollbarDragging = false;
+    float gridScrollbarDragOffsetY = 0.0f;
+    bool gridScrollbarHovered = false;
+    ExplorerHitResult explorerPressedHit{};
+    bool explorerPressedMiddle = false;
+    bool modalActive = false;
+    ModalDialogState modalState;
+    ModalDialogLayout modalLayout;
+    std::function<std::string(const std::string&)> modalValidator;
+    bool navInitialized = false;
+    std::vector<ExplorerTab> explorerTabs;
+    size_t activeTabIndex = 0;
+    std::vector<NavTreeItem> navRoots;
+    std::unordered_map<std::string, int> navIconKeyToLayer;
+    int nextUiIconLayer = 0;
+    int defaultFolderIconLayer = -1;
+    ExplorerRegions explorerRegions;
+    ExplorerUiState explorerState;
+    std::vector<ExplorerTileCaption> currentVisibleCaptions;
+
+    // Resize-path caches so live window scaling does zero disk I/O or tree flattening.
+    std::filesystem::path cachedBreadcrumbDir;
+    std::filesystem::path cachedNavActiveDir;
+    bool navRowsCacheDirty = true;
+    std::filesystem::path cachedStatusPath;
+    uint64_t cachedStatusFolderGen = 0;
+    std::string cachedStatusSizeSuffix;
+    std::vector<std::string> thumbFilenamesUtf8;
+    uint64_t lastScheduledThumbGen = 0;
+    int lastScheduledFirstRow = -1;
+    int lastScheduledLastRow = -1;
+    int lastScheduledCols = -1;
+    size_t lastScheduledSelected = static_cast<size_t>(-1);
+    int lastPresentedWidth = 0;
+    int lastPresentedHeight = 0;
+    bool resizePendingPresent = false;
+    std::chrono::steady_clock::time_point lastResizePresentTime{};
+
+    // Pending Explorer actions.
+    bool toggleExplorerChromeRequested = false;
+    bool toggleCaptionsRequested = false;
+    bool newTabRequested = false;
+    bool closeTabRequested = false;
+    int cycleTabDelta = 0;
+    bool navBackRequested = false;
+    bool navForwardRequested = false;
+    bool refreshFolderRequested = false;
+    bool themeChangedRequested = false;
+    bool toggleMaximizeRequested = false;
 
     // Thumbnail mode state.
     ThumbLayout thumbLayout;
@@ -1078,7 +1199,7 @@ struct ViewerApp {
     }
 
     void updateCursorAutoHide() {
-        windowHost.updateCursorAutoHide(activeSlot, !thumbnailMode);
+        windowHost.updateCursorAutoHide(activeSlot, !thumbnailMode && !modalActive);
     }
 
     bool useMonitorBackdropWindow() const {
@@ -1117,6 +1238,9 @@ struct ViewerApp {
         s.slideshowIntervalMs = slideshowIntervalMs;
         s.slideshowShuffle = slideshowShuffle;
         s.hudPinned = hudPinned;
+        s.explorerChromeVisible = explorerChromeVisible;
+        s.thumbCaptionsVisible = thumbCaptionsVisible;
+        s.navPaneWidthDip = navPaneWidthDip;
         SettingsStore::save(s);
     }
 
@@ -1508,48 +1632,66 @@ struct ViewerApp {
 
     void renameCurrentFile() {
         if (transferInProgress || showingEmptyMessage) return;
-        const std::filesystem::path target = activeContextFilePath();
+        const std::filesystem::path target = activeContextPath();
         if (target.empty()) return;
 
+        std::error_code dirEc;
+        const bool isDir = std::filesystem::is_directory(target, dirEc) && !dirEc;
         const std::string oldName = utf8FromPath(target.filename());
-        windowHost.setContextMenuOpen(true);
-        resetCursorIdle(true);
-        const std::optional<std::string> newNameOpt = platform::promptTextDialog(
-                activeWindow(), "Rename Image", "Enter new filename:", oldName, /*selectStemOnly=*/true);
-        windowHost.setContextMenuOpen(false);
-        resetCursorIdle(true);
+
+        auto trimName = [](std::string s) {
+            while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.erase(s.begin());
+            while (!s.empty() && (s.back() == ' ' || s.back() == '\t')) s.pop_back();
+            return s;
+        };
+
+        const std::optional<std::string> newNameOpt = showInputModal(
+                ModalTone::Positive,
+                isDir ? "Rename Folder" : "Rename File",
+                isDir ? "Enter a new name for this folder:" : "Enter a new filename:",
+                oldName,
+                /*selectStemOnly=*/!isDir,
+                "Rename",
+                [&](const std::string& raw) -> std::string {
+                    const std::string trimmed = trimName(raw);
+                    if (trimmed.empty()) return "Name cannot be empty.";
+                    if (trimmed.find('/') != std::string::npos || trimmed.find('\\') != std::string::npos ||
+                        trimmed.find(':') != std::string::npos || trimmed.find('*') != std::string::npos ||
+                        trimmed.find('?') != std::string::npos || trimmed.find('"') != std::string::npos ||
+                        trimmed.find('<') != std::string::npos || trimmed.find('>') != std::string::npos ||
+                        trimmed.find('|') != std::string::npos) {
+                        return "Name contains invalid characters.";
+                    }
+                    const std::filesystem::path candidate = target.parent_path() / pathFromUtf8(trimmed);
+                    std::error_code ec;
+                    if (std::filesystem::exists(candidate, ec) && !ec && !pathsEqual(target, candidate)) {
+                        return "An item with that name already exists.";
+                    }
+                    return {};
+                });
         if (!newNameOpt.has_value()) return;
 
-        std::string newName = *newNameOpt;
-        while (!newName.empty() && (newName.front() == ' ' || newName.front() == '\t')) newName.erase(newName.begin());
-        while (!newName.empty() && (newName.back() == ' ' || newName.back() == '\t')) newName.pop_back();
+        const std::string newName = trimName(*newNameOpt);
         if (newName.empty() || newName == oldName) return;
-        if (newName.find('/') != std::string::npos || newName.find('\\') != std::string::npos ||
-            newName.find(':') != std::string::npos || newName.find('*') != std::string::npos ||
-            newName.find('?') != std::string::npos || newName.find('"') != std::string::npos ||
-            newName.find('<') != std::string::npos || newName.find('>') != std::string::npos ||
-            newName.find('|') != std::string::npos) {
-            platform::showMessageDialog(activeWindow(), "Rename", "Filename contains invalid characters.", true);
-            return;
-        }
 
         const std::filesystem::path newPath = target.parent_path() / pathFromUtf8(newName);
         std::error_code ec;
-        if (std::filesystem::exists(newPath, ec) && !ec && !pathsEqual(target, newPath)) {
-            platform::showMessageDialog(activeWindow(), "Rename", "A file with that name already exists.", true);
-            return;
-        }
-
-        ec.clear();
         std::filesystem::rename(target, newPath, ec);
         if (ec) {
-            platform::showMessageDialog(activeWindow(), "Rename", "Could not rename file: " + ec.message(), true);
+            showConfirmModal(ModalTone::Danger, "Rename Failed",
+                    "Could not rename \"" + oldName + "\": " + ec.message(), "OK", "Close");
             return;
         }
 
         const std::filesystem::path resolvedNew = resolveFullPath(newPath);
-        favorites.rename(target, resolvedNew);
-        folderIndex.renameFile(target, resolvedNew);
+        if (!isDir) {
+            favorites.rename(target, resolvedNew);
+        }
+        if (!isDir && FolderIndex::isSupportedImageExtension(target) && FolderIndex::isSupportedImageExtension(resolvedNew)) {
+            folderIndex.renameFile(target, resolvedNew);
+        } else {
+            folderIndex.refresh(resolvedNew);
+        }
         folderWatcher.clearPending();
         if (!thumbnailMode && pathsEqual(currentFilePath, target)) {
             currentFilePath = resolvedNew;
@@ -1561,6 +1703,7 @@ struct ViewerApp {
             thumbQueueDirty = true;
             thumbGridDirty = true;
             starDirty = true;
+            uiDirty = true;
             needsRender = true;
         }
         showToast("Renamed: " + newName);
@@ -1670,52 +1813,56 @@ struct ViewerApp {
             const int maxPillW = std::max(80, vpW - 24);
             const int pillW = std::clamp(estW, 120, std::min(760, maxPillW));
 
-            std::vector<uint8_t> rgba(static_cast<size_t>(pillW) * static_cast<size_t>(pillH) * 4u, 0);
-            const float radius = 10.0f;
-            for (int y = 0; y < pillH; y++) {
-                for (int x = 0; x < pillW; x++) {
-                    const float px = static_cast<float>(x) + 0.5f;
-                    const float py = static_cast<float>(y) + 0.5f;
-                    const float rx = std::max(0.0f, std::abs(px - static_cast<float>(pillW) * 0.5f) - (static_cast<float>(pillW) * 0.5f - radius));
-                    const float ry = std::max(0.0f, std::abs(py - static_cast<float>(pillH) * 0.5f) - (static_cast<float>(pillH) * 0.5f - radius));
-                    const float dist = std::sqrt(rx * rx + ry * ry) - radius;
-                    if (dist >= 0.75f) continue;
-                    const float cov = std::clamp(0.75f - dist, 0.0f, 1.0f);
-                    const bool isBorder = (dist > -1.35f);
-                    const size_t o = (static_cast<size_t>(y) * static_cast<size_t>(pillW) + static_cast<size_t>(x)) * 4u;
-                    rgba[o + 0] = isBorder ? 86 : 16;
-                    rgba[o + 1] = isBorder ? 92 : 18;
-                    rgba[o + 2] = isBorder ? 104 : 22;
-                    rgba[o + 3] = static_cast<uint8_t>(std::lround((isBorder ? 235.0f : 212.0f) * cov));
+            filament::Texture* oldTex = nullptr;
+            if (hudTexture == nullptr || text != lastRenderedHudText || pillW != lastHudPillW) {
+                std::vector<uint8_t> rgba(static_cast<size_t>(pillW) * static_cast<size_t>(pillH) * 4u, 0);
+                const float radius = 10.0f;
+                for (int y = 0; y < pillH; y++) {
+                    for (int x = 0; x < pillW; x++) {
+                        const float px = static_cast<float>(x) + 0.5f;
+                        const float py = static_cast<float>(y) + 0.5f;
+                        const float rx = std::max(0.0f, std::abs(px - static_cast<float>(pillW) * 0.5f) - (static_cast<float>(pillW) * 0.5f - radius));
+                        const float ry = std::max(0.0f, std::abs(py - static_cast<float>(pillH) * 0.5f) - (static_cast<float>(pillH) * 0.5f - radius));
+                        const float dist = std::sqrt(rx * rx + ry * ry) - radius;
+                        if (dist >= 0.75f) continue;
+                        const float cov = std::clamp(0.75f - dist, 0.0f, 1.0f);
+                        const bool isBorder = (dist > -1.35f);
+                        const size_t o = (static_cast<size_t>(y) * static_cast<size_t>(pillW) + static_cast<size_t>(x)) * 4u;
+                        rgba[o + 0] = isBorder ? 86 : 16;
+                        rgba[o + 1] = isBorder ? 92 : 18;
+                        rgba[o + 2] = isBorder ? 104 : 22;
+                        rgba[o + 3] = static_cast<uint8_t>(std::lround((isBorder ? 235.0f : 212.0f) * cov));
+                    }
                 }
+                platform::drawCenteredTextOnRgba(
+                        rgba.data(), pillW, pillH,
+                        12, 0, pillW - 12, pillH,
+                        text, 15, false, 240, 244, 248, false);
+
+                oldTex = hudTexture;
+                hudTexture = filament::Texture::Builder()
+                        .width(static_cast<uint32_t>(pillW))
+                        .height(static_cast<uint32_t>(pillH))
+                        .levels(1)
+                        .sampler(filament::Texture::Sampler::SAMPLER_2D)
+                        .format(filament::Texture::InternalFormat::RGBA8)
+                        .build(*engine);
+                auto* kept = new std::vector<uint8_t>(std::move(rgba));
+                filament::Texture::PixelBufferDescriptor buf(
+                        kept->data(), kept->size(),
+                        filament::Texture::Format::RGBA,
+                        filament::Texture::Type::UBYTE,
+                        [](void*, size_t, void* user) { delete static_cast<std::vector<uint8_t>*>(user); },
+                        kept);
+                hudTexture->setImage(*engine, 0, std::move(buf));
+
+                filament::TextureSampler sampler(
+                        filament::TextureSampler::MinFilter::LINEAR,
+                        filament::TextureSampler::MagFilter::LINEAR,
+                        filament::TextureSampler::WrapMode::CLAMP_TO_EDGE);
+                hudMaterialInstance->setParameter("overlay", hudTexture, sampler);
+                lastHudPillW = pillW;
             }
-            platform::drawCenteredTextOnRgba(
-                    rgba.data(), pillW, pillH,
-                    12, 0, pillW - 12, pillH,
-                    text, 15, false, 240, 244, 248, false);
-
-            filament::Texture* oldTex = hudTexture;
-            hudTexture = filament::Texture::Builder()
-                    .width(static_cast<uint32_t>(pillW))
-                    .height(static_cast<uint32_t>(pillH))
-                    .levels(1)
-                    .sampler(filament::Texture::Sampler::SAMPLER_2D)
-                    .format(filament::Texture::InternalFormat::RGBA8)
-                    .build(*engine);
-            auto* kept = new std::vector<uint8_t>(std::move(rgba));
-            filament::Texture::PixelBufferDescriptor buf(
-                    kept->data(), kept->size(),
-                    filament::Texture::Format::RGBA,
-                    filament::Texture::Type::UBYTE,
-                    [](void*, size_t, void* user) { delete static_cast<std::vector<uint8_t>*>(user); },
-                    kept);
-            hudTexture->setImage(*engine, 0, std::move(buf));
-
-            filament::TextureSampler sampler(
-                    filament::TextureSampler::MinFilter::LINEAR,
-                    filament::TextureSampler::MagFilter::LINEAR,
-                    filament::TextureSampler::WrapMode::CLAMP_TO_EDGE);
-            hudMaterialInstance->setParameter("overlay", hudTexture, sampler);
 
             const float marginBottom = 16.0f;
             const float x0 = (static_cast<float>(vpW) - static_cast<float>(pillW)) * 0.5f;
@@ -1790,16 +1937,39 @@ struct ViewerApp {
         }
     }
 
+    void applyExplorerRoundedCorners() {
+        const bool wantRound = thumbnailMode && !explorerMaximized;
+        windowHost.setRoundedCorners(0, wantRound);
+        windowHost.setRoundedCorners(1, wantRound);
+    }
+
     void applyBackgroundClearColors() {
         const bool pureBlack = !thumbnailMode && !showingEmptyMessage && blackBackground;
         if (materialInstance != nullptr) {
             materialInstance->setParameter("background",
                     pureBlack ? float3{0.0f, 0.0f, 0.0f} : float3{CLEAR_LINEAR, CLEAR_LINEAR, CLEAR_LINEAR});
         }
+        if (thumbMaterialInstance != nullptr) {
+            const float cr = std::pow(explorerTheme.contentBg.rf(), 2.2f);
+            const float cg = std::pow(explorerTheme.contentBg.gf(), 2.2f);
+            const float cb = std::pow(explorerTheme.contentBg.bf(), 2.2f);
+            thumbMaterialInstance->setParameter("background", float3{cr, cg, cb});
+        }
+        thumbCache.setBackdropRgb(explorerTheme.contentBg.r, explorerTheme.contentBg.g, explorerTheme.contentBg.b);
+
         filament::Renderer::ClearOptions clear;
-        clear.clearColor = pureBlack
-                ? filament::math::float4{0.0f, 0.0f, 0.0f, 1.0f}
-                : filament::math::float4{CLEAR_SRGB, CLEAR_SRGB, CLEAR_SRGB, 1.0f};
+        if (thumbnailMode) {
+            clear.clearColor = {
+                explorerTheme.contentBg.rf(),
+                explorerTheme.contentBg.gf(),
+                explorerTheme.contentBg.bf(),
+                1.0f
+            };
+        } else {
+            clear.clearColor = pureBlack
+                    ? filament::math::float4{0.0f, 0.0f, 0.0f, 1.0f}
+                    : filament::math::float4{CLEAR_SRGB, CLEAR_SRGB, CLEAR_SRGB, 1.0f};
+        }
         clear.clear = true;
         for (WindowSlot& slot : slots) {
             if (slot.renderer != nullptr) {
@@ -1927,40 +2097,69 @@ struct ViewerApp {
                 scene->addEntity(thumbGridEntity);
                 thumbGridInScene = true;
             }
+            if (uiBuilt && !uiInScene) {
+                scene->addEntity(uiEntity);
+                uiInScene = true;
+            }
         } else {
             if (thumbGridInScene) {
                 scene->remove(thumbGridEntity);
                 thumbGridInScene = false;
+            }
+            if (uiInScene) {
+                scene->remove(uiEntity);
+                uiInScene = false;
             }
             if ((hasLoadedImage || showingEmptyMessage) && !quadInScene) {
                 scene->addEntity(quadEntity);
                 quadInScene = true;
             }
         }
+        applyExplorerRoundedCorners();
     }
 
     ThumbGridMetrics computeThumbMetrics(const int fbWidth, const int fbHeight) const {
+        const int gx = explorerRegions.gridRect.valid()
+                ? std::max(0, static_cast<int>(std::lround(explorerRegions.gridRect.x0)))
+                : 0;
+        const int gy = explorerRegions.gridRect.valid()
+                ? std::max(0, static_cast<int>(std::lround(explorerRegions.gridRect.y0)))
+                : 0;
+        const int gw = explorerRegions.gridRect.valid()
+                ? std::max(1, static_cast<int>(std::lround(explorerRegions.gridRect.width())))
+                : std::max(1, fbWidth);
+        const int gh = explorerRegions.gridRect.valid()
+                ? std::max(1, static_cast<int>(std::lround(explorerRegions.gridRect.height())))
+                : std::max(1, fbHeight);
+        const int pad = explorerChromeVisible ? 8 : thumbLayout.pageMargin;
+
         auto layoutWithReserve = [&](const int rightReserve) {
             ThumbGridMetrics m;
             m.fbWidth = std::max(1, fbWidth);
             m.fbHeight = std::max(1, fbHeight);
+            m.gridX = gx;
+            m.gridY = gy;
+            m.gridW = gw;
+            m.gridH = gh;
             m.stepX = std::max(1, thumbLayout.cellSize + thumbLayout.thumbGap);
             m.stepY = std::max(1, thumbLayout.cellSize + thumbLayout.thumbGap);
 
-            const int usableW = std::max(thumbLayout.cellSize, m.fbWidth - 2 * thumbLayout.pageMargin - rightReserve);
+            const int usableW = std::max(thumbLayout.cellSize, gw - 2 * pad - rightReserve);
             m.cols = std::max(1, (usableW + thumbLayout.thumbGap) / m.stepX);
             const int totalGridW = m.cols * thumbLayout.cellSize + (m.cols - 1) * thumbLayout.thumbGap;
-            m.gridLeft = std::max(thumbLayout.pageMargin, (m.fbWidth - rightReserve - totalGridW) / 2);
+            m.gridLeft = gx + (explorerChromeVisible
+                    ? pad
+                    : std::max(pad, (gw - rightReserve - totalGridW) / 2));
 
             m.rows = thumbFiles.empty()
                     ? 0
                     : static_cast<int>((thumbFiles.size() + static_cast<size_t>(m.cols) - 1) / static_cast<size_t>(m.cols));
-            m.visibleRows = std::max(1, (m.fbHeight - 2 * thumbLayout.pageMargin + thumbLayout.thumbGap) / m.stepY);
+            m.visibleRows = std::max(1, (gh - 2 * pad + thumbLayout.thumbGap) / m.stepY);
 
             const int contentH = m.rows == 0
-                    ? m.fbHeight
-                    : (2 * thumbLayout.pageMargin + m.rows * thumbLayout.cellSize + std::max(0, m.rows - 1) * thumbLayout.thumbGap);
-            m.maxScrollY = std::max(0.0, static_cast<double>(contentH - m.fbHeight));
+                    ? gh
+                    : (2 * pad + m.rows * thumbLayout.cellSize + std::max(0, m.rows - 1) * thumbLayout.thumbGap);
+            m.maxScrollY = std::max(0.0, static_cast<double>(contentH - gh));
             return m;
         };
 
@@ -1976,11 +2175,16 @@ struct ViewerApp {
         const int fbWidth = active().viewportWidth;
         const int fbHeight = active().viewportHeight;
         if (fbWidth <= 0 || fbHeight <= 0) return -1;
+        if (explorerRegions.gridRect.valid() &&
+            !explorerRegions.gridRect.contains(static_cast<float>(clientX), static_cast<float>(clientY))) {
+            return -1;
+        }
 
         const ThumbGridMetrics m = computeThumbMetrics(fbWidth, fbHeight);
-        const double contentY = static_cast<double>(clientY) + thumbScrollY;
+        const int pad = explorerChromeVisible ? 8 : thumbLayout.pageMargin;
+        const double contentY = static_cast<double>(clientY - m.gridY) + thumbScrollY;
         const int relX = clientX - m.gridLeft;
-        const double relY = contentY - thumbLayout.pageMargin;
+        const double relY = contentY - pad;
         if (relX < 0 || relY < 0.0) return -1;
 
         const int col = relX / m.stepX;
@@ -2074,31 +2278,676 @@ struct ViewerApp {
         thumbCache.start();
     }
 
+    static std::string formatByteSizeShort(const uint64_t bytes) {
+        char buf[64];
+        if (bytes < 1024u) {
+            std::snprintf(buf, sizeof(buf), "%llu B", static_cast<unsigned long long>(bytes));
+        } else if (bytes < 1024u * 1024u) {
+            std::snprintf(buf, sizeof(buf), "%.0f KB", static_cast<double>(bytes) / 1024.0);
+        } else if (bytes < 1024u * 1024u * 1024u) {
+            std::snprintf(buf, sizeof(buf), "%.1f MB", static_cast<double>(bytes) / (1024.0 * 1024.0));
+        } else {
+            std::snprintf(buf, sizeof(buf), "%.2f GB", static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0));
+        }
+        return buf;
+    }
+
+    static WindowRect defaultExplorerWindowRect(const MonitorBounds& monitor) {
+        const int targetW = std::clamp(static_cast<int>(std::lround(monitor.width * 0.78)), 640, monitor.width);
+        const int targetH = std::clamp(static_cast<int>(std::lround(monitor.height * 0.78)), 440, monitor.height);
+        return {
+            monitor.x + (monitor.width - targetW) / 2,
+            monitor.y + (monitor.height - targetH) / 2,
+            targetW,
+            targetH
+        };
+    }
+
+    void syncUiFontTextureIfNeeded() {
+        if (engine == nullptr || uiMaterialInstance == nullptr || !uiFont.isValid()) return;
+        const uint64_t gen = uiFont.atlasGeneration();
+        if (uiFontTexture != nullptr && gen == uploadedFontGen) return;
+
+        const uint32_t w = static_cast<uint32_t>(uiFont.atlasWidth());
+        const uint32_t h = static_cast<uint32_t>(uiFont.atlasHeight());
+        if (w == 0 || h == 0 || uiFont.atlasR8().empty()) return;
+
+        filament::Texture* oldTex = uiFontTexture;
+        uiFontTexture = filament::Texture::Builder()
+                .width(w)
+                .height(h)
+                .levels(1)
+                .sampler(filament::Texture::Sampler::SAMPLER_2D)
+                .format(filament::Texture::InternalFormat::R8)
+                .build(*engine);
+
+        auto* kept = new std::vector<uint8_t>(uiFont.atlasR8());
+        filament::Texture::PixelBufferDescriptor buf(
+                kept->data(),
+                kept->size(),
+                filament::Texture::Format::R,
+                filament::Texture::Type::UBYTE,
+                [](void*, size_t, void* user) { delete static_cast<std::vector<uint8_t>*>(user); },
+                kept);
+        uiFontTexture->setImage(*engine, 0, std::move(buf));
+
+        filament::TextureSampler sampler(
+                filament::TextureSampler::MinFilter::LINEAR,
+                filament::TextureSampler::MagFilter::LINEAR,
+                filament::TextureSampler::WrapMode::CLAMP_TO_EDGE);
+        uiMaterialInstance->setParameter("fontAtlas", uiFontTexture, sampler);
+        uploadedFontGen = gen;
+
+        if (oldTex != nullptr) {
+            engine->flushAndWait();
+            engine->destroy(oldTex);
+        }
+    }
+
+    int uploadUiIconRgba(const std::string& key, const platform::RgbaBitmap& bmp) {
+        if (uiIconArrayTexture == nullptr || engine == nullptr) return -1;
+        if (bmp.width <= 0 || bmp.height <= 0 || bmp.rgba.empty()) return -1;
+        if (const auto it = navIconKeyToLayer.find(key); it != navIconKeyToLayer.end()) {
+            return it->second;
+        }
+        if (nextUiIconLayer >= static_cast<int>(UI_ICON_SLOTS)) {
+            return -1;
+        }
+        std::vector<uint8_t> sized;
+        if (bmp.width == UI_ICON_TEX_DIM && bmp.height == UI_ICON_TEX_DIM) {
+            sized = bmp.rgba;
+        } else {
+            sized = resizeRgbaSrgb(bmp.rgba.data(), bmp.width, bmp.height, UI_ICON_TEX_DIM, UI_ICON_TEX_DIM);
+        }
+        if (sized.size() != static_cast<size_t>(UI_ICON_TEX_DIM) * static_cast<size_t>(UI_ICON_TEX_DIM) * 4u) {
+            return -1;
+        }
+
+        const int layer = nextUiIconLayer++;
+        auto* kept = new std::vector<uint8_t>(std::move(sized));
+        filament::Texture::PixelBufferDescriptor buf(
+                kept->data(),
+                kept->size(),
+                filament::Texture::Format::RGBA,
+                filament::Texture::Type::UBYTE,
+                [](void*, size_t, void* user) { delete static_cast<std::vector<uint8_t>*>(user); },
+                kept);
+        uiIconArrayTexture->setImage(*engine, 0,
+                0, 0, static_cast<uint32_t>(layer),
+                static_cast<uint32_t>(UI_ICON_TEX_DIM),
+                static_cast<uint32_t>(UI_ICON_TEX_DIM),
+                1,
+                std::move(buf));
+        navIconKeyToLayer[key] = layer;
+        return layer;
+    }
+
+    int getOrLoadNavIconLayer(const platform::NavNode& node) {
+        const std::string key = !node.iconKey.empty() ? node.iconKey : ("node:" + std::to_string(node.id));
+        if (const auto it = navIconKeyToLayer.find(key); it != navIconKeyToLayer.end()) {
+            return it->second;
+        }
+        const platform::RgbaBitmap bmp = platform::extractNavNodeIconRgba(node, UI_ICON_TEX_DIM);
+        return uploadUiIconRgba(key, bmp);
+    }
+
+    void ensureNavTreeLoaded() {
+        if (navInitialized) return;
+        navInitialized = true;
+        navRoots.clear();
+
+        std::vector<platform::NavNode> roots = platform::loadRootNavNodes();
+        navRoots.reserve(roots.size());
+        for (platform::NavNode& r : roots) {
+            NavTreeItem item;
+            item.node = std::move(r);
+            item.depth = 0;
+            getOrLoadNavIconLayer(item.node);
+            if (defaultFolderIconLayer < 0 && !item.node.fsPath.empty()) {
+                defaultFolderIconLayer = getOrLoadNavIconLayer(item.node);
+            }
+            // Auto-expand Home (Quick Access pinned folders) and This PC (drives) like Windows 11 Explorer.
+            const bool autoExpand = item.node.isHomeRoot ||
+                    item.node.label == "This PC" ||
+                    item.node.label == "Computer";
+            if (autoExpand && item.node.hasChildren) {
+                std::vector<platform::NavNode> kids = platform::loadChildNavNodes(item.node);
+                item.childrenLoaded = true;
+                item.expanded = !kids.empty();
+                item.children.reserve(kids.size());
+                for (platform::NavNode& k : kids) {
+                    NavTreeItem child;
+                    child.node = std::move(k);
+                    child.depth = 1;
+                    getOrLoadNavIconLayer(child.node);
+                    item.children.push_back(std::move(child));
+                }
+            }
+            navRoots.push_back(std::move(item));
+        }
+        navRowsCacheDirty = true;
+        log("Loaded Windows Shell Namespace tree: roots=" + std::to_string(navRoots.size()));
+    }
+
+    NavTreeItem* findNavTreeItem(std::vector<NavTreeItem>& items, const uint64_t nodeId) {
+        for (NavTreeItem& item : items) {
+            if (item.node.id == nodeId) return &item;
+            if (NavTreeItem* found = findNavTreeItem(item.children, nodeId)) return found;
+        }
+        return nullptr;
+    }
+
+    void flattenNavTree(
+            const std::vector<NavTreeItem>& items,
+            const std::filesystem::path& activeDir,
+            std::vector<ExplorerNavRow>& out) {
+        for (const NavTreeItem& item : items) {
+            ExplorerNavRow row;
+            row.nodeId = item.node.id;
+            row.label = item.node.label;
+            row.fsPath = item.node.fsPath;
+            row.depth = item.depth;
+            row.hasChildren = item.node.hasChildren;
+            row.expanded = item.expanded;
+            row.isPinned = item.node.isPinned;
+            row.isVirtualLink = item.node.isVirtualLink;
+            row.selected = !activeDir.empty() && !item.node.fsPath.empty() && pathsEqual(item.node.fsPath, activeDir);
+            if (const auto it = navIconKeyToLayer.find(
+                    !item.node.iconKey.empty() ? item.node.iconKey : ("node:" + std::to_string(item.node.id)));
+                it != navIconKeyToLayer.end()) {
+                row.iconLayer = it->second;
+            }
+            out.push_back(std::move(row));
+            if (item.expanded && !item.children.empty()) {
+                flattenNavTree(item.children, activeDir, out);
+            }
+        }
+    }
+
+    static std::vector<ExplorerBreadcrumb> buildBreadcrumbsForPath(const std::filesystem::path& dirPath) {
+        std::vector<ExplorerBreadcrumb> crumbs;
+        if (dirPath.empty()) return crumbs;
+        std::filesystem::path acc;
+        for (const std::filesystem::path& part : dirPath) {
+            const std::string s = utf8FromPath(part);
+            if (s.empty() || s == "\\" || s == "/") {
+                acc /= part;
+                continue;
+            }
+            acc /= part;
+            std::filesystem::path target = acc;
+            // Ensure Windows drive roots keep their trailing separator ("C:\") for directory validity.
+            if (s.size() == 2 && s[1] == ':') {
+                target = pathFromUtf8(s + "\\");
+                acc = target;
+            }
+            crumbs.push_back({s, target});
+        }
+        return crumbs;
+    }
+
+    static std::string folderDisplayName(const std::filesystem::path& dirPath) {
+        if (dirPath.empty()) return "Explorer";
+        const std::filesystem::path clean = stripTrailingSeparators(dirPath);
+        const std::string name = utf8FromPath(clean.filename());
+        if (!name.empty()) return name;
+        return utf8FromPath(clean);
+    }
+
+    void ensureUiResourcesInitialized() {
+        if (engine == nullptr) return;
+        const float dpi = windowHost.windowDpiScale(activeSlot);
+        if (uiMaterial == nullptr) {
+            explorerTheme = ExplorerTheme::fromWindowsSystem();
+            uiMaterial = filament::Material::Builder()
+                    .package(UI_MATERIAL, sizeof(UI_MATERIAL))
+                    .build(*engine);
+            uiMaterialInstance = uiMaterial->createInstance();
+
+            uiIconArrayTexture = filament::Texture::Builder()
+                    .width(UI_ICON_TEX_DIM)
+                    .height(UI_ICON_TEX_DIM)
+                    .depth(UI_ICON_SLOTS)
+                    .levels(1)
+                    .sampler(filament::Texture::Sampler::SAMPLER_2D_ARRAY)
+                    .format(filament::Texture::InternalFormat::RGBA8)
+                    .build(*engine);
+            // Zero-initialize layer 0 so sampler is always valid even before icons load.
+            auto* blank = new std::vector<uint8_t>(static_cast<size_t>(UI_ICON_TEX_DIM) * UI_ICON_TEX_DIM * 4u, 0);
+            filament::Texture::PixelBufferDescriptor zeroBuf(
+                    blank->data(), blank->size(),
+                    filament::Texture::Format::RGBA, filament::Texture::Type::UBYTE,
+                    [](void*, size_t, void* user) { delete static_cast<std::vector<uint8_t>*>(user); }, blank);
+            uiIconArrayTexture->setImage(*engine, 0, 0, 0, 0, UI_ICON_TEX_DIM, UI_ICON_TEX_DIM, 1, std::move(zeroBuf));
+
+            filament::TextureSampler iconSampler(
+                    filament::TextureSampler::MinFilter::LINEAR,
+                    filament::TextureSampler::MagFilter::LINEAR,
+                    filament::TextureSampler::WrapMode::CLAMP_TO_EDGE);
+            uiMaterialInstance->setParameter("iconAtlas", uiIconArrayTexture, iconSampler);
+
+            uiEntity = utils::EntityManager::get().create();
+        }
+        if (!uiFont.isValid() || std::abs(uiFontDpi - dpi) > 0.05f) {
+            uiFontDpi = dpi;
+            uploadedFontGen = 0;
+            uiFont.build(platform::defaultUiFontPath(), dpi, platform::defaultUiIconFontPath());
+            syncUiFontTextureIfNeeded();
+        }
+        ensureNavTreeLoaded();
+    }
+
+    void syncActiveTabState(const std::filesystem::path& dir) {
+        if (explorerTabs.empty()) {
+            ExplorerTab t;
+            t.directory = dir;
+            explorerTabs.push_back(std::move(t));
+            activeTabIndex = 0;
+        } else if (activeTabIndex >= explorerTabs.size()) {
+            activeTabIndex = explorerTabs.size() - 1;
+        }
+        ExplorerTab& tab = explorerTabs[activeTabIndex];
+        tab.directory = dir;
+        tab.favoritesOnly = thumbFavoritesOnly;
+        tab.scrollY = thumbScrollY;
+        if (thumbSelected < thumbFiles.size()) {
+            tab.selectedPath = thumbFiles[thumbSelected];
+        } else {
+            tab.selectedPath.clear();
+        }
+    }
+
+    const std::string& cachedThumbFilenameUtf8(const size_t idx) {
+        if (thumbFilenamesUtf8.size() != thumbFiles.size()) {
+            thumbFilenamesUtf8.assign(thumbFiles.size(), {});
+        }
+        std::string& cached = thumbFilenamesUtf8[idx];
+        if (cached.empty() && idx < thumbFiles.size()) {
+            cached = utf8FromPath(thumbFiles[idx].filename());
+        }
+        return cached;
+    }
+
+    void prepareExplorerStateAndRegions(const int fbWidth, const int fbHeight) {
+        ensureUiResourcesInitialized();
+        const float dpi = windowHost.windowDpiScale(activeSlot);
+        const std::filesystem::path curDir = activeFolderPath();
+        syncActiveTabState(curDir);
+
+        explorerState.chromeVisible = explorerChromeVisible;
+        explorerState.maximized = explorerMaximized;
+        explorerState.focused = explorerFocused;
+        explorerState.captionsVisible = thumbCaptionsVisible;
+        explorerState.favoritesOnly = thumbFavoritesOnly;
+        explorerState.hasSelection = !thumbFiles.empty() && thumbSelected < thumbFiles.size();
+        explorerState.canDedupe = folderIndex.isReady() && folderIndex.imageCount() >= 2;
+        explorerState.sortOrder = (folderIndex.sortOrder() == FolderSortOrder::Name) ? 1 : 0;
+        explorerState.thumbCellSize = thumbLayout.cellSize;
+        explorerState.navPaneWidthDip = navPaneWidthDip;
+        explorerState.navScrollY = navScrollY;
+        explorerState.navScrollbarDragging = navScrollbarDragging;
+        explorerState.gridScrollY = thumbScrollY;
+        explorerState.gridScrollbarDragging = gridScrollbarDragging;
+        explorerState.pressed = explorerPressedHit;
+
+        const ExplorerTab& activeTab = explorerTabs[activeTabIndex];
+        explorerState.canGoBack = !activeTab.backHistory.empty();
+        explorerState.canGoForward = !activeTab.forwardHistory.empty();
+        const std::filesystem::path parentDir = curDir.empty() ? std::filesystem::path{} : stripTrailingSeparators(curDir.parent_path());
+        explorerState.canGoUp = !parentDir.empty() && !pathsEqual(parentDir, curDir);
+
+        if (cachedBreadcrumbDir.empty() || !pathsEqual(cachedBreadcrumbDir, curDir)) {
+            cachedBreadcrumbDir = curDir;
+            explorerState.activeFolderName = folderDisplayName(curDir);
+            explorerState.breadcrumbs = buildBreadcrumbsForPath(curDir);
+        }
+
+        // Only rebuild tab views if count, active index, or any tab directory/icon changed.
+        bool tabsNeedRebuild = explorerState.tabs.size() != explorerTabs.size();
+        if (!tabsNeedRebuild) {
+            for (size_t i = 0; i < explorerTabs.size(); i++) {
+                if (explorerState.tabs[i].active != (i == activeTabIndex) ||
+                    explorerState.tabs[i].iconLayer != defaultFolderIconLayer ||
+                    explorerState.tabs[i].directory != explorerTabs[i].directory) {
+                    tabsNeedRebuild = true;
+                    break;
+                }
+            }
+        }
+        if (tabsNeedRebuild) {
+            explorerState.tabs.clear();
+            explorerState.tabs.reserve(explorerTabs.size());
+            for (size_t i = 0; i < explorerTabs.size(); i++) {
+                ExplorerTabView tv;
+                tv.title = folderDisplayName(explorerTabs[i].directory);
+                tv.directory = explorerTabs[i].directory;
+                tv.active = (i == activeTabIndex);
+                tv.iconLayer = defaultFolderIconLayer;
+                explorerState.tabs.push_back(std::move(tv));
+            }
+        }
+
+        if (navRowsCacheDirty || cachedNavActiveDir.empty() != curDir.empty() ||
+            (!curDir.empty() && !pathsEqual(cachedNavActiveDir, curDir))) {
+            explorerState.navRows.clear();
+            flattenNavTree(navRoots, curDir, explorerState.navRows);
+            cachedNavActiveDir = curDir;
+            navRowsCacheDirty = false;
+        }
+
+        // Status bar text (cache selected file size query so resize does zero disk I/O!).
+        std::string leftStatus = std::to_string(thumbFiles.size()) + (thumbFiles.size() == 1 ? " item" : " items");
+        if (thumbSelected < thumbFiles.size()) {
+            const std::filesystem::path& sel = thumbFiles[thumbSelected];
+            leftStatus += "  |  " + cachedThumbFilenameUtf8(thumbSelected);
+            if (!isThumbDirectory(thumbSelected)) {
+                if (cachedStatusFolderGen != thumbFolderGen || cachedStatusPath != sel) {
+                    cachedStatusPath = sel;
+                    cachedStatusFolderGen = thumbFolderGen;
+                    cachedStatusSizeSuffix.clear();
+                    const platform::FileTimes ft = platform::queryFileTimes(sel);
+                    if (ft.valid) {
+                        cachedStatusSizeSuffix = "  (" + formatByteSizeShort(ft.sizeBytes) + ")";
+                    }
+                }
+                leftStatus += cachedStatusSizeSuffix;
+            }
+        }
+        explorerState.statusLeftText = std::move(leftStatus);
+        explorerState.statusRightText = std::to_string(thumbLayout.cellSize) + "px";
+
+        explorerRegions = computeExplorerRegions(fbWidth, fbHeight, dpi, explorerTheme, explorerState, uiFont);
+        const ThumbGridMetrics gm = computeThumbMetrics(fbWidth, fbHeight);
+        explorerState.gridMaxScrollY = gm.maxScrollY;
+        explorerState.gridViewportH = static_cast<double>(gm.gridH);
+        explorerState.gridScrollY = std::clamp(thumbScrollY, 0.0, gm.maxScrollY);
+        updateExplorerGridScrollbar(explorerRegions, explorerState);
+        navScrollY = std::clamp(navScrollY, 0.0f, explorerRegions.navMaxScrollY);
+        explorerState.navScrollY = navScrollY;
+    }
+
+    void tryConfirmActiveModal() {
+        if (!modalActive) return;
+        if (modalState.config.hasInput && modalValidator) {
+            const std::string err = modalValidator(modalState.inputText);
+            if (!err.empty()) {
+                modalState.errorText = err;
+                uiDirty = true;
+                needsRender = true;
+                return;
+            }
+        }
+        modalState.accepted = true;
+        modalState.finished = true;
+    }
+
+    bool runModalDialog(
+            ModalDialogConfig cfg,
+            std::function<std::string(const std::string&)> validator = nullptr) {
+        if (activeWindow() == nullptr) return false;
+        ensureUiResourcesInitialized();
+
+        modalState.init(std::move(cfg));
+        modalValidator = std::move(validator);
+        modalActive = true;
+        resetCursorIdle(true);
+        windowHost.setCursorShape(activeSlot, platform::CursorShape::Arrow);
+        uiDirty = true;
+        needsRender = true;
+        renderSlot(active());
+
+        while (modalActive && !modalState.finished && !closeRequested &&
+               !glfwWindowShouldClose(slots[0].window) &&
+               !glfwWindowShouldClose(slots[1].window)) {
+            if (modalState.config.hasInput) {
+                uiDirty = true;
+                needsRender = true;
+            }
+            if (needsRender) {
+                renderSlot(active());
+            }
+            glfwWaitEventsTimeout(modalState.config.hasInput ? 0.08 : 0.05);
+        }
+
+        const bool accepted = modalState.accepted;
+        modalActive = false;
+        modalValidator = nullptr;
+        windowHost.setCursorShape(activeSlot, platform::CursorShape::Arrow);
+        resetCursorIdle(true);
+        if (!thumbnailMode && uiInScene) {
+            scene->remove(uiEntity);
+            uiInScene = false;
+        }
+        uiDirty = true;
+        needsRender = true;
+        renderSlot(active());
+        return accepted;
+    }
+
+    bool showConfirmModal(
+            const ModalTone tone,
+            const std::string& title,
+            const std::string& message,
+            const std::string& confirmLabel,
+            const std::string& cancelLabel = "Cancel") {
+        ModalDialogConfig cfg;
+        cfg.tone = tone;
+        cfg.title = title;
+        cfg.message = message;
+        cfg.confirmLabel = confirmLabel;
+        cfg.cancelLabel = cancelLabel;
+        cfg.hasInput = false;
+        return runModalDialog(std::move(cfg));
+    }
+
+    std::optional<std::string> showInputModal(
+            const ModalTone tone,
+            const std::string& title,
+            const std::string& message,
+            const std::string& initialValue,
+            const bool selectStemOnly,
+            const std::string& confirmLabel,
+            std::function<std::string(const std::string&)> validator = nullptr) {
+        ModalDialogConfig cfg;
+        cfg.tone = tone;
+        cfg.title = title;
+        cfg.message = message;
+        cfg.confirmLabel = confirmLabel;
+        cfg.cancelLabel = "Cancel";
+        cfg.hasInput = true;
+        cfg.initialInput = initialValue;
+        cfg.selectStemOnly = selectStemOnly;
+        if (!runModalDialog(std::move(cfg), std::move(validator))) {
+            return std::nullopt;
+        }
+        return modalState.inputText;
+    }
+
+    void rebuildExplorerUiMesh(const int fbWidth, const int fbHeight, const bool alreadyPrepared = false) {
+        if ((!thumbnailMode && !modalActive) || engine == nullptr || scene == nullptr) return;
+        ensureUiResourcesInitialized();
+
+        std::vector<UiVertex> vertices;
+        std::vector<uint32_t> indices;
+
+        if (thumbnailMode) {
+            if (!alreadyPrepared) {
+                prepareExplorerStateAndRegions(fbWidth, fbHeight);
+            }
+            explorerState.visibleCaptions = currentVisibleCaptions;
+            buildExplorerUiMesh(explorerRegions, explorerTheme, explorerState, uiFont, vertices, indices);
+        }
+        if (modalActive) {
+            const float dpi = windowHost.windowDpiScale(activeSlot);
+            modalLayout = computeModalDialogLayout(fbWidth, fbHeight, dpi, modalState, uiFont);
+            appendModalDialogMesh(modalLayout, explorerTheme, modalState, uiFont, vertices, indices);
+        }
+        syncUiFontTextureIfNeeded();
+
+        if (vertices.empty() || indices.empty()) {
+            if (uiInScene) {
+                scene->remove(uiEntity);
+                uiInScene = false;
+            }
+            uiDirty = false;
+            return;
+        }
+
+        const auto vertCount = static_cast<uint32_t>(vertices.size());
+        const auto idxCount = static_cast<uint32_t>(indices.size());
+        vertices.push_back({});
+
+        filament::VertexBuffer* oldVb = nullptr;
+        filament::IndexBuffer* oldIb = nullptr;
+        bool recreated = false;
+
+        if (uiVertexBuffer == nullptr || vertCount > uiVertexCapacity) {
+            oldVb = uiVertexBuffer;
+            uiVertexCapacity = std::max(std::bit_ceil(vertCount), 16384u);
+            uiVertexBuffer = filament::VertexBuffer::Builder()
+                    .vertexCount(uiVertexCapacity + 1)
+                    .bufferCount(1)
+                    .attribute(filament::VertexAttribute::POSITION, 0, filament::VertexBuffer::AttributeType::FLOAT3,
+                            offsetof(UiVertex, x), sizeof(UiVertex))
+                    .attribute(filament::VertexAttribute::COLOR, 0, filament::VertexBuffer::AttributeType::FLOAT4,
+                            offsetof(UiVertex, r), sizeof(UiVertex))
+                    .attribute(filament::VertexAttribute::UV0, 0, filament::VertexBuffer::AttributeType::FLOAT2,
+                            offsetof(UiVertex, u), sizeof(UiVertex))
+                    .attribute(filament::VertexAttribute::UV1, 0, filament::VertexBuffer::AttributeType::FLOAT2,
+                            offsetof(UiVertex, mode), sizeof(UiVertex))
+                    .attribute(filament::VertexAttribute::CUSTOM0, 0, filament::VertexBuffer::AttributeType::FLOAT4,
+                            offsetof(UiVertex, halfW), sizeof(UiVertex))
+                    .build(*engine);
+            recreated = true;
+        }
+        if (uiIndexBuffer == nullptr || idxCount > uiIndexCapacity) {
+            oldIb = uiIndexBuffer;
+            uiIndexCapacity = std::max(std::bit_ceil(idxCount), 24576u);
+            uiIndexBuffer = filament::IndexBuffer::Builder()
+                    .indexCount(uiIndexCapacity)
+                    .bufferType(filament::IndexBuffer::IndexType::UINT)
+                    .build(*engine);
+            recreated = true;
+        }
+
+        uiVertexBuffer->setBufferAt(*engine, 0, handedOver(std::move(vertices)));
+        uiIndexBuffer->setBuffer(*engine, handedOver(std::move(indices)));
+
+        auto& rm = engine->getRenderableManager();
+        if (!uiBuilt) {
+            filament::Box bounds;
+            bounds.set({-1.0f, -1.0f, -0.01f}, {1.0f, 1.0f, 0.01f});
+            filament::RenderableManager::Builder(1)
+                    .boundingBox(bounds)
+                    .material(0, uiMaterialInstance)
+                    .geometry(0, filament::RenderableManager::PrimitiveType::TRIANGLES,
+                            uiVertexBuffer, uiIndexBuffer, 0, idxCount)
+                    .priority(6)
+                    .culling(false)
+                    .receiveShadows(false)
+                    .castShadows(false)
+                    .build(*engine, uiEntity);
+            uiBuilt = true;
+        } else {
+            const auto instance = rm.getInstance(uiEntity);
+            rm.setGeometryAt(instance, 0, filament::RenderableManager::PrimitiveType::TRIANGLES,
+                    uiVertexBuffer, uiIndexBuffer, 0, idxCount);
+        }
+        if (!uiInScene) {
+            scene->addEntity(uiEntity);
+            uiInScene = true;
+        }
+        if (recreated && (oldVb != nullptr || oldIb != nullptr)) {
+            engine->flushAndWait();
+            if (oldVb != nullptr) engine->destroy(oldVb);
+            if (oldIb != nullptr) engine->destroy(oldIb);
+        }
+        uiDirty = false;
+    }
+
     void ensureSelectedThumbVisible(const int fbWidth, const int fbHeight) {
         if (thumbFiles.empty()) {
             thumbScrollY = 0.0;
             return;
         }
         const ThumbGridMetrics m = computeThumbMetrics(fbWidth, fbHeight);
+        const int pad = explorerChromeVisible ? 8 : thumbLayout.pageMargin;
         thumbScrollY = std::clamp(thumbScrollY, 0.0, m.maxScrollY);
 
         const int selRow = static_cast<int>(thumbSelected / static_cast<size_t>(m.cols));
-        const double tileTop = static_cast<double>(thumbLayout.pageMargin + selRow * m.stepY);
+        const double tileTop = static_cast<double>(pad + selRow * m.stepY);
         const double tileBottom = tileTop + thumbLayout.cellSize;
-        if (tileTop - thumbLayout.pageMargin < thumbScrollY) {
-            thumbScrollY = std::max(0.0, tileTop - thumbLayout.pageMargin);
-        } else if (tileBottom + thumbLayout.pageMargin > thumbScrollY + m.fbHeight) {
-            thumbScrollY = std::min(m.maxScrollY, tileBottom + thumbLayout.pageMargin - m.fbHeight);
+        if (tileTop - pad < thumbScrollY) {
+            thumbScrollY = std::max(0.0, tileTop - pad);
+        } else if (tileBottom + pad > thumbScrollY + m.gridH) {
+            thumbScrollY = std::min(m.maxScrollY, tileBottom + pad - m.gridH);
+        }
+    }
+
+    bool allVisibleThumbsReady(const int fbWidth, const int fbHeight) const {
+        if (thumbFiles.empty()) return true;
+        const ThumbGridMetrics m = computeThumbMetrics(fbWidth, fbHeight);
+        const int pad = explorerChromeVisible ? 8 : thumbLayout.pageMargin;
+        const int firstVisibleRow = std::clamp(
+                static_cast<int>((thumbScrollY - pad) / m.stepY), 0, std::max(0, m.rows - 1));
+        const int lastVisibleRow = std::clamp(
+                static_cast<int>((thumbScrollY + m.gridH - pad) / m.stepY), 0, std::max(0, m.rows - 1));
+        for (int row = firstVisibleRow; row <= lastVisibleRow; row++) {
+            const size_t rowStart = static_cast<size_t>(row) * static_cast<size_t>(m.cols);
+            const size_t rowEnd = std::min(thumbFiles.size(), rowStart + static_cast<size_t>(m.cols));
+            for (size_t idx = rowStart; idx < rowEnd; idx++) {
+                if (thumbFileToSlot.find(idx) == thumbFileToSlot.end() &&
+                    thumbFailedIndices.find(idx) == thumbFailedIndices.end()) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    // Decodes and uploads the visible page of thumbnails/icons behind the scenes before
+    // revealing the first frame or swapping the double-buffered standby slot.
+    void preloadVisibleThumbsBeforePresent(const int fbWidth, const int fbHeight, const int maxWaitMs) {
+        if (thumbFiles.empty() || thumbArrayTexture == nullptr) return;
+        scheduleVisibleThumbnails(fbWidth, fbHeight);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(maxWaitMs);
+        while (!allVisibleThumbsReady(fbWidth, fbHeight)) {
+            while (pollAndUploadCompletedThumbs()) {
+                // Drain all completed items immediately.
+            }
+            if (allVisibleThumbsReady(fbWidth, fbHeight)) break;
+            if (!thumbCache.hasPendingWork()) break;
+            if (std::chrono::steady_clock::now() >= deadline) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        while (pollAndUploadCompletedThumbs()) {
         }
     }
 
     void scheduleVisibleThumbnails(const int fbWidth, const int fbHeight) {
         if (thumbFiles.empty()) return;
         const ThumbGridMetrics m = computeThumbMetrics(fbWidth, fbHeight);
+        const int pad = explorerChromeVisible ? 8 : thumbLayout.pageMargin;
         const int firstVisibleRow = std::clamp(
-                static_cast<int>((thumbScrollY - thumbLayout.pageMargin) / m.stepY), 0, std::max(0, m.rows - 1));
+                static_cast<int>((thumbScrollY - pad) / m.stepY), 0, std::max(0, m.rows - 1));
         const int lastVisibleRow = std::clamp(
-                static_cast<int>((thumbScrollY + m.fbHeight - thumbLayout.pageMargin) / m.stepY), 0, std::max(0, m.rows - 1));
+                static_cast<int>((thumbScrollY + m.gridH - pad) / m.stepY), 0, std::max(0, m.rows - 1));
+
+        // Skip locking ThumbCache & waking worker threads when a 1px window resize
+        // didn't change the visible tile rows, columns, folder generation, or selection.
+        if (!thumbQueueDirty &&
+            lastScheduledThumbGen == thumbFolderGen &&
+            lastScheduledFirstRow == firstVisibleRow &&
+            lastScheduledLastRow == lastVisibleRow &&
+            lastScheduledCols == m.cols &&
+            lastScheduledSelected == thumbSelected) {
+            return;
+        }
+        lastScheduledThumbGen = thumbFolderGen;
+        lastScheduledFirstRow = firstVisibleRow;
+        lastScheduledLastRow = lastVisibleRow;
+        lastScheduledCols = m.cols;
+        lastScheduledSelected = thumbSelected;
 
         // Preload more than a full page ahead and behind so PgDn/PgUp lands on already-uploaded GPU tiles.
         const int lookaheadRows = std::max(4, m.visibleRows + 2);
@@ -2207,6 +3056,8 @@ struct ViewerApp {
             gpuSlot.fileIndex = done.fileIndex;
             gpuSlot.width = done.width;
             gpuSlot.height = done.height;
+            gpuSlot.bottomIsLight = done.bottomIsLight;
+            gpuSlot.isFullFrameThumb = done.isFullFrameThumb;
             gpuSlot.lastUsedTick = thumbLruTick;
             thumbFileToSlot[done.fileIndex] = slotIdx;
 
@@ -2227,19 +3078,91 @@ struct ViewerApp {
         return changed;
     }
 
+    bool computeGridScrollbarRects(
+            const int fbWidth, const int fbHeight,
+            UiRect& outTrack, UiRect& outThumb, double& outMaxScrollY) const {
+        const ThumbGridMetrics m = computeThumbMetrics(fbWidth, fbHeight);
+        outMaxScrollY = m.maxScrollY;
+        if (m.maxScrollY <= 0.0) {
+            outTrack = {};
+            outThumb = {};
+            return false;
+        }
+        const int pad = explorerChromeVisible ? 8 : thumbLayout.pageMargin;
+        const float trackX0 = static_cast<float>(m.gridX + m.gridW - thumbLayout.scrollbarPad - thumbLayout.scrollbarWidth);
+        const float trackX1 = trackX0 + thumbLayout.scrollbarWidth;
+        const float trackY0 = static_cast<float>(m.gridY + pad);
+        const float trackY1 = static_cast<float>(std::max(m.gridY + pad + 20, m.gridY + m.gridH - pad));
+        const float trackH = trackY1 - trackY0;
+        const double contentH = m.maxScrollY + m.gridH;
+        const float thumbH = std::clamp(static_cast<float>(trackH * (m.gridH / contentH)), 28.0f, trackH);
+        const float frac = static_cast<float>(std::clamp(thumbScrollY / m.maxScrollY, 0.0, 1.0));
+        const float thumbY0 = trackY0 + frac * (trackH - thumbH);
+        outTrack = {trackX0, trackY0, trackX1, trackY1};
+        outThumb = {trackX0, thumbY0, trackX1, thumbY0 + thumbH};
+        return true;
+    }
+
+    void scrollNavToThumbTop(const float desiredThumbY0) {
+        const UiRect& tr = explorerRegions.navScrollbarTrack;
+        const UiRect& th = explorerRegions.navScrollbarThumb;
+        if (!tr.valid() || !th.valid() || explorerRegions.navMaxScrollY <= 0.0f) return;
+        const float travel = std::max(1.0f, tr.height() - th.height());
+        const float frac = std::clamp((desiredThumbY0 - tr.y0) / travel, 0.0f, 1.0f);
+        const float next = frac * explorerRegions.navMaxScrollY;
+        if (std::abs(next - navScrollY) > 0.1f) {
+            navScrollY = next;
+            uiDirty = true;
+            needsRender = true;
+        }
+    }
+
+    void scrollGridToThumbTop(const float desiredThumbY0) {
+        const UiRect& tr = explorerRegions.gridScrollbarTrack;
+        const UiRect& th = explorerRegions.gridScrollbarThumb;
+        if (!tr.valid() || !th.valid() || explorerState.gridMaxScrollY <= 0.0) return;
+        const float travel = std::max(1.0f, tr.height() - th.height());
+        const double frac = std::clamp(static_cast<double>(desiredThumbY0 - tr.y0) / static_cast<double>(travel), 0.0, 1.0);
+        const double next = frac * explorerState.gridMaxScrollY;
+        if (std::abs(next - thumbScrollY) > 0.1) {
+            thumbScrollY = next;
+            thumbQueueDirty = true;
+            thumbGridDirty = true;
+            uiDirty = true;
+            needsRender = true;
+        }
+    }
+
     void rebuildThumbGridMesh(const int fbWidth, const int fbHeight) {
         if (thumbArrayTexture == nullptr) return;
         const ThumbGridMetrics m = computeThumbMetrics(fbWidth, fbHeight);
         thumbScrollY = std::clamp(thumbScrollY, 0.0, m.maxScrollY);
+        currentVisibleCaptions.clear();
 
         std::vector<ThumbVertex> vertices;
         std::vector<uint32_t> indices;
 
+        const float clipX0 = static_cast<float>(m.gridX);
+        const float clipY0 = static_cast<float>(m.gridY);
+        const float clipX1 = static_cast<float>(m.gridX + m.gridW);
+        const float clipY1 = static_cast<float>(m.gridY + m.gridH);
+
         const auto appendQuad = [&](
-                const float x0, const float y0, const float x1, const float y1,
+                float x0, float y0, float x1, float y1,
                 const float r, const float g, const float b,
-                const float u0, const float v0, const float u1, const float v1,
-                const float layer, const float textured) {
+                float u0, float v0, float u1, float v1,
+                const float layer, const float textured, const bool clipToGrid = true) {
+            if (x1 <= x0 || y1 <= y0) return;
+            if (clipToGrid) {
+                if (x1 <= clipX0 || x0 >= clipX1 || y1 <= clipY0 || y0 >= clipY1) return;
+                const float w = x1 - x0;
+                const float h = y1 - y0;
+                if (x0 < clipX0) { u0 += (clipX0 - x0) / w * (u1 - u0); x0 = clipX0; }
+                if (x1 > clipX1) { u1 -= (x1 - clipX1) / w * (u1 - u0); x1 = clipX1; }
+                if (y0 < clipY0) { v0 += (clipY0 - y0) / h * (v1 - v0); y0 = clipY0; }
+                if (y1 > clipY1) { v1 -= (y1 - clipY1) / h * (v1 - v0); y1 = clipY1; }
+                if (x1 <= x0 || y1 <= y0) return;
+            }
             const float ndcX0 = (x0 / static_cast<float>(m.fbWidth)) * 2.0f - 1.0f;
             const float ndcX1 = (x1 / static_cast<float>(m.fbWidth)) * 2.0f - 1.0f;
             const float ndcY0 = 1.0f - (y0 / static_cast<float>(m.fbHeight)) * 2.0f;
@@ -2258,27 +3181,31 @@ struct ViewerApp {
             indices.push_back(base + 3);
         };
 
-        // Pure black backdrop so 1px gaps between tiles and the outer screen border are true black.
+        // Theme-matched content backdrop across the grid pane.
+        const float bgR = explorerTheme.contentBg.rf();
+        const float bgG = explorerTheme.contentBg.gf();
+        const float bgB = explorerTheme.contentBg.bf();
         appendQuad(0.0f, 0.0f, static_cast<float>(m.fbWidth), static_cast<float>(m.fbHeight),
-                0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+                bgR, bgG, bgB, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, false);
 
         bool hasSelectedRect = false;
         float selX0 = 0.0f;
         float selY0 = 0.0f;
         float selX1 = 0.0f;
         float selY1 = 0.0f;
+        const int pad = explorerChromeVisible ? 8 : thumbLayout.pageMargin;
 
         if (!thumbFiles.empty()) {
             const int firstRow = std::clamp(
-                    static_cast<int>((thumbScrollY - thumbLayout.pageMargin) / m.stepY), 0, std::max(0, m.rows - 1));
+                    static_cast<int>((thumbScrollY - pad) / m.stepY), 0, std::max(0, m.rows - 1));
             const int lastRow = std::clamp(
-                    static_cast<int>((thumbScrollY + m.fbHeight - thumbLayout.pageMargin) / m.stepY), 0, std::max(0, m.rows - 1));
+                    static_cast<int>((thumbScrollY + m.gridH - pad) / m.stepY), 0, std::max(0, m.rows - 1));
 
             const float invAtlas = 1.0f / static_cast<float>(ThumbCache::MAX_THUMB_DIM);
             const int innerBox = std::max(1, thumbLayout.cellSize - 2 * thumbLayout.thumbInset);
 
             for (int row = firstRow; row <= lastRow; row++) {
-                const float cellY = static_cast<float>(thumbLayout.pageMargin + row * m.stepY - thumbScrollY);
+                const float cellY = static_cast<float>(m.gridY + pad + row * m.stepY - thumbScrollY);
                 const size_t rowStart = static_cast<size_t>(row) * static_cast<size_t>(m.cols);
                 const size_t rowEnd = std::min(thumbFiles.size(), rowStart + static_cast<size_t>(m.cols));
 
@@ -2297,10 +3224,13 @@ struct ViewerApp {
                     const bool failed = thumbFailedIndices.find(idx) != thumbFailedIndices.end();
                     const auto slotIt = thumbFileToSlot.find(idx);
                     const bool loaded = (slotIt != thumbFileToSlot.end());
+                    const bool isNonImage = isThumbDirectory(idx) || !FolderIndex::isSupportedImageExtension(thumbFiles[idx]);
+                    bool bottomLight = !explorerTheme.darkMode;
+
                     if (thumbLayout.thumbInset > 0) {
-                        const float cardR = failed ? 0.22f : 0.13f;
-                        const float cardG = failed ? 0.11f : 0.14f;
-                        const float cardB = failed ? 0.11f : 0.16f;
+                        const float cardR = failed ? 0.22f : bgR;
+                        const float cardG = failed ? 0.11f : bgG;
+                        const float cardB = failed ? 0.11f : bgB;
                         appendQuad(
                                 cellX, cellY, cellX + thumbLayout.cellSize, cellY + thumbLayout.cellSize,
                                 cardR, cardG, cardB,
@@ -2321,11 +3251,13 @@ struct ViewerApp {
                                 1.0f, 1.0f, 1.0f,
                                 u0, v0, u1, v1,
                                 phLayer, 1.0f);
+                        bottomLight = false;
                     }
 
                     if (loaded) {
                         const uint32_t layer = slotIt->second;
                         const ThumbGpuSlot& gpuSlot = thumbGpuSlots[layer];
+                        bottomLight = gpuSlot.bottomIsLight;
                         if (gpuSlot.width > 0 && gpuSlot.height > 0) {
                             const float texW = static_cast<float>(gpuSlot.width);
                             const float texH = static_cast<float>(gpuSlot.height);
@@ -2338,9 +3270,12 @@ struct ViewerApp {
                             float u1 = 0.0f;
                             float v1 = 0.0f;
 
-                            if (thumbLayout.scaleMode == ThumbScaleMode::Cover) {
-                                // Center-crop to a square based on the shortest dimension so the tile fills completely
-                                // without distorting the image's aspect ratio.
+                            // Full-frame images & media previews fill the tile edge-to-edge (Cover);
+                            // floating OS folder/file icons stay centered at 72% so icons are never cropped.
+                            const bool useFullFrameCover =
+                                    thumbLayout.scaleMode == ThumbScaleMode::Cover &&
+                                    (!isNonImage || gpuSlot.isFullFrameThumb);
+                            if (useFullFrameCover) {
                                 drawW = static_cast<float>(innerBox);
                                 drawH = static_cast<float>(innerBox);
                                 drawX = cellX + static_cast<float>(thumbLayout.thumbInset);
@@ -2356,13 +3291,16 @@ struct ViewerApp {
                                 u1 = std::clamp(cropX0 + side, 0.5f, maxU) * invAtlas;
                                 v1 = std::clamp(cropY0 + side, 0.5f, maxV) * invAtlas;
                             } else {
+                                const float boxMax = !gpuSlot.isFullFrameThumb
+                                        ? (static_cast<float>(innerBox) * 0.72f)
+                                        : static_cast<float>(innerBox);
                                 const double scale = std::min(
-                                        static_cast<double>(innerBox) / static_cast<double>(gpuSlot.width),
-                                        static_cast<double>(innerBox) / static_cast<double>(gpuSlot.height));
+                                        static_cast<double>(boxMax) / static_cast<double>(gpuSlot.width),
+                                        static_cast<double>(boxMax) / static_cast<double>(gpuSlot.height));
                                 drawW = static_cast<float>(gpuSlot.width * scale);
                                 drawH = static_cast<float>(gpuSlot.height * scale);
                                 drawX = cellX + (thumbLayout.cellSize - drawW) * 0.5f;
-                                drawY = cellY + (thumbLayout.cellSize - drawH) * 0.5f;
+                                drawY = cellY + (thumbLayout.cellSize - drawH) * 0.5f - (!gpuSlot.isFullFrameThumb ? 6.0f : 0.0f);
                                 u0 = 0.5f * invAtlas;
                                 v0 = 0.5f * invAtlas;
                                 u1 = (texW - 0.5f) * invAtlas;
@@ -2376,50 +3314,35 @@ struct ViewerApp {
                                     static_cast<float>(layer), 1.0f);
                         }
                     }
+
+                    if (thumbCaptionsVisible) {
+                        currentVisibleCaptions.push_back({
+                            cellX,
+                            cellY,
+                            cellX + static_cast<float>(thumbLayout.cellSize),
+                            cellY + static_cast<float>(thumbLayout.cellSize),
+                            cachedThumbFilenameUtf8(idx),
+                            bottomLight,
+                            idx == thumbSelected
+                        });
+                    }
                 }
             }
         }
 
-        // Crisp black outer border around the entire thumbnail screen (never overlaps un-scrolled tiles
-        // since pageMargin reserves this exact border thickness).
-        if (thumbLayout.pageMargin > 0) {
-            const float fw = static_cast<float>(m.fbWidth);
-            const float fh = static_cast<float>(m.fbHeight);
-            const float pm = static_cast<float>(thumbLayout.pageMargin);
-            appendQuad(0.0f, 0.0f, fw, pm, 0.0f, 0.0f, 0.0f, 0, 0, 0, 0, 0, 0);
-            appendQuad(0.0f, fh - pm, fw, fh, 0.0f, 0.0f, 0.0f, 0, 0, 0, 0, 0, 0);
-            appendQuad(0.0f, 0.0f, pm, fh, 0.0f, 0.0f, 0.0f, 0, 0, 0, 0, 0, 0);
-            appendQuad(fw - pm, 0.0f, fw, fh, 0.0f, 0.0f, 0.0f, 0, 0, 0, 0, 0, 0);
-        }
-
-        // 1px selection outline around the selected image, sitting strictly outside the image bounds
-        // in the gap / outer border so it never draws over any image pixels.
+        // Selection outline around the selected item (uses introspected Windows accent color!).
         if (hasSelectedRect && thumbLayout.thumbBorder > 0) {
-            const float b = static_cast<float>(thumbLayout.thumbBorder);
-            const float sr = thumbLayout.selectionColor[0];
-            const float sg = thumbLayout.selectionColor[1];
-            const float sb = thumbLayout.selectionColor[2];
+            const float b = std::max(static_cast<float>(thumbLayout.thumbBorder), explorerChromeVisible ? 2.0f : 1.0f);
+            const float sr = explorerTheme.accent.rf();
+            const float sg = explorerTheme.accent.gf();
+            const float sb = explorerTheme.accent.bf();
             appendQuad(selX0 - b, selY0 - b, selX1 + b, selY0, sr, sg, sb, 0, 0, 0, 0, 0, 0);
             appendQuad(selX0 - b, selY1, selX1 + b, selY1 + b, sr, sg, sb, 0, 0, 0, 0, 0, 0);
             appendQuad(selX0 - b, selY0, selX0, selY1, sr, sg, sb, 0, 0, 0, 0, 0, 0);
             appendQuad(selX1, selY0, selX1 + b, selY1, sr, sg, sb, 0, 0, 0, 0, 0, 0);
         }
 
-        // Slim vertical scrollbar when content exceeds window height.
-        if (m.maxScrollY > 0.0) {
-            const float trackX0 = static_cast<float>(m.fbWidth - thumbLayout.scrollbarPad - thumbLayout.scrollbarWidth);
-            const float trackX1 = trackX0 + thumbLayout.scrollbarWidth;
-            const float trackY0 = static_cast<float>(thumbLayout.pageMargin);
-            const float trackY1 = static_cast<float>(std::max(thumbLayout.pageMargin + 20, m.fbHeight - thumbLayout.pageMargin));
-            const float trackH = trackY1 - trackY0;
-            appendQuad(trackX0, trackY0, trackX1, trackY1, 0.14f, 0.14f, 0.15f, 0, 0, 0, 0, 0, 0);
-
-            const double contentH = m.maxScrollY + m.fbHeight;
-            const float thumbH = std::clamp(static_cast<float>(trackH * (m.fbHeight / contentH)), 28.0f, trackH);
-            const float frac = static_cast<float>(thumbScrollY / m.maxScrollY);
-            const float thumbY0 = trackY0 + frac * (trackH - thumbH);
-            appendQuad(trackX0, thumbY0, trackX1, thumbY0 + thumbH, 0.42f, 0.46f, 0.52f, 0, 0, 0, 0, 0, 0);
-        }
+        // Main grid scrollbar is rendered in buildExplorerUiMesh() with slim Win11 Fluent styling & arrows.
 
         if (vertices.empty()) {
             // Degenerate zero-area quad so Renderable always has valid non-zero draw count.
@@ -2437,7 +3360,7 @@ struct ViewerApp {
 
         if (thumbVertexBuffer == nullptr || vertCount > thumbVertexCapacity) {
             oldVb = thumbVertexBuffer;
-            thumbVertexCapacity = std::max(std::bit_ceil(vertCount), 256u);
+            thumbVertexCapacity = std::max(std::bit_ceil(vertCount), 4096u);
             thumbVertexBuffer = filament::VertexBuffer::Builder()
                     .vertexCount(thumbVertexCapacity + 1)
                     .bufferCount(1)
@@ -2454,7 +3377,7 @@ struct ViewerApp {
         }
         if (thumbIndexBuffer == nullptr || idxCount > thumbIndexCapacity) {
             oldIb = thumbIndexBuffer;
-            thumbIndexCapacity = std::max(std::bit_ceil(idxCount), 384u);
+            thumbIndexCapacity = std::max(std::bit_ceil(idxCount), 6144u);
             thumbIndexBuffer = filament::IndexBuffer::Builder()
                     .indexCount(thumbIndexCapacity)
                     .bufferType(filament::IndexBuffer::IndexType::UINT)
@@ -2493,6 +3416,7 @@ struct ViewerApp {
 
         thumbGridDirty = false;
         starDirty = true;
+        uiDirty = true;
     }
 
     void rebuildStarOverlayMesh(const int fbWidth, const int fbHeight) {
@@ -2528,17 +3452,20 @@ struct ViewerApp {
         if (thumbnailMode) {
             if (!thumbFiles.empty() && !favorites.empty() && fbWidth > 0 && fbHeight > 0) {
                 const ThumbGridMetrics m = computeThumbMetrics(fbWidth, fbHeight);
+                const int pad = explorerChromeVisible ? 8 : thumbLayout.pageMargin;
                 const int firstRow = std::clamp(
-                        static_cast<int>((thumbScrollY - thumbLayout.pageMargin) / m.stepY), 0, std::max(0, m.rows - 1));
+                        static_cast<int>((thumbScrollY - pad) / m.stepY), 0, std::max(0, m.rows - 1));
                 const int lastRow = std::clamp(
-                        static_cast<int>((thumbScrollY + m.fbHeight - thumbLayout.pageMargin) / m.stepY), 0, std::max(0, m.rows - 1));
+                        static_cast<int>((thumbScrollY + m.gridH - pad) / m.stepY), 0, std::max(0, m.rows - 1));
                 const float starSize = std::clamp(static_cast<float>(thumbLayout.cellSize) * 0.14f, 18.0f, 30.0f);
                 const float margin = 6.0f;
                 const float vpW = static_cast<float>(m.fbWidth);
                 const float vpH = static_cast<float>(m.fbHeight);
+                const float gridTop = static_cast<float>(m.gridY);
+                const float gridBot = static_cast<float>(m.gridY + m.gridH);
 
                 for (int row = firstRow; row <= lastRow; row++) {
-                    const float cellY = static_cast<float>(thumbLayout.pageMargin + row * m.stepY - thumbScrollY);
+                    const float cellY = static_cast<float>(m.gridY + pad + row * m.stepY - thumbScrollY);
                     const size_t rowStart = static_cast<size_t>(row) * static_cast<size_t>(m.cols);
                     const size_t rowEnd = std::min(thumbFiles.size(), rowStart + static_cast<size_t>(m.cols));
                     for (size_t idx = rowStart; idx < rowEnd; idx++) {
@@ -2550,6 +3477,7 @@ struct ViewerApp {
                         const float x0 = x1 - starSize;
                         const float y0 = cellY + margin;
                         const float y1 = y0 + starSize;
+                        if (y0 < gridTop || y1 > gridBot) continue;
                         appendStar(x0, y0, x1, y1, vpW, vpH);
                     }
                 }
@@ -2692,9 +3620,11 @@ struct ViewerApp {
 
         if (thumbnailMode) {
             slot.view->setViewport({0, 0, static_cast<uint32_t>(fbWidth), static_cast<uint32_t>(fbHeight)});
+            prepareExplorerStateAndRegions(fbWidth, fbHeight);
             scheduleVisibleThumbnails(fbWidth, fbHeight);
             rebuildThumbGridMesh(fbWidth, fbHeight);
             rebuildStarOverlayMesh(fbWidth, fbHeight);
+            rebuildExplorerUiMesh(fbWidth, fbHeight, /*alreadyPrepared=*/true);
             return;
         }
 
@@ -2715,7 +3645,7 @@ struct ViewerApp {
     }
 
     bool renderSlot(WindowSlot& slot, const bool waitForPresent = false, const bool revealIfFirst = false) {
-        if (slot.window == nullptr || engine == nullptr || slot.renderer == nullptr || slot.swapChain == nullptr) {
+        if (slot.window == nullptr || engine == nullptr || slot.renderer == nullptr) {
             return false;
         }
         if (glfwGetWindowAttrib(slot.window, GLFW_ICONIFIED) == GLFW_TRUE) return false;
@@ -2725,12 +3655,37 @@ struct ViewerApp {
         windowHost.getClientSize(slot.index, fbWidth, fbHeight);
         if (fbWidth <= 0 || fbHeight <= 0) return false;
 
+        // Proactively recreate the Vulkan SwapChain BEFORE rendering whenever the HWND size changed.
+        // Without this, Filament renders the first frame at the new viewport into the old swapchain size
+        // (shifting vertically by oldH - newH and stretching), then rebuilds on VK_SUBOPTIMAL_KHR
+        // and visibly jumps on the following frame.
+        const bool swapChainResized =
+                (slot.swapChain == nullptr || fbWidth != slot.swapChainWidth || fbHeight != slot.swapChainHeight);
+        if (swapChainResized) {
+            if (slot.swapChain != nullptr) {
+                engine->flushAndWait();
+                engine->destroy(slot.swapChain);
+                slot.swapChain = nullptr;
+            }
+            slot.swapChain = engine->createSwapChain(windowHost.nativeSwapChainHandle(slot.window));
+            if (slot.swapChain == nullptr) return false;
+            slot.swapChainWidth = fbWidth;
+            slot.swapChainHeight = fbHeight;
+        }
+
         if (fbWidth != slot.viewportWidth || fbHeight != slot.viewportHeight) {
             updateSlotLayout(slot, fbWidth, fbHeight);
+            if (!thumbnailMode && modalActive) {
+                rebuildExplorerUiMesh(fbWidth, fbHeight);
+            }
         } else {
-            if (thumbnailMode && (thumbGridDirty || thumbQueueDirty)) {
+            if (thumbnailMode && (thumbGridDirty || thumbQueueDirty || uiDirty)) {
+                prepareExplorerStateAndRegions(fbWidth, fbHeight);
                 if (thumbQueueDirty) scheduleVisibleThumbnails(fbWidth, fbHeight);
                 if (thumbGridDirty) rebuildThumbGridMesh(fbWidth, fbHeight);
+                if (uiDirty) rebuildExplorerUiMesh(fbWidth, fbHeight, /*alreadyPrepared=*/true);
+            } else if (!thumbnailMode && modalActive && uiDirty) {
+                rebuildExplorerUiMesh(fbWidth, fbHeight);
             }
             if (starDirty) {
                 rebuildStarOverlayMesh(fbWidth, fbHeight);
@@ -2746,7 +3701,8 @@ struct ViewerApp {
         updateHudOverlay(hudVpW, hudVpH);
 
         bool presented = false;
-        const int maxAttempts = waitForPresent ? 2 : 1;
+        const bool mustPresent = waitForPresent || swapChainResized;
+        const int maxAttempts = mustPresent ? 2 : 1;
         for (int attempt = 0; attempt < maxAttempts; attempt++) {
             if (slot.renderer->beginFrame(slot.swapChain)) {
                 slot.renderer->render(slot.view);
@@ -2754,7 +3710,7 @@ struct ViewerApp {
                 presented = true;
                 break;
             }
-            if (waitForPresent) {
+            if (mustPresent) {
                 engine->flushAndWait();
             }
         }
@@ -2763,9 +3719,12 @@ struct ViewerApp {
             return false;
         }
         needsRender = false;
+        lastPresentedWidth = fbWidth;
+        lastPresentedHeight = fbHeight;
+        resizePendingPresent = false;
 
         bool flushed = false;
-        if (waitForPresent || (revealIfFirst && !shown)) {
+        if (mustPresent || (revealIfFirst && !shown)) {
             engine->flushAndWait();
             flushed = true;
         }
@@ -3048,6 +4007,7 @@ struct ViewerApp {
             const size_t fallbackIndex = 0) {
         std::vector<std::filesystem::path> dirs = folderIndex.allDirectories();
         std::vector<std::filesystem::path> imgs = folderIndex.allFiles();
+        std::vector<std::filesystem::path> others = folderIndex.allOtherFiles();
         if (thumbFavoritesOnly) {
             favorites.reloadIfChanged();
             std::vector<std::filesystem::path> filtered;
@@ -3062,15 +4022,17 @@ struct ViewerApp {
                 showToast("Favorites filter cleared");
             } else {
                 dirs.clear();
+                others.clear();
                 imgs = std::move(filtered);
             }
         }
         const size_t newDirCount = dirs.size();
 
         std::vector<std::filesystem::path> combined;
-        combined.reserve(dirs.size() + imgs.size());
+        combined.reserve(dirs.size() + imgs.size() + others.size());
         for (auto& d : dirs) combined.push_back(std::move(d));
         for (auto& f : imgs) combined.push_back(std::move(f));
+        for (auto& o : others) combined.push_back(std::move(o));
 
         if (combined != thumbFiles || newDirCount != thumbDirCount) {
             // Preserve already-uploaded GPU thumbnail layers across re-sorts/updates so
@@ -3092,6 +4054,7 @@ struct ViewerApp {
 
             thumbFolderGen++;
             thumbFiles = std::move(combined);
+            thumbFilenamesUtf8.clear();
             thumbDirCount = newDirCount;
             thumbFileToSlot.clear();
             thumbFailedIndices.clear();
@@ -3157,31 +4120,43 @@ struct ViewerApp {
 
     void deleteCurrentImage() {
         if (transferInProgress || showingEmptyMessage) return;
-        const std::filesystem::path target = activeContextFilePath();
+        const std::filesystem::path target = activeContextPath();
         if (target.empty()) return;
 
+        std::error_code dirEc;
+        const bool isDir = std::filesystem::is_directory(target, dirEc) && !dirEc;
+        const std::string itemName = utf8FromPath(target.filename());
+
+        const bool confirmed = showConfirmModal(
+                ModalTone::Danger,
+                isDir ? "Delete Folder?" : "Delete File?",
+                "Are you sure you want to send \"" + itemName + "\" to the Recycle Bin?",
+                "Delete",
+                "Cancel");
+        if (!confirmed) return;
+
         const size_t prevThumbIdx = thumbSelected;
-        if (thumbnailMode && !isThumbDirectory(thumbSelected) && thumbSelected < thumbFiles.size()) {
+        if (thumbnailMode && !isDir && thumbSelected < thumbFiles.size()) {
             selectFolderIndexByPath(thumbFiles[thumbSelected]);
         }
 
         std::string err;
         if (!platform::recycleFileToTrash(activeWindow(), target, err)) {
             log(err);
+            showToast("Could not delete " + itemName);
             return;
         }
 
-        favorites.remove(target);
-        folderIndex.removeFile(target);
+        if (!isDir) {
+            favorites.remove(target);
+        }
+        if (!isDir && FolderIndex::isSupportedImageExtension(target)) {
+            folderIndex.removeFile(target);
+        } else {
+            folderIndex.refresh(std::nullopt);
+        }
         folderWatcher.clearPending();
         log("Deleted to Recycle Bin: " + utf8FromPath(target));
-
-        const size_t remainingImgs = folderIndex.imageCount();
-        const size_t remainingDirs = folderIndex.allDirectories().size();
-        if (remainingImgs == 0 && (!thumbnailMode || remainingDirs == 0)) {
-            showEmptyFolderMessage();
-            return;
-        }
 
         if (thumbnailMode) {
             syncThumbFilesFromFolderIndex(std::nullopt, prevThumbIdx);
@@ -3189,7 +4164,15 @@ struct ViewerApp {
             thumbQueueDirty = true;
             thumbGridDirty = true;
             starDirty = true;
+            uiDirty = true;
             needsRender = true;
+            showToast("Deleted: " + itemName);
+            return;
+        }
+
+        const size_t remainingImgs = folderIndex.imageCount();
+        if (remainingImgs == 0) {
+            showEmptyFolderMessage();
             return;
         }
 
@@ -3362,6 +4345,7 @@ struct ViewerApp {
         fullscreen = false;
         currentFilePath.clear();
         thumbFiles.clear();
+        thumbFilenamesUtf8.clear();
         thumbSelected = 0;
 
         setSceneMode(false);
@@ -3673,26 +4657,38 @@ struct ViewerApp {
         applySortOrder(next);
     }
 
+    WindowRect currentWindowRect() const {
+        WindowRect r{};
+        if (activeWindow() == nullptr) return r;
+        glfwGetWindowPos(activeWindow(), &r.x, &r.y);
+        windowHost.getClientSize(activeSlot, r.width, r.height);
+        return r;
+    }
+
     void navigateThumbnailDirectory(
             const std::filesystem::path& dirPath,
-            const std::optional<std::filesystem::path>& focusChildPath = std::nullopt) {
+            const std::optional<std::filesystem::path>& focusChildPath = std::nullopt,
+            const bool recordHistory = true) {
         if (activeWindow() == nullptr) return;
         const std::filesystem::path cleanDir = resolveFullPath(stripTrailingSeparators(dirPath));
         std::error_code ec;
         if (!std::filesystem::is_directory(cleanDir, ec) || ec) return;
 
+        const std::filesystem::path prevDir = activeFolderPath();
+        if (recordHistory && !prevDir.empty() && !pathsEqual(prevDir, cleanDir) && !explorerTabs.empty()) {
+            ExplorerTab& tab = explorerTabs[activeTabIndex];
+            tab.backHistory.push_back(prevDir);
+            tab.forwardHistory.clear();
+        }
+
         stopSlideshow(false);
         thumbFavoritesOnly = false;
         folderIndex.setDirectory(cleanDir);
         folderWatcher.watch(cleanDir);
-        const std::vector<std::filesystem::path> dirs = folderIndex.allDirectories();
-        const std::vector<std::filesystem::path> imgs = folderIndex.allFiles();
-        if (dirs.empty() && imgs.empty()) {
-            showEmptyFolderMessage();
-            return;
-        }
 
         ensureThumbResourcesInitialized();
+        ensureUiResourcesInitialized();
+        const bool wasAlreadyThumb = thumbnailMode;
         const MonitorBounds monitor = (fullscreen || blackBackground)
                 ? fullscreenMonitor
                 : monitorForWindow(activeWindow());
@@ -3705,16 +4701,291 @@ struct ViewerApp {
         applyBackgroundClearColors();
 
         syncThumbFilesFromFolderIndex(focusChildPath, 0);
+        syncActiveTabState(cleanDir);
 
-        const WindowRect targetRect = centeredThumbWindowRect(thumbFiles.size(), monitor, thumbLayout);
+        const WindowRect targetRect = (wasAlreadyThumb && explorerChromeVisible)
+                ? currentWindowRect()
+                : (hasExplorerSavedRect
+                        ? explorerSavedRect
+                        : (explorerChromeVisible
+                                ? defaultExplorerWindowRect(monitor)
+                                : centeredThumbWindowRect(thumbFiles.size(), monitor, thumbLayout)));
+        prepareExplorerStateAndRegions(targetRect.width, targetRect.height);
         thumbScrollY = 0.0;
         ensureSelectedThumbVisible(targetRect.width, targetRect.height);
-        rebuildThumbGridMesh(targetRect.width, targetRect.height);
+        // Decode & upload the visible page of icons/thumbnails behind the scenes while the
+        // previous folder stays undisturbed on the front buffer, then flip atomically on VBlank!
+        preloadVisibleThumbsBeforePresent(targetRect.width, targetRect.height, 380);
         setSceneMode(true);
         swapToStandby(targetRect, std::nullopt);
-        log("Opened thumbnail directory: " + utf8FromPath(activeFolderPath())
+        updateWindowTitle(cleanDir);
+        log("Opened Explorer directory: " + utf8FromPath(activeFolderPath())
                 + " (items=" + std::to_string(thumbFiles.size())
                 + ", dirs=" + std::to_string(thumbDirCount) + ")");
+    }
+
+    void navigateBackInTab() {
+        if (!thumbnailMode || explorerTabs.empty()) {
+            navigateToParentFolder();
+            return;
+        }
+        ExplorerTab& tab = explorerTabs[activeTabIndex];
+        if (!tab.backHistory.empty()) {
+            const std::filesystem::path curDir = activeFolderPath();
+            const std::filesystem::path target = tab.backHistory.back();
+            tab.backHistory.pop_back();
+            if (!curDir.empty()) tab.forwardHistory.push_back(curDir);
+            navigateThumbnailDirectory(target, std::nullopt, /*recordHistory=*/false);
+        } else {
+            navigateToParentFolder();
+        }
+    }
+
+    void navigateForwardInTab() {
+        if (!thumbnailMode || explorerTabs.empty()) return;
+        ExplorerTab& tab = explorerTabs[activeTabIndex];
+        if (tab.forwardHistory.empty()) return;
+        const std::filesystem::path curDir = activeFolderPath();
+        const std::filesystem::path target = tab.forwardHistory.back();
+        tab.forwardHistory.pop_back();
+        if (!curDir.empty()) tab.backHistory.push_back(curDir);
+        navigateThumbnailDirectory(target, std::nullopt, /*recordHistory=*/false);
+    }
+
+    void openNewExplorerTab(const std::filesystem::path& dirPath) {
+        if (!thumbnailMode) return;
+        std::filesystem::path target = dirPath.empty() ? platform::userHomeDir() : dirPath;
+        std::error_code ec;
+        if (!std::filesystem::is_directory(target, ec) || ec) {
+            target = activeFolderPath();
+        }
+        if (target.empty()) return;
+        syncActiveTabState(activeFolderPath());
+        ExplorerTab tab;
+        tab.directory = resolveFullPath(stripTrailingSeparators(target));
+        explorerTabs.push_back(std::move(tab));
+        activeTabIndex = explorerTabs.size() - 1;
+        navigateThumbnailDirectory(explorerTabs[activeTabIndex].directory, std::nullopt, false);
+    }
+
+    void switchExplorerTab(const size_t idx) {
+        if (!thumbnailMode || idx >= explorerTabs.size() || idx == activeTabIndex) return;
+        syncActiveTabState(activeFolderPath());
+        activeTabIndex = idx;
+        const ExplorerTab& tab = explorerTabs[activeTabIndex];
+        const std::optional<std::filesystem::path> focus = tab.selectedPath.empty()
+                ? std::nullopt
+                : std::optional<std::filesystem::path>(tab.selectedPath);
+        navigateThumbnailDirectory(tab.directory, focus, false);
+    }
+
+    void closeExplorerTab(const size_t idx) {
+        if (!thumbnailMode || idx >= explorerTabs.size()) return;
+        if (explorerTabs.size() <= 1) {
+            closeRequested = true;
+            return;
+        }
+        const bool closingActive = (idx == activeTabIndex);
+        explorerTabs.erase(explorerTabs.begin() + static_cast<std::ptrdiff_t>(idx));
+        if (activeTabIndex >= explorerTabs.size()) {
+            activeTabIndex = explorerTabs.size() - 1;
+        } else if (idx < activeTabIndex) {
+            activeTabIndex--;
+        }
+        if (closingActive) {
+            const ExplorerTab& tab = explorerTabs[activeTabIndex];
+            const std::optional<std::filesystem::path> focus = tab.selectedPath.empty()
+                    ? std::nullopt
+                    : std::optional<std::filesystem::path>(tab.selectedPath);
+            navigateThumbnailDirectory(tab.directory, focus, false);
+        } else {
+            uiDirty = true;
+            needsRender = true;
+        }
+    }
+
+    void toggleExplorerChrome() {
+        if (!thumbnailMode) return;
+        explorerChromeVisible = !explorerChromeVisible;
+        saveSettings();
+        const int fbW = active().viewportWidth;
+        const int fbH = active().viewportHeight;
+        prepareExplorerStateAndRegions(fbW, fbH);
+        ensureSelectedThumbVisible(fbW, fbH);
+        thumbQueueDirty = true;
+        thumbGridDirty = true;
+        uiDirty = true;
+        needsRender = true;
+        showToast(explorerChromeVisible ? "Explorer View" : "Minimal Thumbnail View (N to restore)");
+    }
+
+    void toggleThumbCaptions() {
+        if (!thumbnailMode) return;
+        thumbCaptionsVisible = !thumbCaptionsVisible;
+        saveSettings();
+        thumbGridDirty = true;
+        uiDirty = true;
+        needsRender = true;
+        showToast(thumbCaptionsVisible ? "Filenames: ON" : "Filenames: OFF");
+    }
+
+    void toggleExplorerMaximize() {
+        if (!thumbnailMode || activeWindow() == nullptr) return;
+        if (explorerMaximized) {
+            explorerMaximized = false;
+            applyExplorerRoundedCorners();
+            const WindowRect target = (explorerRestoreRect.width >= 200 && explorerRestoreRect.height >= 200)
+                    ? explorerRestoreRect
+                    : defaultExplorerWindowRect(monitorForWindow(activeWindow()));
+            swapToStandby(target, std::nullopt);
+        } else {
+            explorerRestoreRect = currentWindowRect();
+            explorerMaximized = true;
+            applyExplorerRoundedCorners();
+            const platform::Rect work = windowHost.monitorWorkAreaForSlot(activeSlot);
+            const WindowRect target{work.x, work.y, work.width, work.height};
+            swapToStandby(target, std::nullopt);
+        }
+        uiDirty = true;
+        thumbGridDirty = true;
+        needsRender = true;
+    }
+
+    void refreshSystemTheme() {
+        explorerTheme = ExplorerTheme::fromWindowsSystem();
+        applyBackgroundClearColors();
+        thumbGridDirty = true;
+        uiDirty = true;
+        needsRender = true;
+    }
+
+    void handleExplorerAction(const ExplorerHitResult& hit, const bool middleClick) {
+        switch (hit.action) {
+            case ExplorerActionId::CaptionMinimize:
+                windowHost.minimizeWindow();
+                break;
+            case ExplorerActionId::CaptionMaximize:
+                toggleExplorerMaximize();
+                break;
+            case ExplorerActionId::CaptionClose:
+                closeRequested = true;
+                break;
+            case ExplorerActionId::TabSelect:
+                if (hit.index >= 0) {
+                    if (middleClick) closeExplorerTab(static_cast<size_t>(hit.index));
+                    else switchExplorerTab(static_cast<size_t>(hit.index));
+                }
+                break;
+            case ExplorerActionId::TabClose:
+                if (hit.index >= 0) closeExplorerTab(static_cast<size_t>(hit.index));
+                break;
+            case ExplorerActionId::TabNew:
+                openNewExplorerTab(platform::userHomeDir());
+                break;
+            case ExplorerActionId::NavBack:
+                navigateBackInTab();
+                break;
+            case ExplorerActionId::NavForward:
+                navigateForwardInTab();
+                break;
+            case ExplorerActionId::NavUp:
+                navigateToParentFolder();
+                break;
+            case ExplorerActionId::NavRefresh:
+                if (!activeFolderPath().empty()) {
+                    navigateThumbnailDirectory(activeFolderPath(), std::nullopt, false);
+                    showToast("Refreshed");
+                }
+                break;
+            case ExplorerActionId::BreadcrumbClick:
+                if (hit.index >= 0 && static_cast<size_t>(hit.index) < explorerState.breadcrumbs.size()) {
+                    const std::filesystem::path& target = explorerState.breadcrumbs[static_cast<size_t>(hit.index)].targetPath;
+                    if (middleClick) openNewExplorerTab(target);
+                    else navigateThumbnailDirectory(target, std::nullopt, true);
+                }
+                break;
+            case ExplorerActionId::CmdNewFolder: {
+                const std::filesystem::path dir = activeFolderPath();
+                if (!dir.empty()) {
+                    if (const auto created = platform::createNewSubfolder(dir)) {
+                        navigateThumbnailDirectory(dir, *created, false);
+                        showToast("Created " + utf8FromPath(created->filename()));
+                    } else {
+                        showToast("Could not create folder");
+                    }
+                }
+                break;
+            }
+            case ExplorerActionId::CmdRename:
+                renameRequested = true;
+                break;
+            case ExplorerActionId::CmdDelete:
+                deleteRequested = true;
+                break;
+            case ExplorerActionId::CmdToggleSort:
+                cycleSortRequested = true;
+                break;
+            case ExplorerActionId::CmdThumbSmaller:
+                pendingThumbSizeDelta -= 24;
+                break;
+            case ExplorerActionId::CmdThumbLarger:
+                pendingThumbSizeDelta += 24;
+                break;
+            case ExplorerActionId::CmdToggleCaptions:
+                toggleCaptionsRequested = true;
+                break;
+            case ExplorerActionId::CmdToggleFavorites:
+                toggleFavoritesFilterRequested = true;
+                break;
+            case ExplorerActionId::CmdCheckDuplicates:
+                checkForDuplicates();
+                break;
+            case ExplorerActionId::CmdToggleChrome:
+                toggleExplorerChromeRequested = true;
+                break;
+            case ExplorerActionId::NavTreeToggleExpand:
+            case ExplorerActionId::NavTreeActivate: {
+                NavTreeItem* item = findNavTreeItem(navRoots, hit.nodeId);
+                if (item == nullptr) break;
+                const bool wantToggle = (hit.action == ExplorerActionId::NavTreeToggleExpand) ||
+                        (item->node.isVirtualLink && item->node.hasChildren);
+                if (wantToggle) {
+                    if (!item->childrenLoaded) {
+                        std::vector<platform::NavNode> kids = platform::loadChildNavNodes(item->node);
+                        item->childrenLoaded = true;
+                        item->children.clear();
+                        item->children.reserve(kids.size());
+                        for (platform::NavNode& k : kids) {
+                            NavTreeItem child;
+                            child.node = std::move(k);
+                            child.depth = item->depth + 1;
+                            getOrLoadNavIconLayer(child.node);
+                            item->children.push_back(std::move(child));
+                        }
+                        if (item->children.empty()) {
+                            item->node.hasChildren = false;
+                            navRowsCacheDirty = true;
+                        }
+                    }
+                    if (!item->children.empty()) {
+                        item->expanded = !item->expanded;
+                        navRowsCacheDirty = true;
+                    } else if (item->node.isVirtualLink) {
+                        platform::activateVirtualNavNode(item->node);
+                    }
+                    uiDirty = true;
+                    needsRender = true;
+                } else if (!item->node.fsPath.empty()) {
+                    if (middleClick) openNewExplorerTab(item->node.fsPath);
+                    else navigateThumbnailDirectory(item->node.fsPath, std::nullopt, true);
+                } else if (item->node.isVirtualLink) {
+                    platform::activateVirtualNavNode(item->node);
+                }
+                break;
+            }
+            default:
+                break;
+        }
     }
 
     void navigateToParentFolder() {
@@ -3730,7 +5001,7 @@ struct ViewerApp {
             return;
         }
         log("Navigate to parent: " + utf8FromPath(curDir) + " -> " + utf8FromPath(parent));
-        navigateThumbnailDirectory(parent, curDir);
+        navigateThumbnailDirectory(parent, curDir, true);
     }
 
     void enterThumbnailMode() {
@@ -3739,9 +5010,9 @@ struct ViewerApp {
             showToast("Indexing folder...", 900);
             return;
         }
-        if (folderIndex.imageCount() == 0 && folderIndex.allDirectories().empty()) return;
         stopSlideshow(false);
         ensureThumbResourcesInitialized();
+        ensureUiResourcesInitialized();
 
         const MonitorBounds monitor = (fullscreen || blackBackground)
                 ? fullscreenMonitor
@@ -3758,14 +5029,18 @@ struct ViewerApp {
                 currentFilePath.empty() ? std::nullopt : std::optional<std::filesystem::path>(currentFilePath);
         syncThumbFilesFromFolderIndex(focus, thumbDirCount + folderIndex.currentIndex());
 
-        const WindowRect targetRect = centeredThumbWindowRect(thumbFiles.size(), monitor, thumbLayout);
+        const WindowRect targetRect = hasExplorerSavedRect
+                ? explorerSavedRect
+                : (explorerChromeVisible
+                        ? defaultExplorerWindowRect(monitor)
+                        : centeredThumbWindowRect(thumbFiles.size(), monitor, thumbLayout));
+        prepareExplorerStateAndRegions(targetRect.width, targetRect.height);
         thumbScrollY = 0.0;
         ensureSelectedThumbVisible(targetRect.width, targetRect.height);
-        thumbQueueDirty = true;
-        rebuildThumbGridMesh(targetRect.width, targetRect.height);
+        preloadVisibleThumbsBeforePresent(targetRect.width, targetRect.height, 380);
         setSceneMode(true);
         swapToStandby(targetRect, std::nullopt);
-        log("Entered thumbnail mode: " + utf8FromPath(activeFolderPath())
+        log("Entered Explorer/Thumbnail mode: " + utf8FromPath(activeFolderPath())
                 + " (items=" + std::to_string(thumbFiles.size())
                 + ", dirs=" + std::to_string(thumbDirCount) + ")");
     }
@@ -3774,15 +5049,19 @@ struct ViewerApp {
         if (!thumbnailMode) return;
         if (thumbSelected < thumbFiles.size() && isThumbDirectory(thumbSelected)) {
             if (!toggledByKey || !hasLoadedImage) {
-                navigateThumbnailDirectory(thumbFiles[thumbSelected]);
+                navigateThumbnailDirectory(thumbFiles[thumbSelected], std::nullopt, true);
                 return;
             }
             // Pressed T while hovering a folder tile -> return to previously open image cleanly.
+            if (!explorerMaximized) {
+                explorerSavedRect = currentWindowRect();
+                hasExplorerSavedRect = (explorerSavedRect.width >= 200 && explorerSavedRect.height >= 200);
+            }
             thumbCache.clearPending();
             thumbnailMode = false;
             setSceneMode(false);
             applyBackgroundClearColors();
-            const MonitorBounds monitor = blackBackground ? monitorForWindow(activeWindow()) : monitorForWindow(activeWindow());
+            const MonitorBounds monitor = monitorForWindow(activeWindow());
             if (blackBackground) {
                 fullscreenMonitor = monitor;
                 const WindowRect monRect{
@@ -3800,10 +5079,24 @@ struct ViewerApp {
             swapToStandby(rect, std::nullopt);
             return;
         }
+        // Non-image files open in their default Windows application when activated directly.
+        if (!toggledByKey && thumbSelected >= thumbDirCount && thumbSelected < thumbFiles.size() &&
+            !FolderIndex::isSupportedImageExtension(thumbFiles[thumbSelected])) {
+            const std::filesystem::path chosen = thumbFiles[thumbSelected];
+            if (!platform::openFileWithDefaultApp(chosen)) {
+                showToast("Could not open " + utf8FromPath(chosen.filename()));
+            }
+            return;
+        }
+        if (!explorerMaximized) {
+            explorerSavedRect = currentWindowRect();
+            hasExplorerSavedRect = (explorerSavedRect.width >= 200 && explorerSavedRect.height >= 200);
+        }
         if (blackBackground) {
             fullscreenMonitor = monitorForWindow(activeWindow());
         }
-        if (thumbSelected >= thumbDirCount && thumbSelected < thumbFiles.size()) {
+        if (thumbSelected >= thumbDirCount && thumbSelected < thumbFiles.size() &&
+            FolderIndex::isSupportedImageExtension(thumbFiles[thumbSelected])) {
             const std::filesystem::path chosen = thumbFiles[thumbSelected];
             selectFolderIndexByPath(chosen);
             if (loadImage(chosen, true, false)) return;
@@ -4104,6 +5397,8 @@ struct ViewerApp {
         state.hasFolderImages = !showingEmptyMessage && folderIndex.imageCount() > 0;
         state.canCheckDuplicates = !showingEmptyMessage && folderIndex.imageCount() >= 2;
         state.thumbnailMode = thumbnailMode;
+        state.minimalMode = !explorerChromeVisible;
+        state.showFilenames = thumbCaptionsVisible;
         state.hasParentFolder = hasParentFolder();
         state.blackBackgroundEnabled = !thumbnailMode && !showingEmptyMessage;
         state.blackBackgroundChecked = blackBackground;
@@ -4181,6 +5476,12 @@ struct ViewerApp {
                 } else {
                     enterThumbnailMode();
                 }
+                break;
+            case platform::MenuAction::ToggleMinimalMode:
+                toggleExplorerChrome();
+                break;
+            case platform::MenuAction::ToggleFilenames:
+                toggleThumbCaptions();
                 break;
             case platform::MenuAction::ParentFolder:
                 navigateToParentFolder();
@@ -4268,6 +5569,43 @@ struct ViewerApp {
         thumbCache.stop();
         if (engine != nullptr) {
             engine->flushAndWait();
+            if (uiInScene) {
+                scene->remove(uiEntity);
+                uiInScene = false;
+            }
+            if (uiBuilt) {
+                engine->destroy(uiEntity);
+                utils::EntityManager::get().destroy(uiEntity);
+                uiEntity = {};
+                uiBuilt = false;
+            } else if (uiEntity) {
+                utils::EntityManager::get().destroy(uiEntity);
+                uiEntity = {};
+            }
+            if (uiFontTexture != nullptr) {
+                engine->destroy(uiFontTexture);
+                uiFontTexture = nullptr;
+            }
+            if (uiIconArrayTexture != nullptr) {
+                engine->destroy(uiIconArrayTexture);
+                uiIconArrayTexture = nullptr;
+            }
+            if (uiVertexBuffer != nullptr) {
+                engine->destroy(uiVertexBuffer);
+                uiVertexBuffer = nullptr;
+            }
+            if (uiIndexBuffer != nullptr) {
+                engine->destroy(uiIndexBuffer);
+                uiIndexBuffer = nullptr;
+            }
+            if (uiMaterialInstance != nullptr) {
+                engine->destroy(uiMaterialInstance);
+                uiMaterialInstance = nullptr;
+            }
+            if (uiMaterial != nullptr) {
+                engine->destroy(uiMaterial);
+                uiMaterial = nullptr;
+            }
             if (hudInScene) {
                 scene->remove(hudEntity);
                 hudInScene = false;
@@ -4442,6 +5780,14 @@ void ViewerApp::checkForDuplicates() {
         return;
     }
 
+    const std::string scanPrompt =
+            "Scan " + std::to_string(files.size()) + " images in \"" +
+            utf8FromPath(activeFolderPath().filename().empty() ? activeFolderPath() : activeFolderPath().filename()) +
+            "\" for exact duplicates?";
+    if (!showConfirmModal(ModalTone::Positive, "Scan for Duplicates?", scanPrompt, "Scan", "Cancel")) {
+        return;
+    }
+
     struct FileMeta {
         std::filesystem::path path;
         uint64_t size = 0;
@@ -4603,16 +5949,9 @@ void ViewerApp::checkForDuplicates() {
     const std::string prompt =
             "Found " + std::to_string(duplicates.size()) + " " + dupWord +
             " across " + std::to_string(duplicateGroups) + " " + grpWord +
-            " (" + formatBytes(totalDuplicateBytes) + ").\n\n"
-            "The oldest copy of each image will be kept.\n"
-            "Send the " + std::to_string(duplicates.size()) + " " + dupWord + " to the Recycle Bin?";
+            " (" + formatBytes(totalDuplicateBytes) + "). The oldest copy of each image will be kept.";
 
-    windowHost.setContextMenuOpen(true);
-    resetCursorIdle(true);
-    const bool confirmed = platform::showConfirmYesNoDialog(activeWindow(), "Check for Duplicates", prompt);
-    windowHost.setContextMenuOpen(false);
-    resetCursorIdle(true);
-    if (!confirmed) {
+    if (!showConfirmModal(ModalTone::Danger, "Delete Duplicates?", prompt, "Delete Duplicates", "Cancel")) {
         return;
     }
 
@@ -4790,9 +6129,93 @@ void ViewerApp::checkForDuplicates() {
             + (failedCount > 0 ? (" (" + std::to_string(failedCount) + " failed)") : ""));
 }
 
+void onChar(GLFWwindow* window, const unsigned int codepoint) {
+    auto* app = static_cast<ViewerApp*>(glfwGetWindowUserPointer(window));
+    if (app == nullptr || !app->modalActive || !app->modalState.config.hasInput) return;
+    if (codepoint < 32u || codepoint == 127u) return;
+
+    std::string utf8;
+    if (codepoint < 0x80u) {
+        utf8.push_back(static_cast<char>(codepoint));
+    } else if (codepoint < 0x800u) {
+        utf8.push_back(static_cast<char>(0xC0u | (codepoint >> 6)));
+        utf8.push_back(static_cast<char>(0x80u | (codepoint & 0x3Fu)));
+    } else if (codepoint < 0x10000u) {
+        utf8.push_back(static_cast<char>(0xE0u | (codepoint >> 12)));
+        utf8.push_back(static_cast<char>(0x80u | ((codepoint >> 6) & 0x3Fu)));
+        utf8.push_back(static_cast<char>(0x80u | (codepoint & 0x3Fu)));
+    } else if (codepoint <= 0x10FFFFu) {
+        utf8.push_back(static_cast<char>(0xF0u | (codepoint >> 18)));
+        utf8.push_back(static_cast<char>(0x80u | ((codepoint >> 12) & 0x3Fu)));
+        utf8.push_back(static_cast<char>(0x80u | ((codepoint >> 6) & 0x3Fu)));
+        utf8.push_back(static_cast<char>(0x80u | (codepoint & 0x3Fu)));
+    }
+    if (!utf8.empty()) {
+        app->modalState.insertUtf8(utf8);
+        app->uiDirty = true;
+        app->needsRender = true;
+    }
+}
+
 void onKey(GLFWwindow* window, const int key, int, const int action, const int mods) {
     auto* app = static_cast<ViewerApp*>(glfwGetWindowUserPointer(window));
     if (app == nullptr) return;
+
+    if (app->modalActive) {
+        if (action != GLFW_PRESS && action != GLFW_REPEAT) return;
+        const bool shift = (mods & GLFW_MOD_SHIFT) != 0;
+        const bool ctrl = (mods & GLFW_MOD_CONTROL) != 0 && (mods & (GLFW_MOD_ALT | GLFW_MOD_SUPER)) == 0;
+        if (action == GLFW_PRESS) {
+            if (key == GLFW_KEY_ESCAPE) {
+                app->modalState.accepted = false;
+                app->modalState.finished = true;
+                return;
+            }
+            if (key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER) {
+                app->tryConfirmActiveModal();
+                return;
+            }
+        }
+        if (app->modalState.config.hasInput) {
+            if (ctrl && key == GLFW_KEY_A) {
+                app->modalState.selectAll();
+            } else if (ctrl && key == GLFW_KEY_C) {
+                if (app->modalState.hasSelection()) {
+                    platform::copyTextToClipboard(window, app->modalState.selectedText());
+                }
+            } else if (ctrl && key == GLFW_KEY_X) {
+                if (app->modalState.hasSelection()) {
+                    platform::copyTextToClipboard(window, app->modalState.selectedText());
+                    app->modalState.deleteSelection();
+                }
+            } else if (ctrl && key == GLFW_KEY_V) {
+                if (const char* clip = glfwGetClipboardString(window); clip != nullptr && *clip != '\0') {
+                    std::string clean;
+                    for (const char* p = clip; *p != '\0'; ++p) {
+                        if (*p == '\r' || *p == '\n') break;
+                        clean.push_back(*p);
+                    }
+                    app->modalState.insertUtf8(clean);
+                }
+            } else if (key == GLFW_KEY_BACKSPACE) {
+                app->modalState.backspace();
+            } else if (key == GLFW_KEY_DELETE) {
+                app->modalState.deleteForward();
+            } else if (key == GLFW_KEY_LEFT) {
+                app->modalState.moveLeft(shift);
+            } else if (key == GLFW_KEY_RIGHT) {
+                app->modalState.moveRight(shift);
+            } else if (key == GLFW_KEY_HOME) {
+                app->modalState.moveHome(shift);
+            } else if (key == GLFW_KEY_END) {
+                app->modalState.moveEnd(shift);
+            }
+            app->uiDirty = true;
+            app->needsRender = true;
+        }
+        return;
+    }
+
     if (app->transferInProgress) return;
     const bool noMods = (mods & (GLFW_MOD_CONTROL | GLFW_MOD_ALT | GLFW_MOD_SUPER)) == 0;
     const bool ctrlOnly = (mods & GLFW_MOD_CONTROL) != 0 && (mods & (GLFW_MOD_ALT | GLFW_MOD_SUPER)) == 0;
@@ -4837,7 +6260,7 @@ void onKey(GLFWwindow* window, const int key, int, const int action, const int m
             app->toggleInfoRequested = true;
             return;
         }
-        if (key == GLFW_KEY_D && noMods) {
+        if ((key == GLFW_KEY_D || key == GLFW_KEY_DELETE) && noMods) {
             app->deleteRequested = true;
             return;
         }
@@ -4883,13 +6306,59 @@ void onKey(GLFWwindow* window, const int key, int, const int action, const int m
             app->toggleFullscreenRequested = true;
             return;
         }
+        if ((key == GLFW_KEY_N && noMods) || (key == GLFW_KEY_F9 && noMods)) {
+            if (app->thumbnailMode) {
+                app->toggleExplorerChromeRequested = true;
+            }
+            return;
+        }
+        if (key == GLFW_KEY_C && noMods && app->thumbnailMode) {
+            app->toggleCaptionsRequested = true;
+            return;
+        }
+        if (key == GLFW_KEY_T && ctrlOnly && app->thumbnailMode) {
+            app->newTabRequested = true;
+            return;
+        }
+        if (key == GLFW_KEY_W && ctrlOnly && app->thumbnailMode) {
+            app->closeTabRequested = true;
+            return;
+        }
+        if (key == GLFW_KEY_TAB && (mods & GLFW_MOD_CONTROL) != 0 && app->thumbnailMode) {
+            app->cycleTabDelta += ((mods & GLFW_MOD_SHIFT) != 0) ? -1 : 1;
+            return;
+        }
+        if (key == GLFW_KEY_LEFT && (mods & GLFW_MOD_ALT) != 0 && app->thumbnailMode) {
+            app->navBackRequested = true;
+            return;
+        }
+        if (key == GLFW_KEY_RIGHT && (mods & GLFW_MOD_ALT) != 0 && app->thumbnailMode) {
+            app->navForwardRequested = true;
+            return;
+        }
+        if (key == GLFW_KEY_F5 && noMods && app->thumbnailMode) {
+            app->refreshFolderRequested = true;
+            return;
+        }
         if (key == GLFW_KEY_ESCAPE) {
-            if (app->slideshowActive) {
+            if (app->windowHost.isMetadataWindowOpen()) {
+                app->closeMetadataWindow();
+            } else if (app->slideshowActive) {
                 app->stopSlideshow(true);
-            } else if (app->thumbnailMode) {
-                app->toggleThumbnailModeRequested = true;
+            } else if (!app->thumbnailMode) {
+                // Image View: return to Explorer View if opened from Explorer; otherwise quit.
+                if (app->launchedIntoExplorer) {
+                    app->toggleThumbnailModeRequested = true;
+                } else {
+                    app->closeRequested = true;
+                }
             } else {
-                app->closeRequested = true;
+                // Explorer/Thumbnail View: return to Image View if opened via T from an image; otherwise quit.
+                if (!app->launchedIntoExplorer && app->hasLoadedImage) {
+                    app->toggleThumbnailModeRequested = true;
+                } else {
+                    app->closeRequested = true;
+                }
             }
             return;
         }
@@ -4960,7 +6429,43 @@ void onKey(GLFWwindow* window, const int key, int, const int action, const int m
 
 void onMouseButton(GLFWwindow* window, const int button, const int action, int) {
     auto* app = static_cast<ViewerApp*>(glfwGetWindowUserPointer(window));
-    if (app == nullptr || app->transferInProgress || window != app->activeWindow()) return;
+    if (app == nullptr || window != app->activeWindow()) return;
+
+    if (app->modalActive) {
+        if (button != GLFW_MOUSE_BUTTON_LEFT) return;
+        double cx = 0.0, cy = 0.0;
+        glfwGetCursorPos(window, &cx, &cy);
+        const ModalHitId hit = hitTestModalDialog(
+                app->modalLayout, app->modalState, static_cast<float>(cx), static_cast<float>(cy));
+        if (action == GLFW_PRESS) {
+            if (hit == ModalHitId::InputBox && app->modalState.config.hasInput) {
+                const size_t pos = app->modalState.byteIndexForInputX(
+                        app->modalLayout, app->uiFont, static_cast<float>(cx));
+                app->modalState.clearSelectionTo(pos);
+                app->modalState.draggingSelection = true;
+            } else if (hit == ModalHitId::CancelButton || hit == ModalHitId::ConfirmButton) {
+                app->modalState.pressed = hit;
+            }
+            app->uiDirty = true;
+            app->needsRender = true;
+        } else if (action == GLFW_RELEASE) {
+            app->modalState.draggingSelection = false;
+            const ModalHitId pressed = std::exchange(app->modalState.pressed, ModalHitId::None);
+            app->uiDirty = true;
+            app->needsRender = true;
+            if (pressed == hit) {
+                if (hit == ModalHitId::CancelButton) {
+                    app->modalState.accepted = false;
+                    app->modalState.finished = true;
+                } else if (hit == ModalHitId::ConfirmButton) {
+                    app->tryConfirmActiveModal();
+                }
+            }
+        }
+        return;
+    }
+
+    if (app->transferInProgress) return;
 
     if (!app->thumbnailMode) {
         if (button == GLFW_MOUSE_BUTTON_MIDDLE && action == GLFW_PRESS) {
@@ -4978,23 +6483,150 @@ void onMouseButton(GLFWwindow* window, const int button, const int action, int) 
         return;
     }
 
-    if (button != GLFW_MOUSE_BUTTON_LEFT || action != GLFW_PRESS) return;
-
     double cx = 0.0;
     double cy = 0.0;
     glfwGetCursorPos(window, &cx, &cy);
+    const bool middleClick = (button == GLFW_MOUSE_BUTTON_MIDDLE);
+
+    if ((button == GLFW_MOUSE_BUTTON_LEFT || button == GLFW_MOUSE_BUTTON_MIDDLE) && action == GLFW_RELEASE) {
+        if (button == GLFW_MOUSE_BUTTON_LEFT) {
+            if (app->navSplitterDragging) {
+                app->navSplitterDragging = false;
+                app->saveSettings();
+            }
+            if (app->navScrollbarDragging) {
+                app->navScrollbarDragging = false;
+                app->uiDirty = true;
+                app->needsRender = true;
+            }
+            if (app->gridScrollbarDragging) {
+                app->gridScrollbarDragging = false;
+                app->uiDirty = true;
+                app->needsRender = true;
+            }
+        }
+        if (app->explorerPressedHit.action != ExplorerActionId::None &&
+            middleClick == app->explorerPressedMiddle) {
+            const ExplorerHitResult pressed = std::exchange(app->explorerPressedHit, {});
+            app->explorerPressedMiddle = false;
+            app->explorerState.pressed = {};
+            app->uiDirty = true;
+            app->needsRender = true;
+
+            const ExplorerHitResult releaseHit = hitTestExplorerUi(
+                    app->explorerRegions, app->explorerState, static_cast<float>(cx), static_cast<float>(cy));
+            if (releaseHit.action == pressed.action &&
+                releaseHit.index == pressed.index &&
+                releaseHit.nodeId == pressed.nodeId) {
+                app->handleExplorerAction(pressed, middleClick);
+            }
+        }
+        return;
+    }
+
+    if ((button != GLFW_MOUSE_BUTTON_LEFT && button != GLFW_MOUSE_BUTTON_MIDDLE) || action != GLFW_PRESS) return;
+
+    const ExplorerHitResult uiHit = hitTestExplorerUi(
+            app->explorerRegions, app->explorerState, static_cast<float>(cx), static_cast<float>(cy));
+    if (uiHit.action == ExplorerActionId::NavSplitter && !middleClick) {
+        app->navSplitterDragging = true;
+        return;
+    }
+    if (uiHit.action == ExplorerActionId::NavScrollbarUp && !middleClick) {
+        const float step = std::max(28.0f, app->explorerRegions.navRowHeight * 3.0f);
+        app->navScrollY = std::clamp(app->navScrollY - step, 0.0f, app->explorerRegions.navMaxScrollY);
+        app->uiDirty = true;
+        app->needsRender = true;
+        return;
+    }
+    if (uiHit.action == ExplorerActionId::NavScrollbarDown && !middleClick) {
+        const float step = std::max(28.0f, app->explorerRegions.navRowHeight * 3.0f);
+        app->navScrollY = std::clamp(app->navScrollY + step, 0.0f, app->explorerRegions.navMaxScrollY);
+        app->uiDirty = true;
+        app->needsRender = true;
+        return;
+    }
+    if (uiHit.action == ExplorerActionId::NavScrollbar && !middleClick) {
+        const UiRect& th = app->explorerRegions.navScrollbarThumb;
+        app->navScrollbarDragging = true;
+        if (th.valid() && static_cast<float>(cy) >= th.y0 && static_cast<float>(cy) <= th.y1) {
+            app->navScrollbarDragOffsetY = static_cast<float>(cy) - th.y0;
+        } else {
+            app->navScrollbarDragOffsetY = th.height() * 0.5f;
+            app->scrollNavToThumbTop(static_cast<float>(cy) - app->navScrollbarDragOffsetY);
+        }
+        app->uiDirty = true;
+        app->needsRender = true;
+        return;
+    }
+    if (uiHit.action == ExplorerActionId::GridScrollbarUp && !middleClick) {
+        const double step = static_cast<double>(std::max(1, app->thumbLayout.cellSize + app->thumbLayout.thumbGap)) * 0.6;
+        app->thumbScrollY = std::clamp(app->thumbScrollY - step, 0.0, app->explorerState.gridMaxScrollY);
+        app->thumbQueueDirty = true;
+        app->thumbGridDirty = true;
+        app->uiDirty = true;
+        app->needsRender = true;
+        return;
+    }
+    if (uiHit.action == ExplorerActionId::GridScrollbarDown && !middleClick) {
+        const double step = static_cast<double>(std::max(1, app->thumbLayout.cellSize + app->thumbLayout.thumbGap)) * 0.6;
+        app->thumbScrollY = std::clamp(app->thumbScrollY + step, 0.0, app->explorerState.gridMaxScrollY);
+        app->thumbQueueDirty = true;
+        app->thumbGridDirty = true;
+        app->uiDirty = true;
+        app->needsRender = true;
+        return;
+    }
+    if (uiHit.action == ExplorerActionId::GridScrollbar && !middleClick) {
+        const UiRect& th = app->explorerRegions.gridScrollbarThumb;
+        app->gridScrollbarDragging = true;
+        if (th.valid() && static_cast<float>(cy) >= th.y0 && static_cast<float>(cy) <= th.y1) {
+            app->gridScrollbarDragOffsetY = static_cast<float>(cy) - th.y0;
+        } else {
+            app->gridScrollbarDragOffsetY = th.height() * 0.5f;
+            app->scrollGridToThumbTop(static_cast<float>(cy) - app->gridScrollbarDragOffsetY);
+        }
+        app->uiDirty = true;
+        app->needsRender = true;
+        return;
+    }
+    // Switching tabs with left-click fires immediately on press; all window/toolbar/nav buttons
+    // arm on press and execute on mouse-up (so closing/minimizing never leaks mouse-up to windows below).
+    if (uiHit.action == ExplorerActionId::TabSelect && !middleClick) {
+        app->handleExplorerAction(uiHit, false);
+        return;
+    }
+    if (uiHit.action != ExplorerActionId::None &&
+        uiHit.action != ExplorerActionId::GridArea &&
+        uiHit.action != ExplorerActionId::CaptionDrag) {
+        app->explorerPressedHit = uiHit;
+        app->explorerPressedMiddle = middleClick;
+        app->explorerState.pressed = uiHit;
+        app->uiDirty = true;
+        app->needsRender = true;
+        return;
+    }
+
     const int hit = app->hitTestThumbnail(static_cast<int>(cx), static_cast<int>(cy));
     if (hit < 0) return;
 
+    const size_t hitIdx = static_cast<size_t>(hit);
+    if (middleClick) {
+        if (hitIdx < app->thumbFiles.size() && app->isThumbDirectory(hitIdx)) {
+            app->openNewExplorerTab(app->thumbFiles[hitIdx]);
+        }
+        return;
+    }
+
     const auto now = std::chrono::steady_clock::now();
     const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - app->lastClickTime).count();
-    const size_t hitIdx = static_cast<size_t>(hit);
     const bool isDoubleClick = (hitIdx == app->lastClickedThumb &&
             elapsedMs >= 0 && elapsedMs <= static_cast<long long>(app->windowHost.doubleClickTimeMs()));
 
     app->lastClickedThumb = hitIdx;
     app->lastClickTime = now;
     app->selectThumbnailIndex(hitIdx, false);
+    app->uiDirty = true;
     if (isDoubleClick) {
         app->openSelectedThumbRequested = true;
     }
@@ -5002,7 +6634,109 @@ void onMouseButton(GLFWwindow* window, const int button, const int action, int) 
 
 void onCursorPos(GLFWwindow* window, const double xpos, const double ypos) {
     auto* app = static_cast<ViewerApp*>(glfwGetWindowUserPointer(window));
-    if (app == nullptr || !app->panningImage || window != app->activeWindow()) return;
+    if (app == nullptr || window != app->activeWindow()) return;
+
+    if (app->modalActive) {
+        if (app->modalState.draggingSelection && app->modalState.config.hasInput) {
+            if (glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) != GLFW_PRESS) {
+                app->modalState.draggingSelection = false;
+            } else {
+                app->modalState.caretPos = app->modalState.byteIndexForInputX(
+                        app->modalLayout, app->uiFont, static_cast<float>(xpos));
+                app->modalState.resetBlink();
+                app->uiDirty = true;
+                app->needsRender = true;
+                return;
+            }
+        }
+        const ModalHitId hit = hitTestModalDialog(
+                app->modalLayout, app->modalState, static_cast<float>(xpos), static_cast<float>(ypos));
+        if (hit != app->modalState.hovered) {
+            app->modalState.hovered = hit;
+            app->uiDirty = true;
+            app->needsRender = true;
+        }
+        const platform::CursorShape shape =
+                (hit == ModalHitId::CancelButton || hit == ModalHitId::ConfirmButton)
+                        ? platform::CursorShape::Hand
+                        : platform::CursorShape::Arrow;
+        app->windowHost.setCursorShape(app->activeSlot, shape);
+        return;
+    }
+
+    if (app->thumbnailMode) {
+        if (app->navSplitterDragging) {
+            if (glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) != GLFW_PRESS) {
+                app->navSplitterDragging = false;
+                app->saveSettings();
+                return;
+            }
+            app->windowHost.setCursorShape(app->activeSlot, platform::CursorShape::ResizeEW);
+            const float dpi = std::max(1.0f, app->explorerRegions.dpiScale);
+            const int newDip = std::clamp(static_cast<int>(std::lround(xpos / dpi)), 140, 520);
+            if (newDip != app->navPaneWidthDip) {
+                app->navPaneWidthDip = newDip;
+                app->prepareExplorerStateAndRegions(app->active().viewportWidth, app->active().viewportHeight);
+                app->thumbQueueDirty = true;
+                app->thumbGridDirty = true;
+                app->uiDirty = true;
+                app->needsRender = true;
+            }
+            return;
+        }
+        if (app->navScrollbarDragging) {
+            if (glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) != GLFW_PRESS) {
+                app->navScrollbarDragging = false;
+                app->uiDirty = true;
+                app->needsRender = true;
+                return;
+            }
+            app->windowHost.setCursorShape(app->activeSlot, platform::CursorShape::Arrow);
+            app->scrollNavToThumbTop(static_cast<float>(ypos) - app->navScrollbarDragOffsetY);
+            return;
+        }
+        if (app->gridScrollbarDragging) {
+            if (glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) != GLFW_PRESS) {
+                app->gridScrollbarDragging = false;
+                app->uiDirty = true;
+                app->needsRender = true;
+                return;
+            }
+            app->windowHost.setCursorShape(app->activeSlot, platform::CursorShape::Arrow);
+            app->scrollGridToThumbTop(static_cast<float>(ypos) - app->gridScrollbarDragOffsetY);
+            return;
+        }
+
+        const ExplorerHitResult hit = hitTestExplorerUi(
+                app->explorerRegions, app->explorerState, static_cast<float>(xpos), static_cast<float>(ypos));
+        if (hit.action != app->explorerState.hovered.action ||
+            hit.index != app->explorerState.hovered.index ||
+            hit.nodeId != app->explorerState.hovered.nodeId) {
+            app->explorerState.hovered = hit;
+            app->uiDirty = true;
+            app->needsRender = true;
+        }
+
+        // Update cursor shape: pointing finger on clickable sidebar items, buttons, tabs, breadcrumbs, arrows, and tiles!
+        platform::CursorShape desiredCursor = platform::CursorShape::Arrow;
+        if (hit.action == ExplorerActionId::NavSplitter) {
+            desiredCursor = platform::CursorShape::ResizeEW;
+        } else if (hit.action == ExplorerActionId::NavScrollbar ||
+                   hit.action == ExplorerActionId::GridScrollbar) {
+            desiredCursor = platform::CursorShape::Arrow;
+        } else if (hit.action == ExplorerActionId::GridArea) {
+            if (app->hitTestThumbnail(static_cast<int>(xpos), static_cast<int>(ypos)) >= 0) {
+                desiredCursor = platform::CursorShape::Hand;
+            }
+        } else if (hit.action != ExplorerActionId::None &&
+                   hit.action != ExplorerActionId::CaptionDrag) {
+            desiredCursor = platform::CursorShape::Hand;
+        }
+        app->windowHost.setCursorShape(app->activeSlot, desiredCursor);
+        return;
+    }
+
+    if (!app->panningImage) return;
     if (glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) != GLFW_PRESS || !app->isImageZoomed()) {
         app->panningImage = false;
         return;
@@ -5021,12 +6755,28 @@ void onCursorPos(GLFWwindow* window, const double xpos, const double ypos) {
 
 void onScroll(GLFWwindow* window, double, const double yoffset) {
     auto* app = static_cast<ViewerApp*>(glfwGetWindowUserPointer(window));
-    if (app == nullptr || app->transferInProgress || window != app->activeWindow() || yoffset == 0.0) return;
+    if (app == nullptr || app->modalActive || app->transferInProgress || window != app->activeWindow() || yoffset == 0.0) return;
 
     const bool ctrlHeld = glfwGetKey(window, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS ||
             glfwGetKey(window, GLFW_KEY_RIGHT_CONTROL) == GLFW_PRESS;
 
     if (app->thumbnailMode) {
+        double cx = 0.0, cy = 0.0;
+        glfwGetCursorPos(window, &cx, &cy);
+        if (app->explorerChromeVisible &&
+            app->explorerRegions.navPane.valid() &&
+            app->explorerRegions.navPane.contains(static_cast<float>(cx), static_cast<float>(cy))) {
+            const float step = std::max(28.0f, app->explorerRegions.navRowHeight * 2.5f);
+            const float next = std::clamp(
+                    app->navScrollY - static_cast<float>(yoffset) * step,
+                    0.0f, app->explorerRegions.navMaxScrollY);
+            if (std::abs(next - app->navScrollY) > 0.25f) {
+                app->navScrollY = next;
+                app->uiDirty = true;
+                app->needsRender = true;
+            }
+            return;
+        }
         if (ctrlHeld) {
             app->pendingThumbSizeDelta += (yoffset > 0.0) ? 24 : -24;
         } else {
@@ -5052,21 +6802,28 @@ void onFramebufferSize(GLFWwindow* window, const int width, const int height) {
     if (width <= 0 || height <= 0) return;
     if (auto* app = static_cast<ViewerApp*>(glfwGetWindowUserPointer(window))) {
         if (app->suppressResizeRender || window != app->activeWindow()) return;
-        app->updateSlotLayout(app->active(), width, height);
+        app->resizePendingPresent = true;
         app->needsRender = true;
-        if (app->shown) {
-            app->renderSlot(app->active());
-        }
+        if (!app->shown) return;
+        // Render synchronously on WM_SIZE (Windows coalesces mouse moves during SC_SIZE)
+        // so the newly-sized SwapChain is already presented before DWM composites the frame.
+        app->renderSlot(app->active());
+        app->lastResizePresentTime = std::chrono::steady_clock::now();
     }
 }
 
 void onWindowRefresh(GLFWwindow* window) {
     if (auto* app = static_cast<ViewerApp*>(glfwGetWindowUserPointer(window))) {
-        if (app->suppressResizeRender || window != app->activeWindow()) return;
-        app->needsRender = true;
-        if (app->shown) {
-            app->renderSlot(app->active());
+        if (app->suppressResizeRender || window != app->activeWindow() || !app->shown) return;
+        int curW = 0, curH = 0;
+        app->windowHost.getClientSize(app->activeSlot, curW, curH);
+        // Avoid submitting a duplicate frame immediately after WM_SIZE already presented this size.
+        if (!app->needsRender &&
+            curW == app->lastPresentedWidth &&
+            curH == app->lastPresentedHeight) {
+            return;
         }
+        app->renderSlot(app->active());
     }
 }
 
@@ -5097,44 +6854,89 @@ void run(StartupTarget target) {
         app.slideshowIntervalMs = savedSettings.slideshowIntervalMs;
         app.slideshowShuffle = savedSettings.slideshowShuffle;
         app.hudPinned = savedSettings.hudPinned;
+        app.explorerChromeVisible = savedSettings.explorerChromeVisible;
+        app.thumbCaptionsVisible = savedSettings.thumbCaptionsVisible;
+        app.navPaneWidthDip = std::clamp(savedSettings.navPaneWidthDip, 140, 520);
+        app.launchedIntoExplorer = target.launchedIntoExplorer;
+        app.explorerTheme = ExplorerTheme::fromWindowsSystem();
         log("Settings loaded: view_mode=" + std::to_string(savedSettings.viewSizeMode)
                 + ", sort=" + std::to_string(savedSettings.sortOrder)
                 + ", thumb_size=" + std::to_string(app.thumbLayout.cellSize)
-                + ", black_bg=" + std::to_string(app.blackBackground ? 1 : 0));
+                + ", black_bg=" + std::to_string(app.blackBackground ? 1 : 0)
+                + ", explorer_chrome=" + std::to_string(app.explorerChromeVisible ? 1 : 0));
 
-        const MonitorBounds primary = boundsOfMonitor(glfwGetPrimaryMonitor());
-        const size_t initialThumbCount = target.folderDirs.size() + target.folderFiles.size();
+        // Open on whichever monitor currently holds the mouse cursor!
+        const platform::Rect cursorMonRect = platform::monitorBoundsAtCursor();
+        const platform::Rect cursorWorkRect = platform::monitorWorkAreaAtCursor();
+        const MonitorBounds launchMonitor{
+            cursorMonRect.x, cursorMonRect.y, cursorMonRect.width, cursorMonRect.height
+        };
+        const MonitorBounds launchWorkArea{
+            cursorWorkRect.x, cursorWorkRect.y, cursorWorkRect.width, cursorWorkRect.height
+        };
+        const size_t initialThumbCount =
+                target.folderDirs.size() + target.folderFiles.size() + target.folderOtherFiles.size();
         WindowRect initialRect;
         if (target.isDirectory) {
-            initialRect = centeredThumbWindowRect(initialThumbCount, primary, app.thumbLayout);
+            initialRect = app.explorerChromeVisible
+                    ? ViewerApp::defaultExplorerWindowRect(launchWorkArea)
+                    : centeredThumbWindowRect(initialThumbCount, launchWorkArea, app.thumbLayout);
         } else {
             app.fullscreen = (app.viewSizeMode == ViewSizeMode::Fullscreen);
             if (app.fullscreen || app.blackBackground) {
-                app.fullscreenMonitor = primary;
-                initialRect = {primary.x, primary.y, primary.width, primary.height + WINDOW_ROWS_BELOW_MONITOR};
+                app.fullscreenMonitor = launchMonitor;
+                initialRect = {launchMonitor.x, launchMonitor.y, launchMonitor.width, launchMonitor.height + WINDOW_ROWS_BELOW_MONITOR};
             } else {
-                initialRect = windowRectForImage(target.image.width, target.image.height, primary, app.viewSizeMode);
+                initialRect = windowRectForImage(target.image.width, target.image.height, launchWorkArea, app.viewSizeMode);
             }
         }
-        log("Primary monitor: " + std::to_string(primary.width) + "x" + std::to_string(primary.height)
-                + " at (" + std::to_string(primary.x) + "," + std::to_string(primary.y) + "), initial rect: "
+        log("Launch monitor (at cursor): " + std::to_string(launchMonitor.width) + "x" + std::to_string(launchMonitor.height)
+                + " at (" + std::to_string(launchMonitor.x) + "," + std::to_string(launchMonitor.y) + "), initial rect: "
                 + std::to_string(initialRect.width) + "x" + std::to_string(initialRect.height));
 
         platform::WindowHostCallbacks hostCallbacks;
         hostCallbacks.isMonitorBackdropActive = [&app]() { return app.useMonitorBackdropWindow(); };
-        hostCallbacks.isThumbnailMode = [&app]() { return app.thumbnailMode; };
+        hostCallbacks.isThumbnailMode = [&app]() { return app.thumbnailMode || app.modalActive; };
         hostCallbacks.isImageZoomed = [&app]() { return app.isImageZoomed(); };
         hostCallbacks.isTransferInProgress = [&app]() { return app.transferInProgress; };
         hostCallbacks.hitTestThumbnail = [&app](const int x, const int y) { return app.hitTestThumbnail(x, y); };
+        hostCallbacks.hitTestExplorerChrome = [&app](const int x, const int y) {
+            if (app.modalActive) return platform::ChromeHit::Client;
+            return hitTestExplorerWindowChrome(app.explorerRegions, app.explorerState,
+                    static_cast<float>(x), static_cast<float>(y));
+        };
         hostCallbacks.onCloseRequested = [&app]() { app.closeRequested = true; };
         hostCallbacks.onContextMenuRequested = [&app](const int sx, const int sy) {
+            if (app.modalActive) return;
             app.pendingContextMenu = true;
             app.pendingContextMenuX = sx;
             app.pendingContextMenuY = sy;
         };
-        hostCallbacks.onParentFolderRequested = [&app]() { app.parentFolderRequested = true; };
+        hostCallbacks.onParentFolderRequested = [&app]() {
+            if (app.thumbnailMode) app.navBackRequested = true;
+            else app.parentFolderRequested = true;
+        };
+        hostCallbacks.onForwardNavRequested = [&app]() { app.navForwardRequested = true; };
         hostCallbacks.onNeedRender = [&app]() { app.needsRender = true; };
         hostCallbacks.onDisplayChanged = [&app]() { app.displayChangedRequested = true; };
+        hostCallbacks.onThemeChanged = [&app]() { app.themeChangedRequested = true; };
+        hostCallbacks.onFocusChanged = [&app](const bool focused) {
+            app.explorerFocused = focused;
+            app.uiDirty = true;
+            app.needsRender = true;
+        };
+        hostCallbacks.onCaptionDoubleClick = [&app]() { app.toggleMaximizeRequested = true; };
+        hostCallbacks.onLiveResizeTick = [&app](const bool isFinal) {
+            if (app.suppressResizeRender || !app.shown) return;
+            int curW = 0, curH = 0;
+            app.windowHost.getClientSize(app.activeSlot, curW, curH);
+            if (curW <= 0 || curH <= 0) return;
+            const bool sizeChanged = (curW != app.lastPresentedWidth || curH != app.lastPresentedHeight);
+            if (app.resizePendingPresent || sizeChanged || (isFinal && app.needsRender)) {
+                app.renderSlot(app.active(), /*waitForPresent=*/isFinal);
+                app.lastResizePresentTime = std::chrono::steady_clock::now();
+            }
+        };
         app.windowHost.initOwner(initialRect, std::move(hostCallbacks));
 
         glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
@@ -5153,6 +6955,7 @@ void run(StartupTarget target) {
             glfwSetWindowSizeLimits(slot.window, MIN_WINDOW_SIZE, MIN_WINDOW_SIZE, GLFW_DONT_CARE, GLFW_DONT_CARE);
             glfwSetWindowUserPointer(slot.window, &app);
             glfwSetKeyCallback(slot.window, onKey);
+            glfwSetCharCallback(slot.window, onChar);
             glfwSetMouseButtonCallback(slot.window, onMouseButton);
             glfwSetCursorPosCallback(slot.window, onCursorPos);
             glfwSetScrollCallback(slot.window, onScroll);
@@ -5181,9 +6984,14 @@ void run(StartupTarget target) {
         clear.clearColor = {CLEAR_SRGB, CLEAR_SRGB, CLEAR_SRGB, 1.0f};
         clear.clear = true;
 
+        filament::Renderer::DisplayInfo displayInfo;
+        displayInfo.refreshRate = 0.0f;  // Let Vulkan FIFO handle VSync; don't drop live resize frames.
+
         for (WindowSlot& slot : app.slots) {
             slot.swapChain = app.engine->createSwapChain(app.windowHost.nativeSwapChainHandle(slot.window));
+            app.windowHost.getClientSize(slot.index, slot.swapChainWidth, slot.swapChainHeight);
             slot.renderer = app.engine->createRenderer();
+            slot.renderer->setDisplayInfo(displayInfo);
             slot.renderer->setClearOptions(clear);
             slot.view = app.engine->createView();
             slot.view->setScene(app.scene);
@@ -5254,21 +7062,27 @@ void run(StartupTarget target) {
 
         if (target.isDirectory) {
             app.ensureThumbResourcesInitialized();
+            app.ensureUiResourcesInitialized();
             app.thumbnailMode = true;
+            app.applyBackgroundClearColors();
             app.thumbFolderGen = 1;
             app.thumbDirCount = target.folderDirs.size();
             app.thumbFiles.clear();
-            app.thumbFiles.reserve(target.folderDirs.size() + target.folderFiles.size());
+            app.thumbFilenamesUtf8.clear();
+            app.thumbFiles.reserve(
+                    target.folderDirs.size() + target.folderFiles.size() + target.folderOtherFiles.size());
             for (auto& d : target.folderDirs) app.thumbFiles.push_back(std::move(d));
             for (auto& f : target.folderFiles) app.thumbFiles.push_back(std::move(f));
+            for (auto& o : target.folderOtherFiles) app.thumbFiles.push_back(std::move(o));
             app.thumbSelected = 0;
             app.thumbScrollY = 0.0;
             app.folderIndex.setDirectory(target.path);
             app.folderWatcher.watch(target.path);
+            app.syncActiveTabState(target.path);
             app.thumbCache.setFolder(app.thumbFolderGen, app.thumbFiles);
-            if (!app.thumbFiles.empty()) {
-                app.updateWindowTitle(app.thumbFiles[0]);
-            }
+            app.updateWindowTitle(target.path);
+            app.prepareExplorerStateAndRegions(initialRect.width, initialRect.height);
+            app.preloadVisibleThumbsBeforePresent(initialRect.width, initialRect.height, 550);
             app.updateSlotLayout(app.active(), initialRect.width, initialRect.height);
             app.setSceneMode(true);
             app.renderSlot(app.active(), /*waitForPresent=*/true, /*revealIfFirst=*/true);
@@ -5393,6 +7207,42 @@ void run(StartupTarget target) {
             if (std::exchange(app.displayChangedRequested, false)) {
                 app.handleDisplayChanged();
             }
+            if (std::exchange(app.themeChangedRequested, false)) {
+                app.refreshSystemTheme();
+            }
+            if (std::exchange(app.toggleMaximizeRequested, false)) {
+                app.toggleExplorerMaximize();
+            }
+            if (std::exchange(app.toggleExplorerChromeRequested, false)) {
+                app.toggleExplorerChrome();
+            }
+            if (std::exchange(app.toggleCaptionsRequested, false)) {
+                app.toggleThumbCaptions();
+            }
+            if (std::exchange(app.newTabRequested, false)) {
+                app.openNewExplorerTab(platform::userHomeDir());
+            }
+            if (std::exchange(app.closeTabRequested, false)) {
+                app.closeExplorerTab(app.activeTabIndex);
+            }
+            if (const int tabDelta = std::exchange(app.cycleTabDelta, 0); tabDelta != 0 && app.explorerTabs.size() > 1) {
+                const ptrdiff_t n = static_cast<ptrdiff_t>(app.explorerTabs.size());
+                ptrdiff_t next = (static_cast<ptrdiff_t>(app.activeTabIndex) + tabDelta) % n;
+                if (next < 0) next += n;
+                app.switchExplorerTab(static_cast<size_t>(next));
+            }
+            if (std::exchange(app.navBackRequested, false)) {
+                app.navigateBackInTab();
+            }
+            if (std::exchange(app.navForwardRequested, false)) {
+                app.navigateForwardInTab();
+            }
+            if (std::exchange(app.refreshFolderRequested, false)) {
+                if (!app.activeFolderPath().empty()) {
+                    app.navigateThumbnailDirectory(app.activeFolderPath(), std::nullopt, false);
+                    app.showToast("Refreshed");
+                }
+            }
             if (!app.pendingDropPath.empty()) {
                 const std::filesystem::path dropped = std::exchange(app.pendingDropPath, {});
                 app.handleDroppedPath(dropped);
@@ -5481,20 +7331,19 @@ int main(int argc, char** argv) {
 
     log(std::string("=== epsydo started (build ") + __DATE__ + " " + __TIME__ + ") ===");
 
+    std::filesystem::path cleanTarget;
     if (options.imagePath.empty()) {
-        logWarn("Startup aborted: no image or folder specified");
-        flushCapturedStderrToLog();
-        showUserMessage("No image or folder specified.\nUsage: epsydo <image-or-folder> | install | uninstall", true);
-        return 1;
+        cleanTarget = stripTrailingSeparators(platform::userHomeDir());
+        log("Startup with no args -> launching Explorer View at home folder: " + utf8FromPath(cleanTarget));
+    } else {
+        cleanTarget = stripTrailingSeparators(options.imagePath);
+        log("Startup target: " + utf8FromPath(cleanTarget));
     }
-
-    const std::filesystem::path cleanTarget = stripTrailingSeparators(options.imagePath);
-    log("Startup target: " + utf8FromPath(cleanTarget));
     std::error_code fsEc;
     if (!std::filesystem::exists(cleanTarget, fsEc) || fsEc) {
-        logError("Startup target does not exist: " + utf8FromPath(options.imagePath));
+        logError("Startup target does not exist: " + utf8FromPath(cleanTarget));
         flushCapturedStderrToLog();
-        showUserMessage("Path does not exist: " + utf8FromPath(options.imagePath), true);
+        showUserMessage("Path does not exist: " + utf8FromPath(cleanTarget), true);
         return 1;
     }
 
@@ -5502,20 +7351,17 @@ int main(int argc, char** argv) {
     target.path = cleanTarget;
     if (std::filesystem::is_directory(cleanTarget, fsEc) && !fsEc) {
         target.isDirectory = true;
+        target.launchedIntoExplorer = true;
         const AppSettings initSettings = SettingsStore::load();
         FolderIndex probe;
         probe.setSortOrder(initSettings.sortOrder == 1 ? FolderSortOrder::Name : FolderSortOrder::LastModified);
         probe.setDirectory(cleanTarget);
         target.folderDirs = probe.allDirectories();
         target.folderFiles = probe.allFiles();
+        target.folderOtherFiles = probe.allOtherFiles();
         log("Startup directory indexed: dirs=" + std::to_string(target.folderDirs.size())
-                + ", images=" + std::to_string(target.folderFiles.size()));
-        if (target.folderDirs.empty() && target.folderFiles.empty()) {
-            logWarn("Startup directory has no supported images or folders: " + utf8FromPath(cleanTarget));
-            flushCapturedStderrToLog();
-            showUserMessage("No supported images or folders found in: " + utf8FromPath(cleanTarget), true);
-            return 1;
-        }
+                + ", images=" + std::to_string(target.folderFiles.size())
+                + ", other=" + std::to_string(target.folderOtherFiles.size()));
     } else {
         std::error_code sizeEc;
         if (std::filesystem::file_size(cleanTarget, sizeEc) == 0 && !sizeEc) {

@@ -1,0 +1,493 @@
+#include "ui_font.h"
+
+#include <cobbletext/cobbletext.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <fstream>
+#include <unordered_map>
+#include <vector>
+
+struct UiFontAtlas::Impl {
+    struct AtlasEntry {
+        uint32_t x = 0;
+        uint32_t y = 0;
+        uint32_t w = 0;
+        uint32_t h = 0;
+        int32_t offsetX = 0;
+        int32_t offsetY = 0;
+    };
+
+    struct ShapedGlyph {
+        cobbletext::GlyphID glyphId = 0;
+        float relX = 0.0f;
+        float relY = 0.0f;
+    };
+
+    struct PrefixBreak {
+        size_t utf8Bytes = 0;
+        float widthPx = 0.0f;
+    };
+
+    struct ShapedRun {
+        float width = 0.0f;
+        float height = 0.0f;
+        std::string cleaned;
+        std::vector<ShapedGlyph> glyphs;
+        std::vector<PrefixBreak> prefixBreaks;
+        bool monotonicLtr = true;
+    };
+
+    bool valid = false;
+    float dpiScale = 1.0f;
+    uint32_t atlasSize = 512;
+    uint64_t atlasGeneration = 0;
+    std::vector<uint8_t> atlasPixels;
+
+    std::shared_ptr<cobbletext::Library> library;
+    std::unique_ptr<cobbletext::Engine> engine;
+    cobbletext::FontID primaryFont = 0;
+    cobbletext::FontID iconFont = 0;
+
+    float pixelSizes[static_cast<int>(UiFontSize::Count)] = {12.0f, 13.5f, 15.5f};
+    float lineHeights[static_cast<int>(UiFontSize::Count)] = {16.0f, 18.0f, 21.0f};
+
+    std::unordered_map<cobbletext::GlyphID, AtlasEntry> atlasTable;
+    std::unordered_map<std::string, ShapedRun> lineCache[static_cast<int>(UiFontSize::Count)];
+    std::unordered_map<uint64_t, ShapedRun> iconCache;
+
+    static std::string encodeUtf8Codepoint(const uint32_t cp) {
+        std::string out;
+        if (cp < 0x80u) {
+            out.push_back(static_cast<char>(cp));
+        } else if (cp < 0x800u) {
+            out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
+            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+        } else if (cp < 0x10000u) {
+            out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
+            out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+        } else {
+            out.push_back(static_cast<char>(0xF0u | (cp >> 18)));
+            out.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
+            out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+        }
+        return out;
+    }
+
+    cobbletext::FontID loadFontFromPath(const std::filesystem::path& fontPath) {
+        if (fontPath.empty() || !library) return 0;
+        std::ifstream in(fontPath, std::ios::binary | std::ios::ate);
+        if (!in) return 0;
+        const std::streamsize sz = in.tellg();
+        if (sz <= 0 || sz > 64 * 1024 * 1024) return 0;
+        in.seekg(0, std::ios::beg);
+        std::vector<uint8_t> bytes(static_cast<size_t>(sz));
+        if (!in.read(reinterpret_cast<char*>(bytes.data()), sz)) return 0;
+        return library->loadFontBytes(bytes.data(), bytes.size(), 0);
+    }
+
+    void syncAtlasIfNeeded() {
+        if (!engine || engine->tilesValid()) return;
+
+        engine->rasterize();
+
+        uint32_t size = std::max(atlasSize, 512u);
+        while (size <= 4096u) {
+            if (!engine->packTiles(size, size)) {
+                break;
+            }
+            size *= 2u;
+        }
+        atlasSize = size;
+        atlasPixels.assign(static_cast<size_t>(atlasSize) * static_cast<size_t>(atlasSize), 0);
+        atlasTable.clear();
+
+        const std::vector<cobbletext::TileInfo> tiles = engine->tiles();
+        for (const cobbletext::TileInfo& tile : tiles) {
+            const cobbletext::GlyphInfo glyph = library->getGlyphInfo(tile.glyphID);
+            AtlasEntry entry;
+            entry.x = tile.atlasX;
+            entry.y = tile.atlasY;
+            entry.w = glyph.imageWidth;
+            entry.h = glyph.imageHeight;
+            entry.offsetX = glyph.imageOffsetX;
+            entry.offsetY = glyph.imageOffsetY;
+            atlasTable.emplace(tile.glyphID, entry);
+
+            if (glyph.imageWidth > 0 && glyph.imageHeight > 0 &&
+                glyph.image.size() >= static_cast<size_t>(glyph.imageWidth) * static_cast<size_t>(glyph.imageHeight)) {
+                for (uint32_t gy = 0; gy < glyph.imageHeight; gy++) {
+                    const uint32_t ay = tile.atlasY + gy;
+                    if (ay >= atlasSize) break;
+                    const size_t srcOff = static_cast<size_t>(gy) * glyph.imageWidth;
+                    const size_t dstOff = static_cast<size_t>(ay) * atlasSize + tile.atlasX;
+                    const uint32_t copyW = std::min(glyph.imageWidth, atlasSize - tile.atlasX);
+                    std::copy_n(glyph.image.data() + srcOff, copyW, atlasPixels.data() + dstOff);
+                }
+            }
+        }
+        atlasGeneration++;
+    }
+
+    static std::string stripInvisibleFormatChars(const std::string& utf8) {
+        std::string out;
+        out.reserve(utf8.size());
+        size_t i = 0;
+        while (i < utf8.size()) {
+            const unsigned char c0 = static_cast<unsigned char>(utf8[i]);
+            if (c0 < 0x80u) {
+                out.push_back(utf8[i++]);
+                continue;
+            }
+            if ((c0 & 0xF0u) == 0xE0u && i + 2 < utf8.size()) {
+                const unsigned char c1 = static_cast<unsigned char>(utf8[i + 1]);
+                const unsigned char c2 = static_cast<unsigned char>(utf8[i + 2]);
+                const uint32_t cp = ((c0 & 0x0Fu) << 12) | ((c1 & 0x3Fu) << 6) | (c2 & 0x3Fu);
+                // Strip invisible Unicode bidi/format markers (e.g. U+200E LRM emitted by Windows Shell
+                // around drive letters like "(C:\u200E)"), which otherwise render as .notdef boxes.
+                const bool invisible =
+                        (cp >= 0x200Bu && cp <= 0x200Fu) ||
+                        (cp >= 0x202Au && cp <= 0x202Eu) ||
+                        (cp >= 0x2060u && cp <= 0x206Fu) ||
+                        cp == 0xFEFFu;
+                if (invisible) {
+                    i += 3;
+                    continue;
+                }
+                out.append(utf8, i, 3);
+                i += 3;
+                continue;
+            }
+            out.push_back(utf8[i++]);
+        }
+        return out;
+    }
+
+    ShapedRun shapeWithFont(
+            const std::string& utf8,
+            const cobbletext::FontID fontId,
+            const double fontSizePx,
+            const uint32_t lineLength) {
+        ShapedRun run;
+        if (!valid || !engine || utf8.empty() || fontId == 0) return run;
+
+        const std::string cleaned = stripInvisibleFormatChars(utf8);
+        if (cleaned.empty()) return run;
+
+        engine->clear();
+        engine->font = fontId;
+        engine->fontSize = fontSizePx;
+        engine->lineLength = lineLength;
+        engine->textAlignment = cobbletext::TextAlignment::Start;
+        engine->addTextUTF8(cleaned);
+        engine->layOut();
+        syncAtlasIfNeeded();
+
+        run.width = static_cast<float>(engine->outputInfo.textWidth);
+        run.height = static_cast<float>(engine->outputInfo.textHeight);
+        run.cleaned = cleaned;
+
+        // Build UTF-16 code unit index -> UTF-8 byte offset map so Cobbletext's AdvanceInfo::textIndex
+        // maps directly back to exact UTF-8 byte boundaries for O(1)-shaping truncation.
+        std::vector<size_t> utf16ToUtf8;
+        utf16ToUtf8.reserve(cleaned.size() + 1);
+        for (size_t i = 0; i < cleaned.size();) {
+            const unsigned char c = static_cast<unsigned char>(cleaned[i]);
+            size_t len = 1;
+            if ((c & 0xE0u) == 0xC0u) len = 2;
+            else if ((c & 0xF0u) == 0xE0u) len = 3;
+            else if ((c & 0xF8u) == 0xF0u) len = 4;
+            len = std::min(len, cleaned.size() - i);
+            utf16ToUtf8.push_back(i);
+            if (len == 4) {
+                utf16ToUtf8.push_back(i);  // Surrogate pair occupies 2 UTF-16 code units.
+            }
+            i += len;
+        }
+        utf16ToUtf8.push_back(cleaned.size());
+
+        const std::vector<cobbletext::AdvanceInfo> advances = engine->advances();
+        run.glyphs.reserve(advances.size());
+        run.prefixBreaks.reserve(cleaned.size() + 1);
+        float penX = 0.0f;
+        float penY = 0.0f;
+        bool seenGlyph = false;
+        size_t lastUtf8Start = 0;
+        for (const cobbletext::AdvanceInfo& adv : advances) {
+            if (adv.type == cobbletext::AdvanceType::Glyph) {
+                const size_t utf8Start = (adv.textIndex < utf16ToUtf8.size())
+                        ? utf16ToUtf8[adv.textIndex]
+                        : cleaned.size();
+                if (!seenGlyph) {
+                    run.prefixBreaks.push_back({utf8Start, penX});
+                    lastUtf8Start = utf8Start;
+                    seenGlyph = true;
+                } else if (utf8Start > lastUtf8Start) {
+                    run.prefixBreaks.push_back({utf8Start, penX});
+                    lastUtf8Start = utf8Start;
+                } else if (utf8Start < lastUtf8Start) {
+                    run.monotonicLtr = false;
+                }
+
+                ShapedGlyph sg;
+                sg.glyphId = adv.glyphID;
+                sg.relX = penX + static_cast<float>(adv.glyphOffsetX);
+                sg.relY = penY + static_cast<float>(adv.glyphOffsetY);
+                run.glyphs.push_back(sg);
+            }
+            penX += static_cast<float>(adv.advanceX);
+            penY += static_cast<float>(adv.advanceY);
+        }
+        run.prefixBreaks.push_back({cleaned.size(), run.width});
+        return run;
+    }
+
+    ShapedRun shapeRun(const std::string& utf8, const UiFontSize size, const uint32_t lineLength) {
+        const int sIdx = std::clamp(static_cast<int>(size), 0, static_cast<int>(UiFontSize::Count) - 1);
+        return shapeWithFont(utf8, primaryFont, static_cast<double>(pixelSizes[sIdx]), lineLength);
+    }
+
+    const ShapedRun& getCachedIcon(const uint32_t codepoint, const float pixelSize) {
+        const uint32_t szKey = static_cast<uint32_t>(std::lround(pixelSize * 4.0f));
+        const uint64_t key = (static_cast<uint64_t>(codepoint) << 32) | szKey;
+        if (const auto it = iconCache.find(key); it != iconCache.end()) {
+            return it->second;
+        }
+        ShapedRun run = shapeWithFont(encodeUtf8Codepoint(codepoint), iconFont, static_cast<double>(pixelSize), 0);
+        return iconCache.emplace(key, std::move(run)).first->second;
+    }
+
+    const ShapedRun& getCachedSingleLine(const std::string& utf8, const UiFontSize size) {
+        const int sIdx = std::clamp(static_cast<int>(size), 0, static_cast<int>(UiFontSize::Count) - 1);
+        auto& cache = lineCache[sIdx];
+        if (const auto it = cache.find(utf8); it != cache.end()) {
+            return it->second;
+        }
+        if (cache.size() > 4096) {
+            cache.clear();
+        }
+        ShapedRun run = shapeRun(utf8, size, 0);
+        return cache.emplace(utf8, std::move(run)).first->second;
+    }
+
+    void emitRunQuads(
+            const ShapedRun& run,
+            const float originX,
+            const float originY,
+            std::vector<UiGlyphQuad>& outQuads) const {
+        if (atlasSize == 0) return;
+        const float invAtlas = 1.0f / static_cast<float>(atlasSize);
+        for (const ShapedGlyph& sg : run.glyphs) {
+            const auto it = atlasTable.find(sg.glyphId);
+            if (it == atlasTable.end()) continue;
+            const AtlasEntry& e = it->second;
+            if (e.w == 0 || e.h == 0) continue;
+
+            const float gx0 = std::floor(originX + sg.relX + static_cast<float>(e.offsetX));
+            const float gy0 = std::floor(originY + sg.relY + static_cast<float>(e.offsetY));
+            const float gx1 = gx0 + static_cast<float>(e.w);
+            const float gy1 = gy0 + static_cast<float>(e.h);
+            outQuads.push_back({
+                gx0, gy0, gx1, gy1,
+                static_cast<float>(e.x) * invAtlas,
+                static_cast<float>(e.y) * invAtlas,
+                static_cast<float>(e.x + e.w) * invAtlas,
+                static_cast<float>(e.y + e.h) * invAtlas
+            });
+        }
+    }
+};
+
+UiFontAtlas::UiFontAtlas() : impl_(std::make_unique<Impl>()) {}
+UiFontAtlas::~UiFontAtlas() = default;
+
+bool UiFontAtlas::build(
+        const std::filesystem::path& fontPath,
+        const float dpiScale,
+        const std::filesystem::path& iconFontPath) {
+    impl_->valid = false;
+    impl_->dpiScale = std::clamp(dpiScale, 1.0f, 3.0f);
+    for (auto& c : impl_->lineCache) c.clear();
+    impl_->iconCache.clear();
+    impl_->atlasTable.clear();
+    impl_->atlasSize = 512;
+    impl_->primaryFont = 0;
+    impl_->iconFont = 0;
+
+    try {
+        impl_->library = std::make_shared<cobbletext::Library>();
+        impl_->engine = std::make_unique<cobbletext::Engine>(impl_->library);
+
+        impl_->primaryFont = impl_->loadFontFromPath(fontPath);
+        if (impl_->primaryFont == 0) {
+            impl_->primaryFont = impl_->library->fallbackFont();
+        } else {
+            impl_->library->setFontAlternative(impl_->primaryFont, impl_->library->fallbackFont());
+        }
+        if (!iconFontPath.empty()) {
+            impl_->iconFont = impl_->loadFontFromPath(iconFontPath);
+        }
+
+        const float baseDip[static_cast<int>(UiFontSize::Count)] = {11.5f, 13.0f, 15.0f};
+        for (int i = 0; i < static_cast<int>(UiFontSize::Count); i++) {
+            impl_->pixelSizes[i] = std::round(baseDip[i] * impl_->dpiScale);
+            impl_->lineHeights[i] = std::round(impl_->pixelSizes[i] * 1.35f);
+        }
+
+        // Pre-warm ASCII glyphs into the atlas so initial frame has an uploaded texture immediately.
+        impl_->valid = true;
+        for (int i = 0; i < static_cast<int>(UiFontSize::Count); i++) {
+            impl_->shapeRun(
+                    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 ._-/\\()[]|:+...",
+                    static_cast<UiFontSize>(i), 0);
+        }
+        // Measure true line heights from Cobbletext layout.
+        for (int i = 0; i < static_cast<int>(UiFontSize::Count); i++) {
+            const auto& r = impl_->getCachedSingleLine("Ag", static_cast<UiFontSize>(i));
+            if (r.height > 4.0f) {
+                impl_->lineHeights[i] = r.height;
+            }
+        }
+        return true;
+    } catch (...) {
+        impl_->valid = false;
+        return false;
+    }
+}
+
+bool UiFontAtlas::isValid() const { return impl_->valid; }
+bool UiFontAtlas::hasIconFont() const { return impl_->valid && impl_->iconFont != 0; }
+float UiFontAtlas::dpiScale() const { return impl_->dpiScale; }
+int UiFontAtlas::atlasWidth() const { return static_cast<int>(impl_->atlasSize); }
+int UiFontAtlas::atlasHeight() const { return static_cast<int>(impl_->atlasSize); }
+uint64_t UiFontAtlas::atlasGeneration() const { return impl_->atlasGeneration; }
+const std::vector<uint8_t>& UiFontAtlas::atlasR8() const { return impl_->atlasPixels; }
+
+float UiFontAtlas::lineHeight(const UiFontSize size) const {
+    const int idx = std::clamp(static_cast<int>(size), 0, static_cast<int>(UiFontSize::Count) - 1);
+    return impl_->lineHeights[idx];
+}
+
+float UiFontAtlas::measureWidth(const std::string& utf8, const UiFontSize size) {
+    if (!impl_->valid || utf8.empty()) return 0.0f;
+    return impl_->getCachedSingleLine(utf8, size).width;
+}
+
+std::string UiFontAtlas::truncateToWidth(const std::string& utf8, const UiFontSize size, const float maxWidthPx) {
+    if (!impl_->valid || utf8.empty() || maxWidthPx <= 4.0f) return {};
+    const Impl::ShapedRun& fullRun = impl_->getCachedSingleLine(utf8, size);
+    if (fullRun.width <= maxWidthPx) return utf8;
+
+    static const std::string ellipsis = "...";
+    const float ellipsisW = measureWidth(ellipsis, size);
+    if (ellipsisW >= maxWidthPx) return {};
+
+    // Fast path: O(log N) lookup in the cached full-string cluster advance table — zero HarfBuzz/ICU calls
+    // and zero transient substring insertions into lineCache during live window resizing.
+    if (fullRun.monotonicLtr && !fullRun.prefixBreaks.empty()) {
+        const float budget = maxWidthPx - ellipsisW;
+        size_t bestBytes = 0;
+        for (const Impl::PrefixBreak& br : fullRun.prefixBreaks) {
+            if (br.widthPx <= budget) {
+                bestBytes = br.utf8Bytes;
+            } else {
+                break;
+            }
+        }
+        if (bestBytes >= fullRun.cleaned.size()) return fullRun.cleaned;
+        std::string out;
+        out.reserve(bestBytes + ellipsis.size());
+        out.append(fullRun.cleaned, 0, bestBytes);
+        out.append(ellipsis);
+        return out;
+    }
+
+    // Fallback for non-monotonic / RTL text.
+    std::vector<size_t> boundaries;
+    boundaries.reserve(utf8.size() + 1);
+    for (size_t i = 0; i < utf8.size(); i++) {
+        const unsigned char c = static_cast<unsigned char>(utf8[i]);
+        if ((c & 0xC0u) != 0x80u) {
+            boundaries.push_back(i);
+        }
+    }
+    boundaries.push_back(utf8.size());
+
+    size_t lo = 0;
+    size_t hi = boundaries.size() - 1;
+    while (lo < hi) {
+        const size_t mid = lo + (hi - lo + 1) / 2;
+        const std::string candidate = utf8.substr(0, boundaries[mid]) + ellipsis;
+        if (measureWidth(candidate, size) <= maxWidthPx) {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    return utf8.substr(0, boundaries[lo]) + ellipsis;
+}
+
+void UiFontAtlas::layoutText(
+        const std::string& utf8,
+        const UiFontSize size,
+        const float startX,
+        const float topY,
+        const float boxHeight,
+        const bool verticallyCentered,
+        std::vector<UiGlyphQuad>& outQuads) {
+    if (!impl_->valid || utf8.empty()) return;
+    const Impl::ShapedRun& run = impl_->getCachedSingleLine(utf8, size);
+    const float h = run.height > 1.0f ? run.height : lineHeight(size);
+    const float originY = verticallyCentered
+            ? std::round(topY + (boxHeight - h) * 0.5f)
+            : std::round(topY);
+    impl_->emitRunQuads(run, std::round(startX), originY, outQuads);
+}
+
+void UiFontAtlas::layoutIconGlyph(
+        const uint32_t codepoint,
+        const float pixelSize,
+        const float centerX,
+        const float centerY,
+        std::vector<UiGlyphQuad>& outQuads) {
+    if (!impl_->valid || impl_->iconFont == 0 || impl_->atlasSize == 0) return;
+    const Impl::ShapedRun& run = impl_->getCachedIcon(codepoint, pixelSize);
+    if (run.glyphs.empty()) return;
+
+    const float invAtlas = 1.0f / static_cast<float>(impl_->atlasSize);
+    for (const Impl::ShapedGlyph& sg : run.glyphs) {
+        const auto it = impl_->atlasTable.find(sg.glyphId);
+        if (it == impl_->atlasTable.end()) continue;
+        const Impl::AtlasEntry& e = it->second;
+        if (e.w == 0 || e.h == 0) continue;
+
+        const float gw = static_cast<float>(e.w);
+        const float gh = static_cast<float>(e.h);
+        const float gx0 = std::floor(centerX - gw * 0.5f + 0.5f);
+        const float gy0 = std::floor(centerY - gh * 0.5f + 0.5f);
+        outQuads.push_back({
+            gx0, gy0, gx0 + gw, gy0 + gh,
+            static_cast<float>(e.x) * invAtlas,
+            static_cast<float>(e.y) * invAtlas,
+            static_cast<float>(e.x + e.w) * invAtlas,
+            static_cast<float>(e.y + e.h) * invAtlas
+        });
+    }
+}
+
+float UiFontAtlas::layoutParagraph(
+        const std::string& utf8,
+        const UiFontSize size,
+        const float startX,
+        const float startY,
+        const float maxWidthPx,
+        std::vector<UiGlyphQuad>& outQuads) {
+    if (!impl_->valid || utf8.empty()) return 0.0f;
+    const uint32_t lineLen = static_cast<uint32_t>(std::max(1.0f, std::floor(maxWidthPx)));
+    const Impl::ShapedRun run = impl_->shapeRun(utf8, size, lineLen);
+    impl_->emitRunQuads(run, std::round(startX), std::round(startY), outQuads);
+    return run.height;
+}

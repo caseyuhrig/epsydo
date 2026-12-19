@@ -10,6 +10,9 @@ struct AppSettings {
     int slideshowIntervalMs = 4000;
     bool slideshowShuffle = false;
     bool hudPinned = false;
+    bool explorerChromeVisible = true;
+    bool thumbCaptionsVisible = true;
+    int navPaneWidthDip = 232;
 };
 
 class SettingsStore {

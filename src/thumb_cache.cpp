@@ -1,5 +1,6 @@
 #include "thumb_cache.h"
 
+#include "folder_index.h"
 #include "image_io.h"
 #include "platform.h"
 
@@ -10,6 +11,59 @@
 #include <string>
 
 namespace {
+
+bool isOpaqueFullFrameThumbnail(const uint8_t* rgba, const int w, const int h) {
+    if (rgba == nullptr || w < 8 || h < 8) return false;
+    auto alphaAt = [&](const int x, const int y) -> uint8_t {
+        return rgba[(static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)) * 4u + 3u];
+    };
+    // Floating OS file/folder icons have transparent corners/margins, whereas real image/video
+    // thumbnails fill their rectangular bitmap edge-to-edge with opaque pixels.
+    const int inset = std::min(2, std::min(w, h) / 4);
+    if (alphaAt(inset, inset) < 240 ||
+        alphaAt(w - 1 - inset, inset) < 240 ||
+        alphaAt(inset, h - 1 - inset) < 240 ||
+        alphaAt(w - 1 - inset, h - 1 - inset) < 240) {
+        return false;
+    }
+    size_t borderSamples = 0;
+    size_t opaqueSamples = 0;
+    const int stepX = std::max(1, w / 32);
+    const int stepY = std::max(1, h / 32);
+    for (int x = 0; x < w; x += stepX) {
+        borderSamples += 2;
+        if (alphaAt(x, 0) >= 240) opaqueSamples++;
+        if (alphaAt(x, h - 1) >= 240) opaqueSamples++;
+    }
+    for (int y = 0; y < h; y += stepY) {
+        borderSamples += 2;
+        if (alphaAt(0, y) >= 240) opaqueSamples++;
+        if (alphaAt(w - 1, y) >= 240) opaqueSamples++;
+    }
+    return borderSamples > 0 && (opaqueSamples * 100u >= borderSamples * 90u);
+}
+
+bool computeBottomStripIsLight(
+        const uint8_t* rgba, const int w, const int h,
+        const uint8_t bgR, const uint8_t bgG, const uint8_t bgB) {
+    if (rgba == nullptr || w <= 0 || h <= 0) return false;
+    const int yStart = std::max(0, h - std::max(1, (h * 24) / 100));
+    double lumSum = 0.0;
+    size_t count = 0;
+    for (int y = yStart; y < h; y++) {
+        const size_t rowOff = static_cast<size_t>(y) * static_cast<size_t>(w) * 4u;
+        for (int x = 0; x < w; x++) {
+            const size_t o = rowOff + static_cast<size_t>(x) * 4u;
+            const double a = static_cast<double>(rgba[o + 3]) / 255.0;
+            const double r = (rgba[o + 0] * a + bgR * (1.0 - a)) / 255.0;
+            const double g = (rgba[o + 1] * a + bgG * (1.0 - a)) / 255.0;
+            const double b = (rgba[o + 2] * a + bgB * (1.0 - a)) / 255.0;
+            lumSum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            count++;
+        }
+    }
+    return count > 0 && (lumSum / static_cast<double>(count)) > 0.50;
+}
 
 std::string sanitizeComponentUtf8(std::string text) {
     // Strip leading UNC slashes and trailing Windows drive colon (e.g. "C:" -> "C", "\\wsl.localhost" -> "wsl.localhost").
@@ -180,6 +234,13 @@ void ThumbCache::clearPending() {
     cv_.notify_all();
 }
 
+void ThumbCache::setBackdropRgb(const uint8_t r, const uint8_t g, const uint8_t b) {
+    const uint32_t packed = (static_cast<uint32_t>(r) << 16) |
+                            (static_cast<uint32_t>(g) << 8) |
+                            static_cast<uint32_t>(b);
+    backdropRgb_.store(packed, std::memory_order_relaxed);
+}
+
 void ThumbCache::setPriorityQueue(const uint64_t folderGeneration, const std::vector<size_t>& indices) {
     {
         const std::lock_guard<std::mutex> lock(mutex_);
@@ -250,12 +311,51 @@ CompletedThumb ThumbCache::loadOrGenerate(
         return result;
     }
 
-    // Folder tiles are synthesized directly in memory (no disk cache entry needed).
+    const uint32_t bgPacked = backdropRgb_.load(std::memory_order_relaxed);
+    const uint8_t bgR = static_cast<uint8_t>((bgPacked >> 16) & 0xFFu);
+    const uint8_t bgG = static_cast<uint8_t>((bgPacked >> 8) & 0xFFu);
+    const uint8_t bgB = static_cast<uint8_t>(bgPacked & 0xFFu);
+
+    auto finalizeContrast = [&]() {
+        if (!result.rgba.empty() && result.width > 0 && result.height > 0) {
+            result.bottomIsLight = computeBottomStripIsLight(
+                    result.rgba.data(), result.width, result.height, bgR, bgG, bgB);
+        }
+    };
+
+    // Directories & non-image files: extract crisp native OS Shell icons / previews.
     std::error_code dirEc;
-    if (std::filesystem::is_directory(sourcePath, dirEc) && !dirEc) {
-        result.width = MAX_THUMB_DIM;
-        result.height = MAX_THUMB_DIM;
-        result.rgba = renderFolderTileRgba(sourcePath, MAX_THUMB_DIM);
+    const bool isDir = std::filesystem::is_directory(sourcePath, dirEc) && !dirEc;
+    if (isDir || !FolderIndex::isSupportedImageExtension(sourcePath)) {
+        platform::RgbaBitmap shellBmp = platform::extractFileThumbnailRgba(sourcePath, MAX_THUMB_DIM);
+        if (shellBmp.width > 0 && shellBmp.height > 0 && !shellBmp.rgba.empty()) {
+            int dstW = shellBmp.width;
+            int dstH = shellBmp.height;
+            if (dstW > MAX_THUMB_DIM || dstH > MAX_THUMB_DIM) {
+                const double scale = std::min(
+                        static_cast<double>(MAX_THUMB_DIM) / static_cast<double>(dstW),
+                        static_cast<double>(MAX_THUMB_DIM) / static_cast<double>(dstH));
+                dstW = std::clamp(static_cast<int>(std::lround(dstW * scale)), 1, MAX_THUMB_DIM);
+                dstH = std::clamp(static_cast<int>(std::lround(dstH * scale)), 1, MAX_THUMB_DIM);
+                result.rgba = resizeRgbaSrgb(shellBmp.rgba.data(), shellBmp.width, shellBmp.height, dstW, dstH);
+            } else {
+                result.rgba = std::move(shellBmp.rgba);
+            }
+            result.width = dstW;
+            result.height = dstH;
+            result.isFullFrameThumb = !isDir && isOpaqueFullFrameThumbnail(result.rgba.data(), dstW, dstH);
+            finalizeContrast();
+            return result;
+        }
+        if (isDir) {
+            result.width = MAX_THUMB_DIM;
+            result.height = MAX_THUMB_DIM;
+            result.rgba = renderFolderTileRgba(sourcePath, MAX_THUMB_DIM);
+            result.isFullFrameThumb = false;
+            finalizeContrast();
+            return result;
+        }
+        result.failed = true;
         return result;
     }
 
@@ -272,6 +372,8 @@ CompletedThumb ThumbCache::loadOrGenerate(
             const size_t bytes = static_cast<size_t>(cached.width) * static_cast<size_t>(cached.height) * 4u;
             result.rgba.resize(bytes);
             std::memcpy(result.rgba.data(), cached.pixels, bytes);
+            result.isFullFrameThumb = true;
+            finalizeContrast();
             return result;
         }
     }
@@ -313,6 +415,8 @@ CompletedThumb ThumbCache::loadOrGenerate(
 
     result.width = dstW;
     result.height = dstH;
+    result.isFullFrameThumb = true;
+    finalizeContrast();
     if (!isCancelled(folderGeneration, workToken)) {
         writePngFileAtomic(thumbPath, result.rgba.data(), dstW, dstH);
     }

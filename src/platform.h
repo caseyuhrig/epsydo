@@ -70,6 +70,8 @@ enum class MenuAction {
     MoveFavorites,
     FavoritesFilter,
     Thumbnails,
+    ToggleMinimalMode,
+    ToggleFilenames,
     ParentFolder,
     SizeFit80,
     SizeFullscreen,
@@ -104,6 +106,8 @@ struct ContextMenuState {
     bool hasFolderImages = false;
     bool canCheckDuplicates = false;
     bool thumbnailMode = false;
+    bool minimalMode = false;
+    bool showFilenames = true;
     bool hasParentFolder = false;
     bool blackBackgroundEnabled = false;
     bool blackBackgroundChecked = false;
@@ -119,22 +123,79 @@ struct ContextMenuState {
     int activeSortMode = 0;  // 0 = LastModified, 1 = Name
 };
 
+enum class CursorShape {
+    Arrow,
+    Hand,
+    ResizeEW,
+};
+
+enum class ChromeHit {
+    Client,
+    Caption,
+    MinButton,
+    MaxButton,
+    CloseButton,
+    ResizeLeft,
+    ResizeRight,
+    ResizeTop,
+    ResizeBottom,
+    ResizeTopLeft,
+    ResizeTopRight,
+    ResizeBottomLeft,
+    ResizeBottomRight,
+};
+
+struct SystemThemeInfo {
+    bool darkMode = true;
+    bool accentOnBorder = false;
+    uint8_t accentR = 0;
+    uint8_t accentG = 120;
+    uint8_t accentB = 212;
+};
+
+struct RgbaBitmap {
+    int width = 0;
+    int height = 0;
+    std::vector<uint8_t> rgba;
+};
+
+struct NavNode {
+    uint64_t id = 0;
+    std::string label;
+    std::filesystem::path fsPath;   // Non-empty when navigable directly inside Explorer View
+    std::string iconKey;            // Cache key for extracted icon RGBA
+    std::vector<uint8_t> opaqueId;  // Opaque OS handle (serialized Shell PIDL on Windows)
+    bool isPinned = false;
+    bool isVirtualLink = false;
+    bool hasChildren = false;
+    bool isHomeRoot = false;
+};
+
 struct WindowHostCallbacks {
     std::function<bool()> isMonitorBackdropActive;
     std::function<bool()> isThumbnailMode;
     std::function<bool()> isImageZoomed;
     std::function<bool()> isTransferInProgress;
     std::function<int(int clientX, int clientY)> hitTestThumbnail;
+    std::function<ChromeHit(int clientX, int clientY)> hitTestExplorerChrome;
     std::function<void()> onCloseRequested;
     std::function<void(int screenX, int screenY)> onContextMenuRequested;
     std::function<void()> onParentFolderRequested;
+    std::function<void()> onForwardNavRequested;
     std::function<void()> onNeedRender;
     std::function<void()> onDisplayChanged;
+    std::function<void()> onThemeChanged;
+    std::function<void(bool focused)> onFocusChanged;
+    std::function<void()> onCaptionDoubleClick;
+    std::function<void(bool isFinal)> onLiveResizeTick;
 };
 
 // --- Paths, Arguments, Console, & Crash Handling ---
 std::filesystem::path epsydoHomeDir();
 std::filesystem::path epsydoLogDir();
+std::filesystem::path userHomeDir();
+std::filesystem::path defaultUiFontPath();
+std::filesystem::path defaultUiIconFontPath();
 std::vector<std::string> commandLineArgs(int argc, char** argv);
 uint32_t currentProcessId();
 uint32_t currentThreadId();
@@ -166,7 +227,11 @@ bool showConfirmYesNoDialog(GLFWwindow* ownerWindow, const std::string& title, c
 
 // --- System & Filesystem Utilities ---
 bool isSystemDarkMode();
+SystemThemeInfo querySystemThemeInfo();
+Rect monitorBoundsAtCursor();
+Rect monitorWorkAreaAtCursor();
 bool isHiddenDirectory(const std::filesystem::path& dirPath);
+bool isHiddenFile(const std::filesystem::path& filePath);
 bool replaceFileAtomic(const std::filesystem::path& tempPath, const std::filesystem::path& targetPath);
 FileTimes queryFileTimes(const std::filesystem::path& filePath);
 std::string utf16BytesToUtf8(const uint8_t* data, size_t byteLen, bool littleEndian);
@@ -176,6 +241,13 @@ int caseInsensitiveCompare(const std::string& a, const std::string& b);
 bool copyTextToClipboard(GLFWwindow* window, const std::string& utf8Text);
 bool copyRgbaImageToClipboard(GLFWwindow* window, const uint8_t* rgba, int width, int height);
 void revealInFileManager(const std::filesystem::path& filePath);
+bool openFileWithDefaultApp(const std::filesystem::path& filePath);
+std::optional<std::filesystem::path> createNewSubfolder(const std::filesystem::path& parentDir);
+RgbaBitmap extractFileThumbnailRgba(const std::filesystem::path& filePath, int maxDim);
+std::vector<NavNode> loadRootNavNodes();
+std::vector<NavNode> loadChildNavNodes(const NavNode& parent);
+bool activateVirtualNavNode(const NavNode& node);
+RgbaBitmap extractNavNodeIconRgba(const NavNode& node, int iconPx);
 std::optional<std::filesystem::path> pickFolderDialog(
         GLFWwindow* ownerWindow, const std::string& title, const std::string& okButtonLabel);
 std::optional<std::string> promptTextDialog(
@@ -239,9 +311,15 @@ public:
     void swapVisibleSlots(int frontSlot, int backSlot);
     void hideAllSlots();
     void focusSlot(int slotIndex);
+    void setRoundedCorners(int slotIndex, bool rounded);
+    void minimizeWindow();
+    bool isWindowFocused() const;
+    float windowDpiScale(int slotIndex) const;
+    Rect monitorWorkAreaForSlot(int slotIndex) const;
     int doubleClickTimeMs() const;
 
     void setContextMenuOpen(bool open);
+    void setCursorShape(int activeSlot, CursorShape shape);
     void resetCursorIdle(int activeSlot, bool unhide = true);
     void updateCursorAutoHide(int activeSlot, bool allowHide);
 

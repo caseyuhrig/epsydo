@@ -12,6 +12,7 @@
 #include <dwmapi.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#include <shlwapi.h>
 #include <shobjidl.h>
 #include <timeapi.h>
 
@@ -32,6 +33,19 @@
 
 #ifndef FOFX_RECYCLEONDELETE
 #define FOFX_RECYCLEONDELETE 0x00080000
+#endif
+
+#ifndef DWMWA_WINDOW_CORNER_PREFERENCE
+#define DWMWA_WINDOW_CORNER_PREFERENCE 33
+#endif
+#ifndef DWMWCP_DONOTROUND
+#define DWMWCP_DONOTROUND 1
+#endif
+#ifndef DWMWCP_ROUND
+#define DWMWCP_ROUND 2
+#endif
+#ifndef WM_DWMCOLORIZATIONCOLORCHANGED
+#define WM_DWMCOLORIZATIONCOLORCHANGED 0x0320
 #endif
 
 namespace platform {
@@ -86,6 +100,8 @@ constexpr UINT CMD_SLIDESHOW_4S = 1032;
 constexpr UINT CMD_SLIDESHOW_6S = 1033;
 constexpr UINT CMD_SLIDESHOW_10S = 1034;
 constexpr UINT CMD_SLIDESHOW_SHUFFLE = 1035;
+constexpr UINT CMD_TOGGLE_MINIMAL_MODE = 1036;
+constexpr UINT CMD_TOGGLE_FILENAMES = 1037;
 
 constexpr wchar_t RENAME_DIALOG_CLASS[] = L"epsydo_rename_dialog";
 constexpr int ID_RENAME_EDIT = 2101;
@@ -627,21 +643,71 @@ HWND hwndOf(GLFWwindow* window) {
 
 // ---- Paths, Arguments, Console, & Crash Handling ----
 
-std::filesystem::path epsydoHomeDir() {
-    std::filesystem::path home;
+std::filesystem::path userHomeDir() {
     if (const wchar_t* profile = _wgetenv(L"USERPROFILE"); profile != nullptr && *profile != L'\0') {
-        home = std::filesystem::path(profile);
-    } else {
-        const wchar_t* drive = _wgetenv(L"HOMEDRIVE");
-        const wchar_t* path = _wgetenv(L"HOMEPATH");
-        if (drive != nullptr && path != nullptr) {
-            home = std::filesystem::path(std::wstring(drive) + std::wstring(path));
-        } else {
-            std::error_code ec;
-            home = std::filesystem::temp_directory_path(ec);
-        }
+        return std::filesystem::path(profile);
     }
-    return home / L".epsydo";
+    const wchar_t* drive = _wgetenv(L"HOMEDRIVE");
+    const wchar_t* path = _wgetenv(L"HOMEPATH");
+    if (drive != nullptr && path != nullptr) {
+        return std::filesystem::path(std::wstring(drive) + std::wstring(path));
+    }
+    PWSTR known = nullptr;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Profile, 0, nullptr, &known)) && known != nullptr) {
+        std::filesystem::path res(known);
+        CoTaskMemFree(known);
+        return res;
+    }
+    std::error_code ec;
+    return std::filesystem::temp_directory_path(ec);
+}
+
+std::filesystem::path defaultUiFontPath() {
+    wchar_t winDir[MAX_PATH] = {};
+    const UINT len = GetWindowsDirectoryW(winDir, MAX_PATH);
+    std::filesystem::path fontsDir = (len > 0 && len < MAX_PATH)
+            ? (std::filesystem::path(winDir) / L"Fonts")
+            : std::filesystem::path(L"C:\\Windows\\Fonts");
+    const wchar_t* candidates[] = {
+        L"segoeui.ttf",
+        L"SegUIVar.ttf",
+        L"arial.ttf",
+        L"tahoma.ttf",
+    };
+    std::error_code ec;
+    for (const wchar_t* name : candidates) {
+        const std::filesystem::path p = fontsDir / name;
+        if (std::filesystem::exists(p, ec) && !ec) {
+            return p;
+        }
+        ec.clear();
+    }
+    return fontsDir / L"segoeui.ttf";
+}
+
+std::filesystem::path defaultUiIconFontPath() {
+    wchar_t winDir[MAX_PATH] = {};
+    const UINT len = GetWindowsDirectoryW(winDir, MAX_PATH);
+    std::filesystem::path fontsDir = (len > 0 && len < MAX_PATH)
+            ? (std::filesystem::path(winDir) / L"Fonts")
+            : std::filesystem::path(L"C:\\Windows\\Fonts");
+    const wchar_t* candidates[] = {
+        L"SegoeIcons.ttf",  // Windows 11 Segoe Fluent Icons
+        L"segmdl2.ttf",     // Windows 10 Segoe MDL2 Assets fallback
+    };
+    std::error_code ec;
+    for (const wchar_t* name : candidates) {
+        const std::filesystem::path p = fontsDir / name;
+        if (std::filesystem::exists(p, ec) && !ec) {
+            return p;
+        }
+        ec.clear();
+    }
+    return {};
+}
+
+std::filesystem::path epsydoHomeDir() {
+    return userHomeDir() / L".epsydo";
 }
 
 std::filesystem::path epsydoLogDir() {
@@ -822,9 +888,82 @@ bool isSystemDarkMode() {
     return status == ERROR_SUCCESS && value == 0;
 }
 
+SystemThemeInfo querySystemThemeInfo() {
+    SystemThemeInfo info;
+    info.darkMode = isSystemDarkMode();
+
+    DWORD regAccent = 0;
+    DWORD size = sizeof(regAccent);
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\DWM",
+            L"AccentColor", RRF_RT_REG_DWORD, nullptr, &regAccent, &size) == ERROR_SUCCESS) {
+        // AccentColor is stored as ABGR in the registry.
+        info.accentR = static_cast<uint8_t>(regAccent & 0xFFu);
+        info.accentG = static_cast<uint8_t>((regAccent >> 8) & 0xFFu);
+        info.accentB = static_cast<uint8_t>((regAccent >> 16) & 0xFFu);
+    } else {
+        DWORD colorization = 0;
+        BOOL opaque = FALSE;
+        if (SUCCEEDED(DwmGetColorizationColor(&colorization, &opaque))) {
+            info.accentR = static_cast<uint8_t>((colorization >> 16) & 0xFFu);
+            info.accentG = static_cast<uint8_t>((colorization >> 8) & 0xFFu);
+            info.accentB = static_cast<uint8_t>(colorization & 0xFFu);
+        }
+    }
+
+    DWORD prevalence = 0;
+    size = sizeof(prevalence);
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\DWM",
+            L"ColorPrevalence", RRF_RT_REG_DWORD, nullptr, &prevalence, &size) == ERROR_SUCCESS) {
+        info.accentOnBorder = (prevalence != 0);
+    }
+    return info;
+}
+
+Rect monitorBoundsAtCursor() {
+    Rect out{0, 0, 1920, 1080};
+    POINT pt{};
+    if (!GetCursorPos(&pt)) {
+        pt = {0, 0};
+    }
+    HMONITOR mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (mon != nullptr && GetMonitorInfoW(mon, &mi)) {
+        out.x = mi.rcMonitor.left;
+        out.y = mi.rcMonitor.top;
+        out.width = mi.rcMonitor.right - mi.rcMonitor.left;
+        out.height = mi.rcMonitor.bottom - mi.rcMonitor.top;
+    }
+    return out;
+}
+
+Rect monitorWorkAreaAtCursor() {
+    Rect out{0, 0, 1920, 1080};
+    POINT pt{};
+    if (!GetCursorPos(&pt)) {
+        pt = {0, 0};
+    }
+    HMONITOR mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (mon != nullptr && GetMonitorInfoW(mon, &mi)) {
+        out.x = mi.rcWork.left;
+        out.y = mi.rcWork.top;
+        out.width = mi.rcWork.right - mi.rcWork.left;
+        out.height = mi.rcWork.bottom - mi.rcWork.top;
+    }
+    return out;
+}
+
 bool isHiddenDirectory(const std::filesystem::path& dirPath) {
     const DWORD attrs = GetFileAttributesW(dirPath.c_str());
     return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_HIDDEN) != 0;
+}
+
+bool isHiddenFile(const std::filesystem::path& filePath) {
+    const DWORD attrs = GetFileAttributesW(filePath.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES) return false;
+    return (attrs & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) != 0;
 }
 
 bool replaceFileAtomic(const std::filesystem::path& tempPath, const std::filesystem::path& targetPath) {
@@ -961,6 +1100,399 @@ void revealInFileManager(const std::filesystem::path& filePath) {
     const std::filesystem::path full = resolveFullPath(filePath);
     const std::wstring args = L"/select,\"" + full.wstring() + L"\"";
     ShellExecuteW(nullptr, L"open", L"explorer.exe", args.c_str(), nullptr, SW_SHOWNORMAL);
+}
+
+bool openFileWithDefaultApp(const std::filesystem::path& filePath) {
+    if (filePath.empty()) return false;
+    const std::filesystem::path full = resolveFullPath(filePath);
+    SHELLEXECUTEINFOW sei{};
+    sei.cbSize = sizeof(sei);
+    sei.fMask = SEE_MASK_FLAG_NO_UI;
+    sei.lpVerb = L"open";
+    sei.lpFile = full.c_str();
+    sei.nShow = SW_SHOWNORMAL;
+    return ShellExecuteExW(&sei) != FALSE;
+}
+
+std::optional<std::filesystem::path> createNewSubfolder(const std::filesystem::path& parentDir) {
+    if (parentDir.empty()) return std::nullopt;
+    std::error_code ec;
+    for (int idx = 1; idx < 1000; idx++) {
+        const std::wstring name = (idx == 1)
+                ? L"New folder"
+                : (L"New folder (" + std::to_wstring(idx) + L")");
+        const std::filesystem::path candidate = parentDir / name;
+        if (!std::filesystem::exists(candidate, ec) && !ec) {
+            if (std::filesystem::create_directory(candidate, ec) && !ec) {
+                return candidate;
+            }
+            return std::nullopt;
+        }
+        ec.clear();
+    }
+    return std::nullopt;
+}
+
+namespace {
+
+struct ScopedComSta {
+    bool uninit = false;
+    ScopedComSta() {
+        const HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        uninit = SUCCEEDED(hr);
+    }
+    ~ScopedComSta() {
+        if (uninit) CoUninitialize();
+    }
+};
+
+RgbaBitmap hbitmapToRgba(HBITMAP hbm) {
+    RgbaBitmap out;
+    if (hbm == nullptr) return out;
+    BITMAP bm{};
+    if (GetObjectW(hbm, sizeof(bm), &bm) == 0 || bm.bmWidth <= 0 || bm.bmHeight <= 0) {
+        return out;
+    }
+
+    const int w = bm.bmWidth;
+    const int h = bm.bmHeight;
+    BITMAPINFO bi{};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = w;
+    bi.bmiHeader.biHeight = -h;  // top-down
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+
+    std::vector<uint8_t> bgra(static_cast<size_t>(w) * static_cast<size_t>(h) * 4u, 0);
+    HDC hdc = GetDC(nullptr);
+    const int lines = GetDIBits(hdc, hbm, 0, static_cast<UINT>(h), bgra.data(), &bi, DIB_RGB_COLORS);
+    ReleaseDC(nullptr, hdc);
+    if (lines == 0) return out;
+
+    bool anyAlpha = false;
+    for (size_t i = 3; i < bgra.size(); i += 4) {
+        if (bgra[i] != 0) {
+            anyAlpha = true;
+            break;
+        }
+    }
+
+    out.width = w;
+    out.height = h;
+    out.rgba.resize(bgra.size());
+    for (size_t i = 0; i < bgra.size(); i += 4) {
+        uint8_t b = bgra[i + 0];
+        uint8_t g = bgra[i + 1];
+        uint8_t r = bgra[i + 2];
+        uint8_t a = anyAlpha ? bgra[i + 3] : 255;
+        // Shell bitmaps are premultiplied BGRA; unpremultiply to straight RGBA for consistent blending.
+        if (anyAlpha && a > 0 && a < 255) {
+            r = static_cast<uint8_t>(std::min(255u, (static_cast<unsigned>(r) * 255u + a / 2u) / a));
+            g = static_cast<uint8_t>(std::min(255u, (static_cast<unsigned>(g) * 255u + a / 2u) / a));
+            b = static_cast<uint8_t>(std::min(255u, (static_cast<unsigned>(b) * 255u + a / 2u) / a));
+        }
+        out.rgba[i + 0] = r;
+        out.rgba[i + 1] = g;
+        out.rgba[i + 2] = b;
+        out.rgba[i + 3] = a;
+    }
+    return out;
+}
+
+std::vector<uint8_t> serializePidl(PCIDLIST_ABSOLUTE pidl) {
+    if (pidl == nullptr) return {};
+    const UINT bytes = ILGetSize(pidl);
+    if (bytes == 0) return {};
+    std::vector<uint8_t> out(bytes);
+    std::memcpy(out.data(), pidl, bytes);
+    return out;
+}
+
+PIDLIST_ABSOLUTE deserializePidl(const std::vector<uint8_t>& bytes) {
+    if (bytes.size() < 2) return nullptr;
+    auto* pidl = static_cast<PIDLIST_ABSOLUTE>(CoTaskMemAlloc(bytes.size()));
+    if (pidl == nullptr) return nullptr;
+    std::memcpy(pidl, bytes.data(), bytes.size());
+    return pidl;
+}
+
+std::string shellDisplayName(IShellFolder* folder, PCUITEMID_CHILD child, const SHGDNF flags) {
+    if (folder == nullptr) return {};
+    STRRET strret{};
+    if (FAILED(folder->GetDisplayNameOf(child, flags, &strret))) return {};
+    PWSTR outStr = nullptr;
+    if (FAILED(StrRetToStrW(&strret, child, &outStr)) || outStr == nullptr) return {};
+    std::string utf8 = wideToUtf8(std::wstring(outStr));
+    CoTaskMemFree(outStr);
+    return utf8;
+}
+
+std::string shellItemDisplayName(IShellItem* item, const SIGDN sigdn) {
+    if (item == nullptr) return {};
+    PWSTR outStr = nullptr;
+    if (FAILED(item->GetDisplayName(sigdn, &outStr)) || outStr == nullptr) return {};
+    std::string utf8 = wideToUtf8(std::wstring(outStr));
+    CoTaskMemFree(outStr);
+    return utf8;
+}
+
+std::atomic<uint64_t> gNextNavNodeId{1};
+
+NavNode makeNavNodeFromPidl(
+        PCIDLIST_ABSOLUTE absPidl,
+        const bool markPinned = false,
+        const bool isHomeRoot = false) {
+    NavNode node;
+    node.id = gNextNavNodeId.fetch_add(1, std::memory_order_relaxed);
+    node.isPinned = markPinned;
+    node.isHomeRoot = isHomeRoot;
+    if (absPidl == nullptr) return node;
+
+    node.opaqueId = serializePidl(absPidl);
+
+    IShellItem* item = nullptr;
+    if (SUCCEEDED(SHCreateItemFromIDList(absPidl, IID_PPV_ARGS(&item))) && item != nullptr) {
+        node.label = shellItemDisplayName(item, SIGDN_NORMALDISPLAY);
+        const std::string fsStr = shellItemDisplayName(item, SIGDN_FILESYSPATH);
+        if (!fsStr.empty()) {
+            node.fsPath = std::filesystem::path(utf8ToWide(fsStr));
+            node.iconKey = "fs:" + fsStr;
+        } else {
+            const std::string parseStr = shellItemDisplayName(item, SIGDN_DESKTOPABSOLUTEPARSING);
+            node.iconKey = !parseStr.empty() ? ("shell:" + parseStr) : ("pidl:" + std::to_string(node.id));
+        }
+
+        SFGAOF attrs = 0;
+        if (SUCCEEDED(item->GetAttributes(
+                SFGAO_FOLDER | SFGAO_HASSUBFOLDER | SFGAO_FILESYSTEM | SFGAO_STREAM, &attrs))) {
+            node.hasChildren = ((attrs & SFGAO_HASSUBFOLDER) != 0) && ((attrs & SFGAO_STREAM) == 0);
+            if (isHomeRoot) node.hasChildren = true;
+            node.isVirtualLink = node.fsPath.empty();
+        }
+        item->Release();
+    }
+    return node;
+}
+
+}  // namespace
+
+RgbaBitmap extractFileThumbnailRgba(const std::filesystem::path& filePath, const int maxDim) {
+    ScopedComSta com;
+    RgbaBitmap result;
+    if (filePath.empty() || maxDim <= 0) return result;
+
+    IShellItemImageFactory* factory = nullptr;
+    const std::filesystem::path full = resolveFullPath(filePath);
+    if (FAILED(SHCreateItemFromParsingName(full.c_str(), nullptr, IID_PPV_ARGS(&factory))) || factory == nullptr) {
+        return result;
+    }
+
+    SIZE sz{maxDim, maxDim};
+    HBITMAP hbm = nullptr;
+    HRESULT hr = factory->GetImage(sz, SIIGBF_RESIZETOFIT | SIIGBF_BIGGERSIZEOK, &hbm);
+    if (FAILED(hr) || hbm == nullptr) {
+        hr = factory->GetImage(sz, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK, &hbm);
+    }
+    if (SUCCEEDED(hr) && hbm != nullptr) {
+        result = hbitmapToRgba(hbm);
+        DeleteObject(hbm);
+    }
+    factory->Release();
+    return result;
+}
+
+RgbaBitmap extractNavNodeIconRgba(const NavNode& node, const int iconPx) {
+    ScopedComSta com;
+    RgbaBitmap result;
+    if (iconPx <= 0) return result;
+
+    IShellItemImageFactory* factory = nullptr;
+    if (!node.opaqueId.empty()) {
+        if (PIDLIST_ABSOLUTE pidl = deserializePidl(node.opaqueId)) {
+            SHCreateItemFromIDList(pidl, IID_PPV_ARGS(&factory));
+            CoTaskMemFree(pidl);
+        }
+    }
+    if (factory == nullptr && !node.fsPath.empty()) {
+        SHCreateItemFromParsingName(node.fsPath.c_str(), nullptr, IID_PPV_ARGS(&factory));
+    }
+    if (factory == nullptr) return result;
+
+    SIZE sz{iconPx, iconPx};
+    HBITMAP hbm = nullptr;
+    if (SUCCEEDED(factory->GetImage(sz, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK, &hbm)) && hbm != nullptr) {
+        result = hbitmapToRgba(hbm);
+        DeleteObject(hbm);
+    }
+    factory->Release();
+    return result;
+}
+
+std::vector<NavNode> loadRootNavNodes() {
+    ScopedComSta com;
+    std::vector<NavNode> roots;
+
+    // 1. Home / Quick Access (Win11 CLSID_HomeFolder / Quick Access).
+    {
+        PIDLIST_ABSOLUTE qaPidl = nullptr;
+        if (FAILED(SHParseDisplayName(L"shell:::{f874310e-b6b7-47dc-bc84-b9e6b38f5903}", nullptr, &qaPidl, 0, nullptr)) ||
+            qaPidl == nullptr) {
+            SHParseDisplayName(L"shell:::{679f85cb-0220-4080-b29b-5540cc05aab6}", nullptr, &qaPidl, 0, nullptr);
+        }
+        if (qaPidl != nullptr) {
+            NavNode homeNode = makeNavNodeFromPidl(qaPidl, false, /*isHomeRoot=*/true);
+            if (homeNode.label.empty()) homeNode.label = "Home";
+            homeNode.hasChildren = true;
+            roots.push_back(std::move(homeNode));
+            CoTaskMemFree(qaPidl);
+        }
+    }
+
+    // 2. Gallery (Windows 11, if available).
+    {
+        PIDLIST_ABSOLUTE galPidl = nullptr;
+        if (SUCCEEDED(SHParseDisplayName(L"shell:::{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}", nullptr, &galPidl, 0, nullptr)) &&
+            galPidl != nullptr) {
+            NavNode galNode = makeNavNodeFromPidl(galPidl, false, false);
+            if (!galNode.label.empty()) {
+                galNode.hasChildren = false;
+                roots.push_back(std::move(galNode));
+            }
+            CoTaskMemFree(galPidl);
+        }
+    }
+
+    // 3. Desktop root folder (actual filesystem Desktop).
+    {
+        PIDLIST_ABSOLUTE deskPidl = nullptr;
+        if (SUCCEEDED(SHGetKnownFolderIDList(FOLDERID_Desktop, 0, nullptr, &deskPidl)) && deskPidl != nullptr) {
+            NavNode deskNode = makeNavNodeFromPidl(deskPidl, false, false);
+            if (!deskNode.label.empty()) {
+                roots.push_back(std::move(deskNode));
+            }
+            CoTaskMemFree(deskPidl);
+        }
+    }
+
+    // 4. Live Windows Desktop Shell Namespace (User Profile, OneDrive/Dropbox/Google Drive,
+    //    This PC, Libraries, Network, Control Panel, Linux/WSL, etc.).
+    IShellFolder* desktopFolder = nullptr;
+    if (SUCCEEDED(SHGetDesktopFolder(&desktopFolder)) && desktopFolder != nullptr) {
+        IEnumIDList* enumerator = nullptr;
+        if (SUCCEEDED(desktopFolder->EnumObjects(nullptr, SHCONTF_FOLDERS, &enumerator)) && enumerator != nullptr) {
+            PITEMID_CHILD child = nullptr;
+            ULONG fetched = 0;
+            while (enumerator->Next(1, &child, &fetched) == S_OK && fetched == 1 && child != nullptr) {
+                SFGAOF attrs = SFGAO_FOLDER | SFGAO_STREAM | SFGAO_HIDDEN;
+                desktopFolder->GetAttributesOf(1, const_cast<PCUITEMID_CHILD*>(&child), &attrs);
+                if ((attrs & SFGAO_FOLDER) != 0 && (attrs & SFGAO_STREAM) == 0 && (attrs & SFGAO_HIDDEN) == 0) {
+                    const std::string parse = shellDisplayName(desktopFolder, child, SHGDN_FORPARSING);
+                    // Skip Recycle Bin & duplicate Home/Gallery CLSIDs if already added above.
+                    const bool isHomeOrGalleryOrBin =
+                            parse.find("{f874310e-b6b7-47dc-bc84-b9e6b38f5903}") != std::string::npos ||
+                            parse.find("{679f85cb-0220-4080-b29b-5540cc05aab6}") != std::string::npos ||
+                            parse.find("{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}") != std::string::npos ||
+                            parse.find("{645FF040-5081-101B-9F08-00AA002F954E}") != std::string::npos;
+                    if (!isHomeOrGalleryOrBin) {
+                        NavNode n = makeNavNodeFromPidl(reinterpret_cast<PCIDLIST_ABSOLUTE>(child), false, false);
+                        if (!n.label.empty()) {
+                            // Ensure This PC, Linux, Libraries, Network always show expand chevrons.
+                            if (parse.find("{20D04FE0-3AEA-1069-A2D8-08002B30309D}") != std::string::npos ||
+                                parse.find("{B2B4A4D1-2754-4140-A2EB-9A76D9D7CDC6}") != std::string::npos ||
+                                parse.find("{031E4825-7B94-4DC3-B131-E946B44C8DD5}") != std::string::npos ||
+                                parse.find("{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}") != std::string::npos) {
+                                n.hasChildren = true;
+                            }
+                            roots.push_back(std::move(n));
+                        }
+                    }
+                }
+                CoTaskMemFree(child);
+                child = nullptr;
+            }
+            enumerator->Release();
+        }
+        desktopFolder->Release();
+    }
+
+    return roots;
+}
+
+std::vector<NavNode> loadChildNavNodes(const NavNode& parent) {
+    ScopedComSta com;
+    std::vector<NavNode> children;
+
+    PIDLIST_ABSOLUTE parentPidl = nullptr;
+    if (!parent.opaqueId.empty()) {
+        parentPidl = deserializePidl(parent.opaqueId);
+    } else if (!parent.fsPath.empty()) {
+        SHParseDisplayName(parent.fsPath.c_str(), nullptr, &parentPidl, 0, nullptr);
+    }
+    if (parentPidl == nullptr) return children;
+
+    IShellFolder* desktopFolder = nullptr;
+    IShellFolder* targetFolder = nullptr;
+    if (SUCCEEDED(SHGetDesktopFolder(&desktopFolder)) && desktopFolder != nullptr) {
+        if (ILIsEmpty(parentPidl)) {
+            targetFolder = desktopFolder;
+            targetFolder->AddRef();
+        } else {
+            desktopFolder->BindToObject(parentPidl, nullptr, IID_PPV_ARGS(&targetFolder));
+        }
+        desktopFolder->Release();
+    }
+
+    if (targetFolder != nullptr) {
+        IEnumIDList* enumerator = nullptr;
+        if (SUCCEEDED(targetFolder->EnumObjects(nullptr, SHCONTF_FOLDERS, &enumerator)) && enumerator != nullptr) {
+            PITEMID_CHILD child = nullptr;
+            ULONG fetched = 0;
+            while (enumerator->Next(1, &child, &fetched) == S_OK && fetched == 1 && child != nullptr) {
+                SFGAOF attrs = SFGAO_FOLDER | SFGAO_STREAM | SFGAO_HIDDEN;
+                targetFolder->GetAttributesOf(1, const_cast<PCUITEMID_CHILD*>(&child), &attrs);
+                if ((attrs & SFGAO_FOLDER) != 0 && (attrs & SFGAO_STREAM) == 0 && (attrs & SFGAO_HIDDEN) == 0) {
+                    PIDLIST_ABSOLUTE fullChild = ILCombine(parentPidl, child);
+                    if (fullChild != nullptr) {
+                        NavNode n = makeNavNodeFromPidl(fullChild, parent.isHomeRoot, false);
+                        if (!n.label.empty()) {
+                            children.push_back(std::move(n));
+                        }
+                        CoTaskMemFree(fullChild);
+                    }
+                }
+                CoTaskMemFree(child);
+                child = nullptr;
+            }
+            enumerator->Release();
+        }
+        targetFolder->Release();
+    }
+
+    CoTaskMemFree(parentPidl);
+    return children;
+}
+
+bool activateVirtualNavNode(const NavNode& node) {
+    ScopedComSta com;
+    if (!node.opaqueId.empty()) {
+        PIDLIST_ABSOLUTE pidl = deserializePidl(node.opaqueId);
+        if (pidl != nullptr) {
+            SHELLEXECUTEINFOW sei{};
+            sei.cbSize = sizeof(sei);
+            sei.fMask = SEE_MASK_IDLIST;
+            sei.lpVerb = L"open";
+            sei.lpIDList = pidl;
+            sei.nShow = SW_SHOWNORMAL;
+            const BOOL ok = ShellExecuteExW(&sei);
+            CoTaskMemFree(pidl);
+            return ok != FALSE;
+        }
+    }
+    if (!node.fsPath.empty()) {
+        return openFileWithDefaultApp(node.fsPath);
+    }
+    return false;
 }
 
 std::optional<std::filesystem::path> pickFolderDialog(
@@ -1830,6 +2362,7 @@ struct WindowHost::Impl {
     SlotData slots[2];
     int currentActiveSlot = 0;
     bool shown = false;
+    bool windowFocused = true;
 
     HWND ownerHwnd = nullptr;
     HICON appIconBig = nullptr;
@@ -1838,11 +2371,24 @@ struct WindowHost::Impl {
     bool thumbDragTracking = false;
     POINT thumbDragStart{};
 
-    // Cursor auto-hide state.
+    // Cursor auto-hide & shape state.
     POINT lastCursorPos{};
     std::chrono::steady_clock::time_point lastCursorMoveTime{};
     bool cursorHidden = false;
     bool contextMenuOpen = false;
+    CursorShape cursorShape = CursorShape::Arrow;
+
+    static HCURSOR cursorHandleForShape(const CursorShape shape) {
+        switch (shape) {
+            case CursorShape::Hand:
+                return LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_HAND));
+            case CursorShape::ResizeEW:
+                return LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_SIZEWE));
+            case CursorShape::Arrow:
+            default:
+                return LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_ARROW));
+        }
+    }
 
     // Modeless metadata window state.
     HWND infoHwnd = nullptr;
@@ -2078,6 +2624,19 @@ struct WindowHost::Impl {
     if (msg == WM_DISPLAYCHANGE && gActiveHost != nullptr && gActiveHost->cb.onDisplayChanged) {
         gActiveHost->cb.onDisplayChanged();
     }
+    if ((msg == WM_SETTINGCHANGE || msg == WM_DWMCOLORIZATIONCOLORCHANGED || msg == WM_THEMECHANGED) &&
+        gActiveHost != nullptr && gActiveHost->cb.onThemeChanged) {
+        gActiveHost->cb.onThemeChanged();
+    }
+    if (msg == WM_ACTIVATE && gActiveHost != nullptr) {
+        const bool nowFocused = (LOWORD(wParam) != WA_INACTIVE);
+        if (nowFocused != gActiveHost->windowFocused) {
+            gActiveHost->windowFocused = nowFocused;
+            if (gActiveHost->cb.onFocusChanged) {
+                gActiveHost->cb.onFocusChanged(nowFocused);
+            }
+        }
+    }
     if (msg == WM_CLOSE && transferActive) {
         if (gActiveHost->progressHwnd != nullptr) {
             SetForegroundWindow(gActiveHost->progressHwnd);
@@ -2092,9 +2651,29 @@ struct WindowHost::Impl {
         }
         const int x = static_cast<int>(static_cast<short>(LOWORD(lParam)));
         const int y = static_cast<int>(static_cast<short>(HIWORD(lParam)));
+
+        if (thumbMode && gActiveHost->cb.hitTestExplorerChrome) {
+            POINT clientPt{x, y};
+            if (ScreenToClient(hwnd, &clientPt)) {
+                const ChromeHit hit = gActiveHost->cb.hitTestExplorerChrome(clientPt.x, clientPt.y);
+                switch (hit) {
+                    case ChromeHit::Caption: return HTCAPTION;
+                    case ChromeHit::ResizeLeft: return HTLEFT;
+                    case ChromeHit::ResizeRight: return HTRIGHT;
+                    case ChromeHit::ResizeTop: return HTTOP;
+                    case ChromeHit::ResizeBottom: return HTBOTTOM;
+                    case ChromeHit::ResizeTopLeft: return HTTOPLEFT;
+                    case ChromeHit::ResizeTopRight: return HTTOPRIGHT;
+                    case ChromeHit::ResizeBottomLeft: return HTBOTTOMLEFT;
+                    case ChromeHit::ResizeBottomRight: return HTBOTTOMRIGHT;
+                    default: return HTCLIENT;
+                }
+            }
+            return HTCLIENT;
+        }
+
         RECT rect{};
         GetWindowRect(hwnd, &rect);
-
         const bool onLeft = x >= rect.left && x < rect.left + RESIZE_BORDER_PX;
         const bool onRight = x < rect.right && x >= rect.right - RESIZE_BORDER_PX;
         const bool onTop = y >= rect.top && y < rect.top + RESIZE_BORDER_PX;
@@ -2121,6 +2700,27 @@ struct WindowHost::Impl {
         }
         return HTCAPTION;
     }
+    if (msg == WM_NCLBUTTONDOWN) {
+        WPARAM wmsz = 0;
+        switch (wParam) {
+            case HTLEFT:        wmsz = WMSZ_LEFT; break;
+            case HTRIGHT:       wmsz = WMSZ_RIGHT; break;
+            case HTTOP:         wmsz = WMSZ_TOP; break;
+            case HTBOTTOM:      wmsz = WMSZ_BOTTOM; break;
+            case HTTOPLEFT:     wmsz = WMSZ_TOPLEFT; break;
+            case HTTOPRIGHT:    wmsz = WMSZ_TOPRIGHT; break;
+            case HTBOTTOMLEFT:  wmsz = WMSZ_BOTTOMLEFT; break;
+            case HTBOTTOMRIGHT: wmsz = WMSZ_BOTTOMRIGHT; break;
+            default: break;
+        }
+        if (wmsz != 0) {
+            if (gActiveHost != nullptr) {
+                gActiveHost->resetCursorIdle(gActiveHost->currentActiveSlot, true);
+            }
+            SendMessageW(hwnd, WM_SYSCOMMAND, SC_SIZE | wmsz, lParam);
+            return 0;
+        }
+    }
     if ((msg == WM_MOUSEMOVE || msg == WM_NCMOUSEMOVE) && gActiveHost != nullptr) {
         POINT pt{};
         GetCursorPos(&pt);
@@ -2134,15 +2734,39 @@ struct WindowHost::Impl {
          msg == WM_RBUTTONDOWN || msg == WM_NCRBUTTONDOWN) && gActiveHost != nullptr) {
         gActiveHost->resetCursorIdle(gActiveHost->currentActiveSlot, true);
     }
-    if (msg == WM_SETCURSOR && gActiveHost != nullptr &&
-        gActiveHost->cursorHidden && !thumbMode && !gActiveHost->contextMenuOpen) {
+    if (msg == WM_SETCURSOR && gActiveHost != nullptr && !gActiveHost->contextMenuOpen) {
         const WORD hit = LOWORD(lParam);
-        if (hit == HTCLIENT || hit == HTCAPTION) {
-            SetCursor(nullptr);
+        switch (hit) {
+            case HTLEFT:
+            case HTRIGHT:
+                SetCursor(LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_SIZEWE)));
+                return TRUE;
+            case HTTOP:
+            case HTBOTTOM:
+                SetCursor(LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_SIZENS)));
+                return TRUE;
+            case HTTOPLEFT:
+            case HTBOTTOMRIGHT:
+                SetCursor(LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_SIZENWSE)));
+                return TRUE;
+            case HTTOPRIGHT:
+            case HTBOTTOMLEFT:
+                SetCursor(LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_SIZENESW)));
+                return TRUE;
+            default:
+                break;
+        }
+        if (gActiveHost->cursorHidden && !thumbMode) {
+            if (hit == HTCLIENT || hit == HTCAPTION) {
+                SetCursor(nullptr);
+                return TRUE;
+            }
+        } else if (hit == HTCLIENT && thumbMode) {
+            SetCursor(Impl::cursorHandleForShape(gActiveHost->cursorShape));
             return TRUE;
         }
     }
-    if (msg == WM_LBUTTONDOWN && thumbMode) {
+    if (msg == WM_LBUTTONDOWN && thumbMode && !gActiveHost->cb.hitTestExplorerChrome) {
         gActiveHost->thumbDragTracking = true;
         gActiveHost->thumbDragStart = {
                 static_cast<int>(static_cast<short>(LOWORD(lParam))),
@@ -2167,25 +2791,42 @@ struct WindowHost::Impl {
         gActiveHost->thumbDragTracking = false;
     }
     if ((msg == WM_XBUTTONDOWN || msg == WM_NCXBUTTONDOWN) && gActiveHost != nullptr && !transferActive) {
-        if (GET_XBUTTON_WPARAM(wParam) == XBUTTON1) {
+        const WORD btn = GET_XBUTTON_WPARAM(wParam);
+        if (btn == XBUTTON1 || btn == XBUTTON2) {
             return TRUE;
         }
     }
     if ((msg == WM_XBUTTONUP || msg == WM_NCXBUTTONUP) && gActiveHost != nullptr && !transferActive) {
-        if (GET_XBUTTON_WPARAM(wParam) == XBUTTON1) {
+        const WORD btn = GET_XBUTTON_WPARAM(wParam);
+        if (btn == XBUTTON1) {
             if (gActiveHost->cb.onParentFolderRequested) gActiveHost->cb.onParentFolderRequested();
+            return TRUE;
+        }
+        if (btn == XBUTTON2) {
+            if (gActiveHost->cb.onForwardNavRequested) gActiveHost->cb.onForwardNavRequested();
             return TRUE;
         }
     }
     if (msg == WM_APPCOMMAND && gActiveHost != nullptr && !transferActive) {
-        if (GET_APPCOMMAND_LPARAM(lParam) == APPCOMMAND_BROWSER_BACKWARD) {
+        const WORD cmd = GET_APPCOMMAND_LPARAM(lParam);
+        if (cmd == APPCOMMAND_BROWSER_BACKWARD) {
             if (gActiveHost->cb.onParentFolderRequested) gActiveHost->cb.onParentFolderRequested();
             return TRUE;
         }
+        if (cmd == APPCOMMAND_BROWSER_FORWARD) {
+            if (gActiveHost->cb.onForwardNavRequested) gActiveHost->cb.onForwardNavRequested();
+            return TRUE;
+        }
     }
-    if (msg == WM_KEYDOWN && wParam == VK_BROWSER_BACK && gActiveHost != nullptr && !transferActive) {
-        if (gActiveHost->cb.onParentFolderRequested) gActiveHost->cb.onParentFolderRequested();
-        return 0;
+    if (msg == WM_KEYDOWN && gActiveHost != nullptr && !transferActive) {
+        if (wParam == VK_BROWSER_BACK) {
+            if (gActiveHost->cb.onParentFolderRequested) gActiveHost->cb.onParentFolderRequested();
+            return 0;
+        }
+        if (wParam == VK_BROWSER_FORWARD) {
+            if (gActiveHost->cb.onForwardNavRequested) gActiveHost->cb.onForwardNavRequested();
+            return 0;
+        }
     }
     if (msg == WM_NCRBUTTONDOWN) {
         return 0;
@@ -2201,6 +2842,21 @@ struct WindowHost::Impl {
         }
         return 0;
     }
+    if (msg == WM_ENTERSIZEMOVE && gActiveHost != nullptr) {
+        SetTimer(hwnd, 0x51A3, 12, nullptr);
+    }
+    if (msg == WM_TIMER && wParam == 0x51A3 && gActiveHost != nullptr) {
+        if (gActiveHost->cb.onLiveResizeTick) {
+            gActiveHost->cb.onLiveResizeTick(false);
+        }
+        return 0;
+    }
+    if (msg == WM_EXITSIZEMOVE && gActiveHost != nullptr) {
+        KillTimer(hwnd, 0x51A3);
+        if (gActiveHost->cb.onLiveResizeTick) {
+            gActiveHost->cb.onLiveResizeTick(true);
+        }
+    }
     if (msg == WM_WINDOWPOSCHANGING) {
         auto* pos = reinterpret_cast<WINDOWPOS*>(lParam);
         pos->flags |= SWP_NOCOPYBITS;
@@ -2212,6 +2868,9 @@ struct WindowHost::Impl {
         return 0;
     }
     if (msg == WM_NCLBUTTONDBLCLK) {
+        if (wParam == HTCAPTION && thumbMode && gActiveHost != nullptr && gActiveHost->cb.onCaptionDoubleClick) {
+            gActiveHost->cb.onCaptionDoubleClick();
+        }
         return 0;
     }
     if (msg == WM_ERASEBKGND) {
@@ -2496,12 +3155,78 @@ void WindowHost::focusSlot(const int slotIndex) {
     }
 }
 
+void WindowHost::setRoundedCorners(const int slotIndex, const bool rounded) {
+    if (slotIndex < 0 || slotIndex >= 2) return;
+    HWND hwnd = impl_->slots[slotIndex].hwnd;
+    if (hwnd == nullptr || !IsWindow(hwnd)) return;
+    const DWORD pref = rounded ? DWMWCP_ROUND : DWMWCP_DONOTROUND;
+    DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &pref, sizeof(pref));
+}
+
+void WindowHost::minimizeWindow() {
+    if (impl_->ownerHwnd != nullptr && IsWindow(impl_->ownerHwnd)) {
+        ShowWindow(impl_->ownerHwnd, SW_MINIMIZE);
+    } else if (HWND hwnd = impl_->activeHwnd(); hwnd != nullptr && IsWindow(hwnd)) {
+        ShowWindow(hwnd, SW_MINIMIZE);
+    }
+}
+
+bool WindowHost::isWindowFocused() const {
+    return impl_->windowFocused;
+}
+
+float WindowHost::windowDpiScale(const int slotIndex) const {
+    HWND hwnd = (slotIndex >= 0 && slotIndex < 2) ? impl_->slots[slotIndex].hwnd : impl_->activeHwnd();
+    if (hwnd != nullptr && IsWindow(hwnd)) {
+        using GetDpiForWindowFn = UINT(WINAPI*)(HWND);
+        static auto getDpiFn = reinterpret_cast<GetDpiForWindowFn>(
+                GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow"));
+        if (getDpiFn != nullptr) {
+            const UINT dpi = getDpiFn(hwnd);
+            if (dpi >= 96 && dpi <= 480) {
+                return static_cast<float>(dpi) / 96.0f;
+            }
+        }
+    }
+    return 1.0f;
+}
+
+Rect WindowHost::monitorWorkAreaForSlot(const int slotIndex) const {
+    Rect out{0, 0, 1920, 1080};
+    HWND hwnd = (slotIndex >= 0 && slotIndex < 2) ? impl_->slots[slotIndex].hwnd : impl_->activeHwnd();
+    HMONITOR mon = (hwnd != nullptr && IsWindow(hwnd))
+            ? MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
+            : MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (mon != nullptr && GetMonitorInfoW(mon, &mi)) {
+        out.x = mi.rcWork.left;
+        out.y = mi.rcWork.top;
+        out.width = mi.rcWork.right - mi.rcWork.left;
+        out.height = mi.rcWork.bottom - mi.rcWork.top;
+    }
+    return out;
+}
+
 int WindowHost::doubleClickTimeMs() const {
     return static_cast<int>(GetDoubleClickTime());
 }
 
 void WindowHost::setContextMenuOpen(const bool open) {
     impl_->contextMenuOpen = open;
+}
+
+void WindowHost::setCursorShape(const int activeSlot, const CursorShape shape) {
+    if (impl_->cursorShape == shape) return;
+    impl_->cursorShape = shape;
+    if (impl_->cursorHidden || impl_->contextMenuOpen) return;
+    HWND hwnd = (activeSlot >= 0 && activeSlot < 2) ? impl_->slots[activeSlot].hwnd : impl_->activeHwnd();
+    if (hwnd != nullptr && IsWindow(hwnd)) {
+        POINT pt{};
+        if (GetCursorPos(&pt) && WindowFromPoint(pt) == hwnd) {
+            SetCursor(Impl::cursorHandleForShape(shape));
+        }
+    }
 }
 
 void WindowHost::resetCursorIdle(const int activeSlot, const bool unhide) {
@@ -2579,6 +3304,10 @@ MenuAction WindowHost::showContextMenu(
     const UINT checkDupFlags = MF_STRING | (s.canCheckDuplicates ? MF_ENABLED : MF_GRAYED);
     const UINT thumbFlags = MF_STRING | (s.hasThumbItems ? MF_ENABLED : MF_GRAYED) |
             (s.thumbnailMode ? MF_CHECKED : MF_UNCHECKED);
+    const UINT minimalFlags = MF_STRING | (s.thumbnailMode ? MF_ENABLED : MF_GRAYED) |
+            (s.thumbnailMode && s.minimalMode ? MF_CHECKED : MF_UNCHECKED);
+    const UINT filenamesFlags = MF_STRING | (s.thumbnailMode ? MF_ENABLED : MF_GRAYED) |
+            (s.thumbnailMode && s.showFilenames ? MF_CHECKED : MF_UNCHECKED);
     const UINT parentFlags = MF_STRING | (s.hasParentFolder ? MF_ENABLED : MF_GRAYED);
     const UINT blackBgFlags = MF_STRING | (s.blackBackgroundEnabled ? MF_ENABLED : MF_GRAYED) |
             (s.blackBackgroundChecked ? MF_CHECKED : MF_UNCHECKED);
@@ -2603,9 +3332,9 @@ MenuAction WindowHost::showContextMenu(
     AppendMenuW(menu, itemFlags, CMD_COPY_PATH, L"Copy Path\tCtrl+Shift+C");
     AppendMenuW(menu, fileFlags, CMD_COPY_IMAGE, L"Copy Image\tCtrl+C");
     AppendMenuW(menu, itemFlags, CMD_OPEN_FOLDER, L"Open Folder");
-    AppendMenuW(menu, fileFlags, CMD_RENAME, L"Rename...\tF2");
+    AppendMenuW(menu, itemFlags, CMD_RENAME, L"Rename...\tF2");
     AppendMenuW(menu, infoFlags, CMD_IMAGE_INFO, L"Image Info\tI");
-    AppendMenuW(menu, fileFlags, CMD_DELETE, L"Delete\tD");
+    AppendMenuW(menu, itemFlags, CMD_DELETE, L"Delete\tD");
     AppendMenuW(menu, checkDupFlags, CMD_CHECK_DUPLICATES, L"Check for Duplicates");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, favFlags, CMD_TOGGLE_FAVORITE, L"Favorite\tSpace");
@@ -2615,6 +3344,8 @@ MenuAction WindowHost::showContextMenu(
     AppendMenuW(menu, folderFavFlags, CMD_MOVE_FAVORITES, L"Move Favorites\tM");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, thumbFlags, CMD_THUMBNAILS, L"Thumbnails\tT");
+    AppendMenuW(menu, minimalFlags, CMD_TOGGLE_MINIMAL_MODE, L"Minimal Mode\tN");
+    AppendMenuW(menu, filenamesFlags, CMD_TOGGLE_FILENAMES, L"Show Filenames\tC");
     AppendMenuW(menu, parentFlags, CMD_PARENT_FOLDER, L"Parent Folder\tBackspace");
     if (HMENU sizeMenu = CreatePopupMenu()) {
         AppendMenuW(sizeMenu, MF_STRING, CMD_SIZE_FIT80, L"Fit 80%");
@@ -2697,6 +3428,8 @@ MenuAction WindowHost::showContextMenu(
         case CMD_FAVORITES_FILTER: return MenuAction::FavoritesFilter;
         case CMD_MOVE_FAVORITES: return MenuAction::MoveFavorites;
         case CMD_THUMBNAILS: return MenuAction::Thumbnails;
+        case CMD_TOGGLE_MINIMAL_MODE: return MenuAction::ToggleMinimalMode;
+        case CMD_TOGGLE_FILENAMES: return MenuAction::ToggleFilenames;
         case CMD_PARENT_FOLDER: return MenuAction::ParentFolder;
         case CMD_SIZE_FIT80: return MenuAction::SizeFit80;
         case CMD_SIZE_FULLSCREEN: return MenuAction::SizeFullscreen;

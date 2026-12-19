@@ -52,6 +52,9 @@ public:
     // Snapshot of visible subdirectories in the active sort order (waits if scan is still running).
     std::vector<std::filesystem::path> allDirectories();
 
+    // Snapshot of visible non-image files in the active sort order (waits if scan is still running).
+    std::vector<std::filesystem::path> allOtherFiles();
+
     // Current selected index in the folder (waits if scan is still running).
     size_t currentIndex();
 
@@ -107,6 +110,7 @@ private:
     std::filesystem::path directory_;
     std::vector<Entry> entries_;
     std::vector<Entry> directories_;
+    std::vector<Entry> otherFiles_;
     FolderSortOrder sortOrder_ = FolderSortOrder::LastModified;
     size_t currentIndex_ = 0;
     bool ready_ = true;

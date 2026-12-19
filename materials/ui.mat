@@ -1,0 +1,93 @@
+// Single-draw-call cross-platform 2D UI shader for Explorer chrome, custom borders,
+// rounded tabs/pills, antialiased font atlas glyphs, and RGBA Shell icon arrays.
+//
+// Per-vertex encoding:
+//   color    : sRGB color + alpha (0..1)
+//   uv0      : texture UV (modes 1 & 2) OR pixel coordinate relative to rect center (mode 0)
+//   uv1.x    : mode (0 = rounded/solid rect, 1 = font atlas alpha mask, 2 = icon array RGBA)
+//   uv1.y    : icon array layer (mode 2)
+//   custom0  : (halfW, halfH, cornerRadiusPx, borderStrokePx) for mode 0 (stroke == 0 -> filled)
+material {
+    name : ui,
+    shadingModel : unlit,
+    blending : transparent,
+    culling : none,
+    depthWrite : false,
+    depthCulling : false,
+    flipUV : false,
+    requires : [ color, uv0, uv1, custom0 ],
+    variables : [
+        { name : rectMeta, precision : high }
+    ],
+    parameters : [
+        { type : sampler2d, name : fontAtlas },
+        { type : sampler2dArray, name : iconAtlas }
+    ]
+}
+
+vertex {
+    void materialVertex(inout MaterialVertexInputs material) {
+        material.rectMeta = getCustom0();
+    }
+}
+
+fragment {
+    float sdRoundedBox(vec2 p, vec2 b, float r) {
+        vec2 q = abs(p) - b + vec2(r);
+        return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
+    }
+
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        vec4 col = getColor();
+        vec2 uv0 = getUV0();
+        vec2 uv1 = getUV1();
+        float mode = uv1.x;
+
+        if (mode < 0.5) {
+            // Mode 0: Solid / SDF rounded rectangle, crisp rounded border stroke (meta.w > 0),
+            // or silky SDF fuzzy drop shadow (meta.w < 0, blur radius = -meta.w pixels).
+            vec4 meta = variable_rectMeta;
+            float alpha = col.a;
+            if (meta.z > 0.01 || abs(meta.w) > 0.01) {
+                float r = min(meta.z, min(meta.x, meta.y));
+                float d = sdRoundedBox(uv0, meta.xy, r);
+                if (meta.w > 0.01) {
+                    // Inner border stroke of width meta.w along the inside of the box edge.
+                    float outerCov = 1.0 - smoothstep(-0.5, 0.5, d);
+                    float innerCov = 1.0 - smoothstep(-0.5, 0.5, d + meta.w);
+                    alpha *= clamp(outerCov - innerCov, 0.0, 1.0);
+                } else if (meta.w < -0.01) {
+                    // Smooth fuzzy drop shadow: fades smoothly from d <= 0 out to d = -meta.w.
+                    float blur = -meta.w;
+                    float t = clamp(1.0 - (max(d, 0.0) / blur), 0.0, 1.0);
+                    alpha *= t * t * t;
+                } else {
+                    alpha *= (1.0 - smoothstep(-0.5, 0.5, d));
+                }
+            }
+            if (alpha <= 0.002) {
+                discard;
+            }
+            material.baseColor = vec4(col.rgb * alpha, alpha);
+        } else if (mode < 1.5) {
+            // Mode 1: Antialiased font atlas glyph (alpha stored in red channel).
+            float cov = texture(materialParams_fontAtlas, uv0).r;
+            float alpha = cov * col.a;
+            if (alpha <= 0.002) {
+                discard;
+            }
+            material.baseColor = vec4(col.rgb * alpha, alpha);
+        } else {
+            // Mode 2: RGBA icon texture array (native OS Shell icons).
+            float layer = floor(uv1.y + 0.5);
+            vec4 texel = texture(materialParams_iconAtlas, vec3(uv0, layer));
+            float alpha = texel.a * col.a;
+            if (alpha <= 0.002) {
+                discard;
+            }
+            vec3 rgb = texel.rgb * col.rgb;
+            material.baseColor = vec4(rgb * alpha, alpha);
+        }
+    }
+}

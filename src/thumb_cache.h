@@ -17,6 +17,8 @@ struct CompletedThumb {
     int width = 0;
     int height = 0;
     std::vector<uint8_t> rgba;
+    bool bottomIsLight = false;
+    bool isFullFrameThumb = false;
     bool failed = false;
 };
 
@@ -42,6 +44,9 @@ public:
 
     // Cancels pending/buffered thumbnail work for the active folder (e.g. when leaving Thumbnail View).
     void clearPending();
+
+    // Sets the grid backdrop sRGB color used when computing bottom-strip contrast for transparent icons.
+    void setBackdropRgb(uint8_t r, uint8_t g, uint8_t b);
 
     // Replaces the pending work queue with prioritized file indices (visible cells first).
     void setPriorityQueue(uint64_t folderGeneration, const std::vector<size_t>& indices);
@@ -69,6 +74,7 @@ private:
     std::atomic<bool> stoppingAtomic_{false};
     std::atomic<uint64_t> activeGen_{0};
     std::atomic<uint64_t> workToken_{0};
+    std::atomic<uint32_t> backdropRgb_{0x00171717u};
 
     uint64_t folderGeneration_ = 0;
     std::vector<std::filesystem::path> files_;

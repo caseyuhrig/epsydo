@@ -138,8 +138,8 @@ void FolderIndex::cancelAndJoinWorker() {
 
 bool FolderIndex::isSupportedImageExtension(const std::filesystem::path& filePath) {
     const std::string ext = lowerAsciiString(pathToUtf8(filePath.extension()));
-    static constexpr std::array<std::string_view, 13> SUPPORTED = {
-            ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tga", ".gif",
+    static constexpr std::array<std::string_view, 14> SUPPORTED = {
+            ".png", ".jpg", ".jpeg", ".jfif", ".webp", ".bmp", ".tga", ".gif",
             ".psd", ".hdr", ".pic", ".pnm", ".pgm", ".ppm",
     };
     return std::find(SUPPORTED.begin(), SUPPORTED.end(), ext) != SUPPORTED.end();
@@ -184,6 +184,7 @@ void FolderIndex::setSortOrder(
 
     sortOrder_ = order;
     sortEntries(directories_, sortOrder_);
+    sortEntries(otherFiles_, sortOrder_);
     if (entries_.empty()) {
         currentIndex_ = 0;
         return;
@@ -244,6 +245,7 @@ void FolderIndex::startScan(
         directory_ = dir;
         entries_.clear();
         directories_.clear();
+        otherFiles_.clear();
         currentIndex_ = 0;
         ready_ = false;
         initialOrder = sortOrder_;
@@ -253,6 +255,7 @@ void FolderIndex::startScan(
         platform::setCurrentThreadLowPriority();
         std::vector<Entry> found;
         std::vector<Entry> foundDirs;
+        std::vector<Entry> foundOther;
 
         std::error_code ec;
         std::filesystem::directory_iterator it(
@@ -272,12 +275,18 @@ void FolderIndex::startScan(
                     const auto writeTime = entry.last_write_time(timeEc);
                     foundDirs.push_back({entryPath, pathToUtf8(entryPath.filename()), writeTime, !timeEc});
                 }
-            } else if (isSupportedImageExtension(entryPath)) {
+            } else {
                 std::error_code typeEc;
                 if (entry.is_regular_file(typeEc) && !typeEc) {
-                    std::error_code timeEc;
-                    const auto writeTime = entry.last_write_time(timeEc);
-                    found.push_back({entryPath, pathToUtf8(entryPath.filename()), writeTime, !timeEc});
+                    if (isSupportedImageExtension(entryPath)) {
+                        std::error_code timeEc;
+                        const auto writeTime = entry.last_write_time(timeEc);
+                        found.push_back({entryPath, pathToUtf8(entryPath.filename()), writeTime, !timeEc});
+                    } else if (!platform::isHiddenFile(entryPath)) {
+                        std::error_code timeEc;
+                        const auto writeTime = entry.last_write_time(timeEc);
+                        foundOther.push_back({entryPath, pathToUtf8(entryPath.filename()), writeTime, !timeEc});
+                    }
                 }
             }
             it.increment(ec);
@@ -304,12 +313,14 @@ void FolderIndex::startScan(
 
         sortEntries(found, initialOrder);
         sortEntries(foundDirs, initialOrder);
+        sortEntries(foundOther, initialOrder);
 
         {
             const std::lock_guard<std::mutex> lock(mutex_);
             if (sortOrder_ != initialOrder) {
                 sortEntries(found, sortOrder_);
                 sortEntries(foundDirs, sortOrder_);
+                sortEntries(foundOther, sortOrder_);
             }
             size_t activeIndex = 0;
             if (focusFile.has_value()) {
@@ -322,6 +333,7 @@ void FolderIndex::startScan(
             }
             entries_ = std::move(found);
             directories_ = std::move(foundDirs);
+            otherFiles_ = std::move(foundOther);
             currentIndex_ = activeIndex;
             ready_ = true;
         }
@@ -367,6 +379,18 @@ std::vector<std::filesystem::path> FolderIndex::allDirectories() {
     std::vector<std::filesystem::path> paths;
     paths.reserve(directories_.size());
     for (const Entry& entry : directories_) {
+        paths.push_back(entry.path);
+    }
+    return paths;
+}
+
+std::vector<std::filesystem::path> FolderIndex::allOtherFiles() {
+    std::unique_lock<std::mutex> lock(mutex_);
+    readyCv_.wait(lock, [this]() { return ready_ || stopping_; });
+    if (stopping_) return {};
+    std::vector<std::filesystem::path> paths;
+    paths.reserve(otherFiles_.size());
+    for (const Entry& entry : otherFiles_) {
         paths.push_back(entry.path);
     }
     return paths;
