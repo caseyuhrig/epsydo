@@ -878,6 +878,21 @@ struct ThumbGpuSlot {
     uint64_t lastUsedTick = 0;
 };
 
+struct ThumbTileBox {
+    float x = 0.0f;
+    float y = 0.0f;   // Content-space top Y (>= 0)
+    float w = 1.0f;
+    float h = 1.0f;
+    int row = 0;
+};
+
+struct ThumbRowSpan {
+    size_t startIdx = 0;
+    size_t endIdx = 0;
+    float y0 = 0.0f;
+    float y1 = 0.0f;
+};
+
 struct ThumbGridMetrics {
     int fbWidth = 1;
     int fbHeight = 1;
@@ -892,6 +907,73 @@ struct ThumbGridMetrics {
     int stepY = 1;
     int gridLeft = 0;
     double maxScrollY = 0.0;
+    bool galleryMode = false;
+    std::vector<ThumbTileBox> tiles;
+    std::vector<ThumbRowSpan> rowSpans;
+
+    ThumbTileBox tileAt(const size_t idx, const int cellSize, const int pad) const {
+        if (galleryMode && idx < tiles.size()) {
+            return tiles[idx];
+        }
+        const int row = static_cast<int>(idx / static_cast<size_t>(std::max(1, cols)));
+        const int col = static_cast<int>(idx % static_cast<size_t>(std::max(1, cols)));
+        return {
+            static_cast<float>(gridLeft + col * stepX),
+            static_cast<float>(pad + row * stepY),
+            static_cast<float>(cellSize),
+            static_cast<float>(cellSize),
+            row
+        };
+    }
+
+    int rowForIndex(const size_t idx) const {
+        if (galleryMode && idx < tiles.size()) {
+            return tiles[idx].row;
+        }
+        return static_cast<int>(idx / static_cast<size_t>(std::max(1, cols)));
+    }
+
+    void rowRange(const int row, const size_t totalFiles, size_t& outStart, size_t& outEnd) const {
+        if (galleryMode) {
+            if (row >= 0 && static_cast<size_t>(row) < rowSpans.size()) {
+                outStart = rowSpans[static_cast<size_t>(row)].startIdx;
+                outEnd = std::min(totalFiles, rowSpans[static_cast<size_t>(row)].endIdx);
+                return;
+            }
+            outStart = 0;
+            outEnd = 0;
+            return;
+        }
+        outStart = static_cast<size_t>(std::max(0, row)) * static_cast<size_t>(std::max(1, cols));
+        outEnd = std::min(totalFiles, outStart + static_cast<size_t>(std::max(1, cols)));
+    }
+
+    void visibleRowRange(const double scrollY, const int pad, int& outFirst, int& outLast) const {
+        if (rows <= 0) {
+            outFirst = 0;
+            outLast = -1;
+            return;
+        }
+        if (galleryMode && !rowSpans.empty()) {
+            const float viewTop = static_cast<float>(scrollY);
+            const float viewBot = static_cast<float>(scrollY) + static_cast<float>(gridH);
+            auto itFirst = std::lower_bound(
+                    rowSpans.begin(), rowSpans.end(), viewTop,
+                    [](const ThumbRowSpan& s, const float y) { return s.y1 < y; });
+            const int first = (itFirst == rowSpans.end())
+                    ? std::max(0, rows - 1)
+                    : static_cast<int>(std::distance(rowSpans.begin(), itFirst));
+            int last = first;
+            while (last + 1 < rows && rowSpans[static_cast<size_t>(last + 1)].y0 <= viewBot) {
+                last++;
+            }
+            outFirst = std::clamp(first, 0, rows - 1);
+            outLast = std::clamp(last, outFirst, rows - 1);
+            return;
+        }
+        outFirst = std::clamp(static_cast<int>((scrollY - pad) / std::max(1, stepY)), 0, rows - 1);
+        outLast = std::clamp(static_cast<int>((scrollY + gridH - pad) / std::max(1, stepY)), outFirst, rows - 1);
+    }
 };
 
 struct ExplorerTab {
@@ -936,6 +1018,7 @@ struct PendingTearOff {
     int navPaneWidthDip = 232;
     bool chromeVisible = true;
     bool captionsVisible = true;
+    bool galleryMode = false;
     FolderSortOrder sortOrder = FolderSortOrder::LastModified;
 };
 
@@ -967,6 +1050,7 @@ struct SharedRuntime {
     int defaultFolderIconLayer = -1;
     std::vector<NavTreeItem> templateNavRoots;
     bool navInitialized = false;
+    std::unordered_map<std::string, float> aspectRatioCache;
 
     std::vector<std::unique_ptr<ViewerApp>> windows;
     std::unique_ptr<ViewerApp> spareWindow;
@@ -1237,6 +1321,23 @@ struct ViewerApp {
     bool launchedIntoExplorer = false;
     bool explorerChromeVisible = true;
     bool thumbCaptionsVisible = true;
+    bool thumbGalleryMode = false;
+    ExplorerDropdownKind openDropdown = ExplorerDropdownKind::None;
+    std::vector<float> thumbAspectRatios;
+    uint64_t thumbAspectGen = 0;
+    mutable ThumbGridMetrics cachedGalleryMetrics;
+    mutable bool cachedGalleryValid = false;
+    mutable int cachedGalleryFbW = 0;
+    mutable int cachedGalleryFbH = 0;
+    mutable int cachedGalleryGridX = 0;
+    mutable int cachedGalleryGridW = 0;
+    mutable int cachedGalleryGridH = 0;
+    mutable int cachedGalleryCellSize = 0;
+    mutable bool cachedGalleryChrome = true;
+    mutable uint64_t cachedGalleryFolderGen = 0;
+    mutable uint64_t cachedGalleryAspectGen = 0;
+    mutable size_t cachedGalleryFileCount = 0;
+    mutable size_t cachedGalleryDirCount = 0;
     bool explorerMaximized = false;
     bool explorerFocused = true;
     WindowRect explorerSavedRect{};
@@ -1299,6 +1400,7 @@ struct ViewerApp {
     // Pending Explorer actions.
     bool toggleExplorerChromeRequested = false;
     bool toggleCaptionsRequested = false;
+    bool toggleGalleryModeRequested = false;
     bool newTabRequested = false;
     bool closeTabRequested = false;
     int cycleTabDelta = 0;
@@ -1485,6 +1587,7 @@ struct ViewerApp {
         s.hudPinned = hudPinned;
         s.explorerChromeVisible = explorerChromeVisible;
         s.thumbCaptionsVisible = thumbCaptionsVisible;
+        s.thumbGalleryMode = thumbGalleryMode;
         s.navPaneWidthDip = navPaneWidthDip;
         SettingsStore::save(s);
     }
@@ -1703,7 +1806,6 @@ struct ViewerApp {
         std::ptrdiff_t next = (static_cast<std::ptrdiff_t>(animFrameIndex) + delta) % count;
         if (next < 0) next += count;
         uploadAnimationFrame(static_cast<size_t>(next));
-        showToast("Frame " + std::to_string(next + 1) + " of " + std::to_string(count), "", ModalTone::Info);
     }
 
     void activeImageViewportSize(const int fbWidth, const int fbHeight, int& vpLeft, int& vpTop, int& vpW, int& vpH) const {
@@ -1806,7 +1908,6 @@ struct ViewerApp {
         }
         updateSlotLayout(active(), fbW, fbH);
         needsRender = true;
-        showToast("Zoom " + std::to_string(static_cast<int>(std::lround(zoomLevel * 100.0))) + "%", "", ModalTone::Info);
     }
 
     void resetZoom() {
@@ -1817,10 +1918,9 @@ struct ViewerApp {
         panningImage = false;
         updateSlotLayout(active(), active().viewportWidth, active().viewportHeight);
         needsRender = true;
-        showToast("Zoom 100%", "Reset to default fit", ModalTone::Info);
     }
 
-    void applyTransformChange(const std::string& toastMsg, const bool dimsChanged) {
+    void applyTransformChange(const std::string&, const bool dimsChanged) {
         if (thumbnailMode || showingEmptyMessage || !hasLoadedImage || activeWindow() == nullptr) return;
         if (dimsChanged) {
             zoomLevel = 1.0;
@@ -1844,7 +1944,6 @@ struct ViewerApp {
             updateSlotLayout(active(), active().viewportWidth, active().viewportHeight);
             needsRender = true;
         }
-        showToast(toastMsg, "", ModalTone::Info);
     }
 
     void rotateImage(const int deltaQuad) {
@@ -1877,7 +1976,6 @@ struct ViewerApp {
         thumbGridDirty = true;
         starDirty = true;
         needsRender = true;
-        showToast("Thumbnail Size", std::to_string(thumbLayout.cellSize) + " px", ModalTone::Info);
     }
 
     void toggleFavoritesFilter() {
@@ -1913,7 +2011,6 @@ struct ViewerApp {
             thumbGridDirty = true;
             starDirty = true;
             needsRender = true;
-            showToast("Showing All Files", "Favorites filter turned off", ModalTone::Info);
         }
     }
 
@@ -2001,9 +2098,6 @@ struct ViewerApp {
         hudPinned = !hudPinned;
         saveSettings();
         needsRender = true;
-        if (!hudPinned) {
-            showToast("Status Overlay Off", "", ModalTone::Info);
-        }
     }
 
     bool isSelectedThumbRendering() const {
@@ -2355,7 +2449,6 @@ struct ViewerApp {
             swapToStandby(rect, std::nullopt);
         }
         saveSettings();
-        showToast("Black Background", blackBackground ? "Enabled" : "Disabled", ModalTone::Info);
         log(std::string("Black background: ") + (blackBackground ? "ON" : "OFF"));
     }
 
@@ -2472,6 +2565,50 @@ struct ViewerApp {
         applyExplorerRoundedCorners();
     }
 
+    void populateThumbAspectRatios(const bool probeUncachedImages = false) {
+        thumbAspectRatios.assign(thumbFiles.size(), 1.0f);
+        int probedCount = 0;
+        for (size_t i = 0; i < thumbFiles.size(); i++) {
+            if (isThumbDirectory(i)) {
+                thumbAspectRatios[i] = 1.0f;
+                continue;
+            }
+            if (const auto slotIt = thumbFileToSlot.find(i); slotIt != thumbFileToSlot.end()) {
+                const ThumbGpuSlot& slot = thumbGpuSlots[slotIt->second];
+                if (slot.isFullFrameThumb && slot.width > 0 && slot.height > 0) {
+                    const float ar = std::clamp(
+                            static_cast<float>(slot.width) / static_cast<float>(slot.height), 0.45f, 2.8f);
+                    thumbAspectRatios[i] = ar;
+                    if (shared != nullptr && !slot.pathKey.empty()) {
+                        shared->aspectRatioCache[slot.pathKey] = ar;
+                    }
+                    continue;
+                }
+            }
+            const std::string key = utf8FromPath(thumbFiles[i]);
+            if (shared != nullptr) {
+                if (const auto it = shared->aspectRatioCache.find(key); it != shared->aspectRatioCache.end()) {
+                    thumbAspectRatios[i] = it->second;
+                    continue;
+                }
+            }
+            if (probeUncachedImages && probedCount < 180 && FolderIndex::isSupportedImageExtension(thumbFiles[i])) {
+                int w = 0, h = 0, ch = 0;
+                if (probeImageDimensions(thumbFiles[i], w, h, ch) && w > 0 && h > 0) {
+                    const float ar = std::clamp(
+                            static_cast<float>(w) / static_cast<float>(h), 0.45f, 2.8f);
+                    thumbAspectRatios[i] = ar;
+                    if (shared != nullptr) {
+                        shared->aspectRatioCache[key] = ar;
+                    }
+                }
+                probedCount++;
+            }
+        }
+        thumbAspectGen++;
+        cachedGalleryValid = false;
+    }
+
     ThumbGridMetrics computeThumbMetrics(const int fbWidth, const int fbHeight) const {
         const int gx = explorerRegions.gridRect.valid()
                 ? std::max(0, static_cast<int>(std::lround(explorerRegions.gridRect.x0)))
@@ -2486,6 +2623,132 @@ struct ViewerApp {
                 ? std::max(1, static_cast<int>(std::lround(explorerRegions.gridRect.height())))
                 : std::max(1, fbHeight);
         const int pad = explorerChromeVisible ? 8 : thumbLayout.pageMargin;
+
+        if (thumbGalleryMode) {
+            if (cachedGalleryValid &&
+                cachedGalleryFbW == fbWidth &&
+                cachedGalleryFbH == fbHeight &&
+                cachedGalleryGridX == gx &&
+                cachedGalleryGridW == gw &&
+                cachedGalleryGridH == gh &&
+                cachedGalleryCellSize == thumbLayout.cellSize &&
+                cachedGalleryChrome == explorerChromeVisible &&
+                cachedGalleryFolderGen == thumbFolderGen &&
+                cachedGalleryAspectGen == thumbAspectGen &&
+                cachedGalleryFileCount == thumbFiles.size() &&
+                cachedGalleryDirCount == thumbDirCount) {
+                return cachedGalleryMetrics;
+            }
+
+            auto buildGalleryWithReserve = [&](const int rightReserve) {
+                ThumbGridMetrics m;
+                m.fbWidth = std::max(1, fbWidth);
+                m.fbHeight = std::max(1, fbHeight);
+                m.gridX = gx;
+                m.gridY = gy;
+                m.gridW = gw;
+                m.gridH = gh;
+                m.galleryMode = true;
+                m.stepX = std::max(1, thumbLayout.cellSize + thumbLayout.thumbGap);
+                m.stepY = std::max(1, thumbLayout.cellSize + thumbLayout.thumbGap);
+                m.gridLeft = gx + pad;
+
+                const float gap = static_cast<float>(thumbLayout.thumbGap);
+                const float targetH = static_cast<float>(thumbLayout.cellSize);
+                const float usableW = std::max(targetH, static_cast<float>(gw - 2 * pad - rightReserve));
+                m.cols = std::max(1, static_cast<int>(std::floor((usableW + gap) / (targetH + gap))));
+                m.visibleRows = std::max(1, static_cast<int>(std::floor((static_cast<float>(gh - 2 * pad) + gap) / (targetH + gap))));
+
+                const size_t n = thumbFiles.size();
+                m.tiles.resize(n);
+                float curY = static_cast<float>(pad);
+
+                auto emitRow = [&](const size_t start, const size_t end, const float rowH, const bool justifyToEdge) {
+                    if (end <= start) return;
+                    const int rowIdx = static_cast<int>(m.rowSpans.size());
+                    const float hRounded = std::max(40.0f, std::round(rowH));
+                    float x = static_cast<float>(m.gridLeft);
+                    const float rightEdge = static_cast<float>(m.gridLeft) + usableW;
+                    for (size_t i = start; i < end; i++) {
+                        const float ar = (i < thumbAspectRatios.size()) ? thumbAspectRatios[i] : 1.0f;
+                        float w = std::max(36.0f, std::round(ar * hRounded));
+                        if (justifyToEdge && i + 1 == end) {
+                            w = std::max(36.0f, rightEdge - x);
+                        }
+                        m.tiles[i] = {x, curY, w, hRounded, rowIdx};
+                        x += w + gap;
+                    }
+                    m.rowSpans.push_back({start, end, curY, curY + hRounded});
+                    curY += hRounded + gap;
+                };
+
+                // 1. Folders sit in clean square rows at the top so folder icons never stretch.
+                const size_t dirEnd = std::min(thumbDirCount, n);
+                if (dirEnd > 0) {
+                    const size_t dirCols = static_cast<size_t>(m.cols);
+                    for (size_t s = 0; s < dirEnd; s += dirCols) {
+                        emitRow(s, std::min(dirEnd, s + dirCols), targetH, /*justifyToEdge=*/false);
+                    }
+                }
+
+                // 2. Files flow into Google Photos-style justified rows preserving exact aspect ratios.
+                size_t rowStart = dirEnd;
+                float sumAr = 0.0f;
+                for (size_t i = dirEnd; i < n; i++) {
+                    const float ar = (i < thumbAspectRatios.size()) ? thumbAspectRatios[i] : 1.0f;
+                    sumAr += ar;
+                    const size_t count = i - rowStart + 1;
+                    const float naturalW = sumAr * targetH + static_cast<float>(count - 1) * gap;
+                    if (naturalW >= usableW) {
+                        const float availForMedia = std::max(48.0f, usableW - static_cast<float>(count - 1) * gap);
+                        const float exactH = std::clamp(availForMedia / std::max(0.2f, sumAr),
+                                targetH * 0.56f, targetH * 1.48f);
+                        emitRow(rowStart, i + 1, exactH, /*justifyToEdge=*/true);
+                        rowStart = i + 1;
+                        sumAr = 0.0f;
+                    }
+                }
+                if (rowStart < n) {
+                    const size_t count = n - rowStart;
+                    const float naturalW = sumAr * targetH + static_cast<float>(count - 1) * gap;
+                    // If the final row is nearly full (>82%), gently justify it; otherwise keep targetH.
+                    if (naturalW >= usableW * 0.82f) {
+                        const float availForMedia = std::max(48.0f, usableW - static_cast<float>(count - 1) * gap);
+                        const float exactH = std::clamp(availForMedia / std::max(0.2f, sumAr),
+                                targetH * 0.72f, targetH * 1.25f);
+                        emitRow(rowStart, n, exactH, /*justifyToEdge=*/true);
+                    } else {
+                        emitRow(rowStart, n, targetH, /*justifyToEdge=*/false);
+                    }
+                }
+
+                m.rows = static_cast<int>(m.rowSpans.size());
+                const double contentH = m.rowSpans.empty()
+                        ? static_cast<double>(gh)
+                        : static_cast<double>(m.rowSpans.back().y1 + static_cast<float>(pad));
+                m.maxScrollY = std::max(0.0, contentH - static_cast<double>(gh));
+                return m;
+            };
+
+            ThumbGridMetrics noBar = buildGalleryWithReserve(0);
+            ThumbGridMetrics finalM = (noBar.maxScrollY <= 0.0)
+                    ? std::move(noBar)
+                    : buildGalleryWithReserve(thumbLayout.scrollbarSpace());
+            cachedGalleryMetrics = finalM;
+            cachedGalleryValid = true;
+            cachedGalleryFbW = fbWidth;
+            cachedGalleryFbH = fbHeight;
+            cachedGalleryGridX = gx;
+            cachedGalleryGridW = gw;
+            cachedGalleryGridH = gh;
+            cachedGalleryCellSize = thumbLayout.cellSize;
+            cachedGalleryChrome = explorerChromeVisible;
+            cachedGalleryFolderGen = thumbFolderGen;
+            cachedGalleryAspectGen = thumbAspectGen;
+            cachedGalleryFileCount = thumbFiles.size();
+            cachedGalleryDirCount = thumbDirCount;
+            return finalM;
+        }
 
         auto layoutWithReserve = [&](const int rightReserve) {
             ThumbGridMetrics m;
@@ -2537,6 +2800,23 @@ struct ViewerApp {
         const ThumbGridMetrics m = computeThumbMetrics(fbWidth, fbHeight);
         const int pad = explorerChromeVisible ? 8 : thumbLayout.pageMargin;
         const double contentY = static_cast<double>(clientY - m.gridY) + thumbScrollY;
+        if (m.galleryMode) {
+            int firstRow = 0, lastRow = -1;
+            m.visibleRowRange(thumbScrollY, pad, firstRow, lastRow);
+            const float px = static_cast<float>(clientX);
+            const float py = static_cast<float>(contentY);
+            for (int row = firstRow; row <= lastRow; row++) {
+                size_t rStart = 0, rEnd = 0;
+                m.rowRange(row, thumbFiles.size(), rStart, rEnd);
+                for (size_t idx = rStart; idx < rEnd; idx++) {
+                    const ThumbTileBox b = m.tileAt(idx, thumbLayout.cellSize, pad);
+                    if (px >= b.x && px < b.x + b.w && py >= b.y && py < b.y + b.h) {
+                        return static_cast<int>(idx);
+                    }
+                }
+            }
+            return -1;
+        }
         const int relX = clientX - m.gridLeft;
         const double relY = contentY - pad;
         if (relX < 0 || relY < 0.0) return -1;
@@ -2799,11 +3079,14 @@ struct ViewerApp {
         explorerState.maximized = explorerMaximized;
         explorerState.focused = explorerFocused;
         explorerState.captionsVisible = thumbCaptionsVisible;
+        explorerState.galleryMode = thumbGalleryMode;
         explorerState.favoritesOnly = thumbFavoritesOnly;
         explorerState.hasSelection = !thumbFiles.empty() && thumbSelected < thumbFiles.size();
         explorerState.canDedupe = folderIndex.isReady() && folderIndex.imageCount() >= 2;
+        explorerState.hasFolderFavorites = !favoritesInCurrentFolder().empty();
         explorerState.sortOrder = (folderIndex.sortOrder() == FolderSortOrder::Name) ? 1 : 0;
         explorerState.thumbCellSize = thumbLayout.cellSize;
+        explorerState.openDropdown = openDropdown;
         explorerState.navPaneWidthDip = navPaneWidthDip;
         explorerState.navScrollY = navScrollY;
         explorerState.navScrollbarDragging = navScrollbarDragging;
@@ -3163,9 +3446,10 @@ struct ViewerApp {
         const int pad = explorerChromeVisible ? 8 : thumbLayout.pageMargin;
         thumbScrollY = std::clamp(thumbScrollY, 0.0, m.maxScrollY);
 
-        const int selRow = static_cast<int>(thumbSelected / static_cast<size_t>(m.cols));
-        const double tileTop = static_cast<double>(pad + selRow * m.stepY);
-        const double tileBottom = tileTop + thumbLayout.cellSize;
+        const size_t selIdx = std::min(thumbSelected, thumbFiles.size() - 1);
+        const ThumbTileBox box = m.tileAt(selIdx, thumbLayout.cellSize, pad);
+        const double tileTop = static_cast<double>(box.y);
+        const double tileBottom = static_cast<double>(box.y + box.h);
         if (tileTop - pad < thumbScrollY) {
             thumbScrollY = std::max(0.0, tileTop - pad);
         } else if (tileBottom + pad > thumbScrollY + m.gridH) {
@@ -3177,13 +3461,11 @@ struct ViewerApp {
         if (thumbFiles.empty()) return true;
         const ThumbGridMetrics m = computeThumbMetrics(fbWidth, fbHeight);
         const int pad = explorerChromeVisible ? 8 : thumbLayout.pageMargin;
-        const int firstVisibleRow = std::clamp(
-                static_cast<int>((thumbScrollY - pad) / m.stepY), 0, std::max(0, m.rows - 1));
-        const int lastVisibleRow = std::clamp(
-                static_cast<int>((thumbScrollY + m.gridH - pad) / m.stepY), 0, std::max(0, m.rows - 1));
+        int firstVisibleRow = 0, lastVisibleRow = -1;
+        m.visibleRowRange(thumbScrollY, pad, firstVisibleRow, lastVisibleRow);
         for (int row = firstVisibleRow; row <= lastVisibleRow; row++) {
-            const size_t rowStart = static_cast<size_t>(row) * static_cast<size_t>(m.cols);
-            const size_t rowEnd = std::min(thumbFiles.size(), rowStart + static_cast<size_t>(m.cols));
+            size_t rowStart = 0, rowEnd = 0;
+            m.rowRange(row, thumbFiles.size(), rowStart, rowEnd);
             for (size_t idx = rowStart; idx < rowEnd; idx++) {
                 if (thumbFileToSlot.find(idx) == thumbFileToSlot.end() &&
                     thumbFailedIndices.find(idx) == thumbFailedIndices.end()) {
@@ -3217,10 +3499,9 @@ struct ViewerApp {
         if (thumbFiles.empty()) return;
         const ThumbGridMetrics m = computeThumbMetrics(fbWidth, fbHeight);
         const int pad = explorerChromeVisible ? 8 : thumbLayout.pageMargin;
-        const int firstVisibleRow = std::clamp(
-                static_cast<int>((thumbScrollY - pad) / m.stepY), 0, std::max(0, m.rows - 1));
-        const int lastVisibleRow = std::clamp(
-                static_cast<int>((thumbScrollY + m.gridH - pad) / m.stepY), 0, std::max(0, m.rows - 1));
+        int firstVisibleRow = 0, lastVisibleRow = -1;
+        m.visibleRowRange(thumbScrollY, pad, firstVisibleRow, lastVisibleRow);
+        if (lastVisibleRow < firstVisibleRow) return;
 
         // Skip locking ThumbCache & waking worker threads when a 1px window resize
         // didn't change the visible tile rows, columns, folder generation, or selection.
@@ -3247,8 +3528,8 @@ struct ViewerApp {
         std::vector<size_t> missingLookahead;
 
         auto inspectRow = [&](const int row, const uint64_t tick, std::vector<size_t>& outMissing) {
-            const size_t rowStart = static_cast<size_t>(row) * static_cast<size_t>(m.cols);
-            const size_t rowEnd = std::min(thumbFiles.size(), rowStart + static_cast<size_t>(m.cols));
+            size_t rowStart = 0, rowEnd = 0;
+            m.rowRange(row, thumbFiles.size(), rowStart, rowEnd);
             for (size_t idx = rowStart; idx < rowEnd; idx++) {
                 if (const auto it = thumbFileToSlot.find(idx); it != thumbFileToSlot.end()) {
                     thumbGpuSlots[it->second].lastUsedTick = tick;
@@ -3364,6 +3645,20 @@ struct ViewerApp {
             gpuSlot.isFullFrameThumb = done.isFullFrameThumb;
             gpuSlot.lastUsedTick = thumbLruTick;
             thumbFileToSlot[done.fileIndex] = slotIdx;
+
+            if (done.isFullFrameThumb && done.width > 0 && done.height > 0) {
+                const float ar = std::clamp(
+                        static_cast<float>(done.width) / static_cast<float>(done.height), 0.45f, 2.8f);
+                if (shared != nullptr && !gpuSlot.pathKey.empty()) {
+                    shared->aspectRatioCache[gpuSlot.pathKey] = ar;
+                }
+                if (done.fileIndex < thumbAspectRatios.size() &&
+                    std::abs(thumbAspectRatios[done.fileIndex] - ar) > 0.02f) {
+                    thumbAspectRatios[done.fileIndex] = ar;
+                    thumbAspectGen++;
+                    cachedGalleryValid = false;
+                }
+            }
 
             auto* kept = new std::vector<uint8_t>(std::move(done.rgba));
             filament::Texture::PixelBufferDescriptor buffer(
@@ -3500,29 +3795,30 @@ struct ViewerApp {
         const int pad = explorerChromeVisible ? 8 : thumbLayout.pageMargin;
 
         if (!thumbFiles.empty()) {
-            const int firstRow = std::clamp(
-                    static_cast<int>((thumbScrollY - pad) / m.stepY), 0, std::max(0, m.rows - 1));
-            const int lastRow = std::clamp(
-                    static_cast<int>((thumbScrollY + m.gridH - pad) / m.stepY), 0, std::max(0, m.rows - 1));
+            int firstRow = 0, lastRow = -1;
+            m.visibleRowRange(thumbScrollY, pad, firstRow, lastRow);
 
             const float invAtlas = 1.0f / static_cast<float>(ThumbCache::MAX_THUMB_DIM);
-            const int innerBox = std::max(1, thumbLayout.cellSize - 2 * thumbLayout.thumbInset);
 
             for (int row = firstRow; row <= lastRow; row++) {
-                const float cellY = static_cast<float>(m.gridY + pad + row * m.stepY - thumbScrollY);
-                const size_t rowStart = static_cast<size_t>(row) * static_cast<size_t>(m.cols);
-                const size_t rowEnd = std::min(thumbFiles.size(), rowStart + static_cast<size_t>(m.cols));
+                size_t rowStart = 0, rowEnd = 0;
+                m.rowRange(row, thumbFiles.size(), rowStart, rowEnd);
 
                 for (size_t idx = rowStart; idx < rowEnd; idx++) {
-                    const int col = static_cast<int>(idx - rowStart);
-                    const float cellX = static_cast<float>(m.gridLeft + col * m.stepX);
+                    const ThumbTileBox box = m.tileAt(idx, thumbLayout.cellSize, pad);
+                    const float cellX = box.x;
+                    const float cellY = static_cast<float>(m.gridY) + box.y - static_cast<float>(thumbScrollY);
+                    const float cellW = box.w;
+                    const float cellH = box.h;
+                    const float innerW = std::max(1.0f, cellW - 2.0f * static_cast<float>(thumbLayout.thumbInset));
+                    const float innerH = std::max(1.0f, cellH - 2.0f * static_cast<float>(thumbLayout.thumbInset));
 
                     if (idx == thumbSelected) {
                         hasSelectedRect = true;
                         selX0 = cellX;
                         selY0 = cellY;
-                        selX1 = cellX + static_cast<float>(thumbLayout.cellSize);
-                        selY1 = cellY + static_cast<float>(thumbLayout.cellSize);
+                        selX1 = cellX + cellW;
+                        selY1 = cellY + cellH;
                     }
 
                     const bool failed = thumbFailedIndices.find(idx) != thumbFailedIndices.end();
@@ -3536,16 +3832,16 @@ struct ViewerApp {
                         const float cardG = failed ? 0.11f : bgG;
                         const float cardB = failed ? 0.11f : bgB;
                         appendQuad(
-                                cellX, cellY, cellX + thumbLayout.cellSize, cellY + thumbLayout.cellSize,
+                                cellX, cellY, cellX + cellW, cellY + cellH,
                                 cardR, cardG, cardB,
                                 0.0f, 0.0f, 0.0f, 0.0f,
                                 0.0f, 0.0f);
                     }
                     if (!loaded) {
                         const float phLayer = static_cast<float>(failed ? THUMB_FAILED_LAYER : THUMB_LOADING_LAYER);
-                        const float drawX = cellX + static_cast<float>(thumbLayout.thumbInset);
-                        const float drawY = cellY + static_cast<float>(thumbLayout.thumbInset);
-                        const float drawS = static_cast<float>(innerBox);
+                        const float drawS = std::min(innerW, innerH);
+                        const float drawX = cellX + (cellW - drawS) * 0.5f;
+                        const float drawY = cellY + (cellH - drawS) * 0.5f;
                         const float u0 = 0.5f * invAtlas;
                         const float v0 = 0.5f * invAtlas;
                         const float u1 = (static_cast<float>(ThumbCache::MAX_THUMB_DIM) - 0.5f) * invAtlas;
@@ -3555,7 +3851,7 @@ struct ViewerApp {
                                 1.0f, 1.0f, 1.0f,
                                 u0, v0, u1, v1,
                                 phLayer, 1.0f);
-                        bottomLight = false;
+                        bottomLight = !explorerTheme.darkMode;
                     }
 
                     if (loaded) {
@@ -3574,14 +3870,37 @@ struct ViewerApp {
                             float u1 = 0.0f;
                             float v1 = 0.0f;
 
-                            // Full-frame images & media previews fill the tile edge-to-edge (Cover);
-                            // floating OS folder/file icons stay centered at 72% so icons are never cropped.
+                            // In Justified Gallery mode, full-frame images & videos match their tile's exact
+                            // aspect ratio (zero cropping!). In Uniform Grid mode, cover-crop cleanly to square.
+                            const bool isFullFrameMedia = (!isNonImage || gpuSlot.isFullFrameThumb);
                             const bool useFullFrameCover =
-                                    thumbLayout.scaleMode == ThumbScaleMode::Cover &&
-                                    (!isNonImage || gpuSlot.isFullFrameThumb);
-                            if (useFullFrameCover) {
-                                drawW = static_cast<float>(innerBox);
-                                drawH = static_cast<float>(innerBox);
+                                    thumbLayout.scaleMode == ThumbScaleMode::Cover && isFullFrameMedia;
+                            if (m.galleryMode && isFullFrameMedia) {
+                                drawW = innerW;
+                                drawH = innerH;
+                                drawX = cellX + static_cast<float>(thumbLayout.thumbInset);
+                                drawY = cellY + static_cast<float>(thumbLayout.thumbInset);
+                                const float maxU = std::max(0.5f, texW - 0.5f);
+                                const float maxV = std::max(0.5f, texH - 0.5f);
+                                // Center-crop minimally if tile aspect differs slightly (e.g. clamped panorama).
+                                const float tileAr = innerW / std::max(1.0f, innerH);
+                                const float texAr = texW / std::max(1.0f, texH);
+                                float cropW = texW;
+                                float cropH = texH;
+                                if (texAr > tileAr * 1.01f) {
+                                    cropW = texH * tileAr;
+                                } else if (texAr < tileAr * 0.99f) {
+                                    cropH = texW / tileAr;
+                                }
+                                const float cropX0 = (texW - cropW) * 0.5f;
+                                const float cropY0 = (texH - cropH) * 0.5f;
+                                u0 = std::clamp(cropX0, 0.5f, maxU) * invAtlas;
+                                v0 = std::clamp(cropY0, 0.5f, maxV) * invAtlas;
+                                u1 = std::clamp(cropX0 + cropW, 0.5f, maxU) * invAtlas;
+                                v1 = std::clamp(cropY0 + cropH, 0.5f, maxV) * invAtlas;
+                            } else if (useFullFrameCover) {
+                                drawW = innerW;
+                                drawH = innerH;
                                 drawX = cellX + static_cast<float>(thumbLayout.thumbInset);
                                 drawY = cellY + static_cast<float>(thumbLayout.thumbInset);
 
@@ -3595,16 +3914,15 @@ struct ViewerApp {
                                 u1 = std::clamp(cropX0 + side, 0.5f, maxU) * invAtlas;
                                 v1 = std::clamp(cropY0 + side, 0.5f, maxV) * invAtlas;
                             } else {
-                                const float boxMax = !gpuSlot.isFullFrameThumb
-                                        ? (static_cast<float>(innerBox) * 0.72f)
-                                        : static_cast<float>(innerBox);
+                                const float boxMaxW = !gpuSlot.isFullFrameThumb ? (innerW * 0.72f) : innerW;
+                                const float boxMaxH = !gpuSlot.isFullFrameThumb ? (innerH * 0.72f) : innerH;
                                 const double scale = std::min(
-                                        static_cast<double>(boxMax) / static_cast<double>(gpuSlot.width),
-                                        static_cast<double>(boxMax) / static_cast<double>(gpuSlot.height));
+                                        static_cast<double>(boxMaxW) / static_cast<double>(gpuSlot.width),
+                                        static_cast<double>(boxMaxH) / static_cast<double>(gpuSlot.height));
                                 drawW = static_cast<float>(gpuSlot.width * scale);
                                 drawH = static_cast<float>(gpuSlot.height * scale);
-                                drawX = cellX + (thumbLayout.cellSize - drawW) * 0.5f;
-                                drawY = cellY + (thumbLayout.cellSize - drawH) * 0.5f - (!gpuSlot.isFullFrameThumb ? 6.0f : 0.0f);
+                                drawX = cellX + (cellW - drawW) * 0.5f;
+                                drawY = cellY + (cellH - drawH) * 0.5f - (!gpuSlot.isFullFrameThumb ? 6.0f : 0.0f);
                                 u0 = 0.5f * invAtlas;
                                 v0 = 0.5f * invAtlas;
                                 u1 = (texW - 0.5f) * invAtlas;
@@ -3613,8 +3931,8 @@ struct ViewerApp {
 
                             // Only flip caption text contrast based on thumbnail brightness when the
                             // drawn graphic actually reaches behind the bottom caption strip.
-                            const float captionTopY = cellY + static_cast<float>(thumbLayout.cellSize) - 24.0f;
-                            if (useFullFrameCover || (drawY + drawH) > captionTopY) {
+                            const float captionTopY = cellY + cellH - 24.0f;
+                            if (useFullFrameCover || (m.galleryMode && isFullFrameMedia) || (drawY + drawH) > captionTopY) {
                                 bottomLight = gpuSlot.bottomIsLight;
                             }
 
@@ -3630,8 +3948,8 @@ struct ViewerApp {
                         currentVisibleCaptions.push_back({
                             cellX,
                             cellY,
-                            cellX + static_cast<float>(thumbLayout.cellSize),
-                            cellY + static_cast<float>(thumbLayout.cellSize),
+                            cellX + cellW,
+                            cellY + cellH,
                             cachedThumbFilenameUtf8(idx),
                             bottomLight,
                             idx == thumbSelected
@@ -3764,10 +4082,8 @@ struct ViewerApp {
             if (!thumbFiles.empty() && !favorites.empty() && fbWidth > 0 && fbHeight > 0) {
                 const ThumbGridMetrics m = computeThumbMetrics(fbWidth, fbHeight);
                 const int pad = explorerChromeVisible ? 8 : thumbLayout.pageMargin;
-                const int firstRow = std::clamp(
-                        static_cast<int>((thumbScrollY - pad) / m.stepY), 0, std::max(0, m.rows - 1));
-                const int lastRow = std::clamp(
-                        static_cast<int>((thumbScrollY + m.gridH - pad) / m.stepY), 0, std::max(0, m.rows - 1));
+                int firstRow = 0, lastRow = -1;
+                m.visibleRowRange(thumbScrollY, pad, firstRow, lastRow);
                 const float starSize = std::clamp(static_cast<float>(thumbLayout.cellSize) * 0.14f, 18.0f, 30.0f);
                 const float margin = 6.0f;
                 const float vpW = static_cast<float>(m.fbWidth);
@@ -3776,15 +4092,14 @@ struct ViewerApp {
                 const float gridBot = static_cast<float>(m.gridY + m.gridH);
 
                 for (int row = firstRow; row <= lastRow; row++) {
-                    const float cellY = static_cast<float>(m.gridY + pad + row * m.stepY - thumbScrollY);
-                    const size_t rowStart = static_cast<size_t>(row) * static_cast<size_t>(m.cols);
-                    const size_t rowEnd = std::min(thumbFiles.size(), rowStart + static_cast<size_t>(m.cols));
+                    size_t rowStart = 0, rowEnd = 0;
+                    m.rowRange(row, thumbFiles.size(), rowStart, rowEnd);
                     for (size_t idx = rowStart; idx < rowEnd; idx++) {
                         if (isThumbDirectory(idx)) continue;
                         if (!favorites.contains(thumbFiles[idx])) continue;
-                        const int col = static_cast<int>(idx - rowStart);
-                        const float cellX = static_cast<float>(m.gridLeft + col * m.stepX);
-                        const float x1 = cellX + static_cast<float>(thumbLayout.cellSize) - margin;
+                        const ThumbTileBox box = m.tileAt(idx, thumbLayout.cellSize, pad);
+                        const float cellY = static_cast<float>(m.gridY) + box.y - static_cast<float>(thumbScrollY);
+                        const float x1 = box.x + box.w - margin;
                         const float x0 = x1 - starSize;
                         const float y0 = cellY + margin;
                         const float y1 = y0 + starSize;
@@ -4384,6 +4699,7 @@ struct ViewerApp {
                 }
             }
             thumbCache.setFolder(thumbFolderGen, thumbFiles);
+            populateThumbAspectRatios(/*probeUncachedImages=*/thumbGalleryMode);
         }
 
         size_t nextSel = fallbackIndex;
@@ -4419,9 +4735,6 @@ struct ViewerApp {
             needsRender = true;
         }
         saveSettings();
-        showToast("Sort Order",
-                order == FolderSortOrder::LastModified ? "Sorted by Last Modified" : "Sorted by Name",
-                ModalTone::Info);
         log(std::string("Sort order: ") + (order == FolderSortOrder::LastModified ? "Last Modified" : "Name"));
     }
 
@@ -5182,6 +5495,7 @@ struct ViewerApp {
         req.navPaneWidthDip = navPaneWidthDip;
         req.chromeVisible = explorerChromeVisible;
         req.captionsVisible = thumbCaptionsVisible;
+        req.galleryMode = thumbGalleryMode;
         req.sortOrder = folderIndex.sortOrder();
         shared->pendingTearOff = std::move(req);
     }
@@ -5198,9 +5512,9 @@ struct ViewerApp {
         thumbGridDirty = true;
         uiDirty = true;
         needsRender = true;
-        showToast(explorerChromeVisible ? "Explorer View" : "Minimal Mode",
-                explorerChromeVisible ? "Navigation and toolbar shown" : "Press N to restore navigation",
-                ModalTone::Info);
+        if (!explorerChromeVisible) {
+            showToast("Minimal Mode", "Press N to restore navigation", ModalTone::Info);
+        }
     }
 
     void toggleThumbCaptions() {
@@ -5210,8 +5524,106 @@ struct ViewerApp {
         thumbGridDirty = true;
         uiDirty = true;
         needsRender = true;
-        showToast(thumbCaptionsVisible ? "Filenames Shown" : "Filenames Hidden",
-                "", thumbCaptionsVisible ? ModalTone::Positive : ModalTone::Info);
+    }
+
+    void setThumbGalleryMode(const bool enabled) {
+        if (!thumbnailMode || thumbGalleryMode == enabled) return;
+        thumbGalleryMode = enabled;
+        cachedGalleryValid = false;
+        if (thumbGalleryMode) {
+            populateThumbAspectRatios(/*probeUncachedImages=*/true);
+        }
+        saveSettings();
+        const int fbW = active().viewportWidth;
+        const int fbH = active().viewportHeight;
+        prepareExplorerStateAndRegions(fbW, fbH);
+        ensureSelectedThumbVisible(fbW, fbH);
+        thumbQueueDirty = true;
+        thumbGridDirty = true;
+        starDirty = true;
+        uiDirty = true;
+        needsRender = true;
+    }
+
+    void setThumbCellSizePreset(const int px) {
+        if (!thumbnailMode) return;
+        const int clamped = std::clamp(px, 96, 384);
+        if (thumbLayout.cellSize == clamped) return;
+        thumbLayout.cellSize = clamped;
+        cachedGalleryValid = false;
+        saveSettings();
+        ensureSelectedThumbVisible(active().viewportWidth, active().viewportHeight);
+        thumbQueueDirty = true;
+        thumbGridDirty = true;
+        starDirty = true;
+        uiDirty = true;
+        needsRender = true;
+    }
+
+    void closeDropdown() {
+        if (openDropdown == ExplorerDropdownKind::None) return;
+        openDropdown = ExplorerDropdownKind::None;
+        explorerState.openDropdown = ExplorerDropdownKind::None;
+        uiDirty = true;
+        needsRender = true;
+    }
+
+    void setOpenDropdown(const ExplorerDropdownKind kind) {
+        if (openDropdown == kind) return;
+        openDropdown = kind;
+        explorerState.openDropdown = kind;
+        uiDirty = true;
+        needsRender = true;
+    }
+
+    void handleExplorerDropdownAction(const ExplorerMenuAction act) {
+        closeDropdown();
+        switch (act) {
+            case ExplorerMenuAction::SortLastModified:
+                applySortOrder(FolderSortOrder::LastModified);
+                break;
+            case ExplorerMenuAction::SortName:
+                applySortOrder(FolderSortOrder::Name);
+                break;
+            case ExplorerMenuAction::ViewGridUniform:
+                setThumbGalleryMode(false);
+                break;
+            case ExplorerMenuAction::ViewGalleryJustified:
+                setThumbGalleryMode(true);
+                break;
+            case ExplorerMenuAction::SizeExtraLarge:
+                setThumbCellSizePreset(320);
+                break;
+            case ExplorerMenuAction::SizeLarge:
+                setThumbCellSizePreset(256);
+                break;
+            case ExplorerMenuAction::SizeMedium:
+                setThumbCellSizePreset(216);
+                break;
+            case ExplorerMenuAction::SizeSmall:
+                setThumbCellSizePreset(144);
+                break;
+            case ExplorerMenuAction::SizeCompact:
+                setThumbCellSizePreset(112);
+                break;
+            case ExplorerMenuAction::ToggleFilenames:
+                toggleCaptionsRequested = true;
+                break;
+            case ExplorerMenuAction::ToggleFavoritesOnly:
+                toggleFavoritesFilterRequested = true;
+                break;
+            case ExplorerMenuAction::ToggleMinimalMode:
+                toggleExplorerChromeRequested = true;
+                break;
+            case ExplorerMenuAction::ToolExactDuplicates:
+                checkForDuplicates();
+                break;
+            case ExplorerMenuAction::ToolMoveFavorites:
+                moveFavoritesRequested = true;
+                break;
+            default:
+                break;
+        }
     }
 
     void toggleExplorerMaximize() {
@@ -5312,7 +5724,33 @@ struct ViewerApp {
                 renameRequested = true;
                 break;
             case ExplorerActionId::CmdDelete:
+                closeDropdown();
                 deleteRequested = true;
+                break;
+            case ExplorerActionId::CmdSortMenu:
+                setOpenDropdown(openDropdown == ExplorerDropdownKind::Sort
+                        ? ExplorerDropdownKind::None : ExplorerDropdownKind::Sort);
+                break;
+            case ExplorerActionId::CmdViewMenu:
+                setOpenDropdown(openDropdown == ExplorerDropdownKind::View
+                        ? ExplorerDropdownKind::None : ExplorerDropdownKind::View);
+                break;
+            case ExplorerActionId::CmdToolsMenu:
+                setOpenDropdown(openDropdown == ExplorerDropdownKind::Tools
+                        ? ExplorerDropdownKind::None : ExplorerDropdownKind::Tools);
+                break;
+            case ExplorerActionId::DropdownItem:
+                if (hit.index >= 0 && static_cast<size_t>(hit.index) < explorerRegions.dropdownItems.size()) {
+                    const auto& item = explorerRegions.dropdownItems[static_cast<size_t>(hit.index)];
+                    if (!item.isSeparator && item.enabled) {
+                        handleExplorerDropdownAction(item.menuAction);
+                    }
+                }
+                break;
+            case ExplorerActionId::DropdownDismiss:
+                closeDropdown();
+                break;
+            case ExplorerActionId::DropdownBackdrop:
                 break;
             case ExplorerActionId::CmdToggleSort:
                 cycleSortRequested = true;
@@ -5609,37 +6047,80 @@ struct ViewerApp {
             moved = true;
         }
         if (const int dy = std::exchange(pendingThumbMoveY, 0); dy != 0) {
-            idx = std::clamp<ptrdiff_t>(idx + static_cast<ptrdiff_t>(dy) * m.cols, 0, maxIdx);
+            if (m.galleryMode && m.rows > 0) {
+                const int pad = explorerChromeVisible ? 8 : thumbLayout.pageMargin;
+                const ThumbTileBox curBox = m.tileAt(static_cast<size_t>(idx), thumbLayout.cellSize, pad);
+                const float targetCx = curBox.x + curBox.w * 0.5f;
+                const int targetRow = std::clamp(curBox.row + dy, 0, m.rows - 1);
+                size_t rStart = 0, rEnd = 0;
+                m.rowRange(targetRow, thumbFiles.size(), rStart, rEnd);
+                if (rEnd > rStart) {
+                    size_t bestIdx = rStart;
+                    float bestDist = 1e9f;
+                    for (size_t cand = rStart; cand < rEnd; cand++) {
+                        const ThumbTileBox cb = m.tileAt(cand, thumbLayout.cellSize, pad);
+                        const float dist = std::abs((cb.x + cb.w * 0.5f) - targetCx);
+                        if (dist < bestDist) {
+                            bestDist = dist;
+                            bestIdx = cand;
+                        }
+                    }
+                    idx = static_cast<ptrdiff_t>(bestIdx);
+                }
+            } else {
+                idx = std::clamp<ptrdiff_t>(idx + static_cast<ptrdiff_t>(dy) * m.cols, 0, maxIdx);
+            }
             moved = true;
         }
         if (const int page = std::exchange(pendingThumbPage, 0); page != 0) {
-            const int pageRows = std::max(1, m.visibleRows);
-            const int curRow = static_cast<int>(idx / static_cast<ptrdiff_t>(m.cols));
-            const int curCol = static_cast<int>(idx % static_cast<ptrdiff_t>(m.cols));
-            const int curTopRow = std::clamp(
-                    static_cast<int>(std::floor((thumbScrollY + 0.5) / static_cast<double>(m.stepY))),
-                    0, std::max(0, m.rows - 1));
-            const int maxTopRow = std::max(0, m.rows - pageRows);
-            const int nextTopRow = std::clamp(curTopRow + page * pageRows, 0, maxTopRow);
-            const int nextRow = std::clamp(curRow + page * pageRows, 0, std::max(0, m.rows - 1));
-            idx = std::clamp<ptrdiff_t>(
-                    static_cast<ptrdiff_t>(nextRow) * m.cols + curCol, 0, maxIdx);
-
-            // Advance the page viewport directly in whole-row steps so grid lines never shift.
-            const double targetScrollY = std::clamp(
-                    static_cast<double>(nextTopRow) * static_cast<double>(m.stepY), 0.0, m.maxScrollY);
-            if (targetScrollY != thumbScrollY) {
+            const int pad = explorerChromeVisible ? 8 : thumbLayout.pageMargin;
+            if (m.galleryMode && m.rows > 0) {
+                const double targetScrollY = std::clamp(
+                        thumbScrollY + static_cast<double>(page) * std::max(100.0, static_cast<double>(m.gridH) * 0.85),
+                        0.0, m.maxScrollY);
                 thumbScrollY = targetScrollY;
+                int firstR = 0, lastR = -1;
+                m.visibleRowRange(thumbScrollY, pad, firstR, lastR);
+                size_t rStart = 0, rEnd = 0;
+                m.rowRange(page > 0 ? lastR : firstR, thumbFiles.size(), rStart, rEnd);
+                if (rEnd > rStart) {
+                    idx = static_cast<ptrdiff_t>(rStart);
+                }
+                selectThumbnailIndex(static_cast<size_t>(idx), false);
+                thumbQueueDirty = true;
+                thumbGridDirty = true;
+                uiDirty = true;
+                needsRender = true;
+                moved = false;
+            } else {
+                const int pageRows = std::max(1, m.visibleRows);
+                const int curRow = static_cast<int>(idx / static_cast<ptrdiff_t>(m.cols));
+                const int curCol = static_cast<int>(idx % static_cast<ptrdiff_t>(m.cols));
+                const int curTopRow = std::clamp(
+                        static_cast<int>(std::floor((thumbScrollY + 0.5) / static_cast<double>(m.stepY))),
+                        0, std::max(0, m.rows - 1));
+                const int maxTopRow = std::max(0, m.rows - pageRows);
+                const int nextTopRow = std::clamp(curTopRow + page * pageRows, 0, maxTopRow);
+                const int nextRow = std::clamp(curRow + page * pageRows, 0, std::max(0, m.rows - 1));
+                idx = std::clamp<ptrdiff_t>(
+                        static_cast<ptrdiff_t>(nextRow) * m.cols + curCol, 0, maxIdx);
+
+                // Advance the page viewport directly in whole-row steps so grid lines never shift.
+                const double targetScrollY = std::clamp(
+                        static_cast<double>(nextTopRow) * static_cast<double>(m.stepY), 0.0, m.maxScrollY);
+                if (targetScrollY != thumbScrollY) {
+                    thumbScrollY = targetScrollY;
+                    thumbQueueDirty = true;
+                    thumbGridDirty = true;
+                    needsRender = true;
+                }
+                selectThumbnailIndex(static_cast<size_t>(idx), false);
+                ensureSelectedThumbVisible(fbW, fbH);
                 thumbQueueDirty = true;
                 thumbGridDirty = true;
                 needsRender = true;
+                moved = false;
             }
-            selectThumbnailIndex(static_cast<size_t>(idx), false);
-            ensureSelectedThumbVisible(fbW, fbH);
-            thumbQueueDirty = true;
-            thumbGridDirty = true;
-            needsRender = true;
-            moved = false;
         }
         if (moved) {
             selectThumbnailIndex(static_cast<size_t>(idx), true);
@@ -5729,7 +6210,6 @@ struct ViewerApp {
         saveSettings();
         const char* modeName = targetMode == ViewSizeMode::Fullscreen ? "Fullscreen"
                 : (targetMode == ViewSizeMode::Actual ? "Actual Size" : "Fit 80%");
-        showToast("View Mode", modeName, ModalTone::Info);
         log(std::string("View size mode: ") + modeName);
     }
 
@@ -6771,6 +7251,10 @@ void onKey(GLFWwindow* window, const int key, int, const int action, const int m
             app->toggleCaptionsRequested = true;
             return;
         }
+        if (key == GLFW_KEY_G && noMods && app->thumbnailMode) {
+            app->toggleGalleryModeRequested = true;
+            return;
+        }
         if (key == GLFW_KEY_T && ctrlOnly && app->thumbnailMode) {
             app->newTabRequested = true;
             return;
@@ -6796,7 +7280,9 @@ void onKey(GLFWwindow* window, const int key, int, const int action, const int m
             return;
         }
         if (key == GLFW_KEY_ESCAPE) {
-            if (app->tabDragging) {
+            if (app->openDropdown != ExplorerDropdownKind::None) {
+                app->closeDropdown();
+            } else if (app->tabDragging) {
                 app->cancelTabDrag();
             } else if (app->windowHost.isMetadataWindowOpen()) {
                 app->closeMetadataWindow();
@@ -6999,6 +7485,20 @@ void onMouseButton(GLFWwindow* window, const int button, const int action, int) 
 
     const ExplorerHitResult uiHit = hitTestExplorerUi(
             app->explorerRegions, app->explorerState, static_cast<float>(cx), static_cast<float>(cy));
+    if (uiHit.action == ExplorerActionId::DropdownDismiss) {
+        app->closeDropdown();
+        return;
+    }
+    if (uiHit.action == ExplorerActionId::DropdownBackdrop) {
+        return;
+    }
+    if (!middleClick &&
+        (uiHit.action == ExplorerActionId::CmdSortMenu ||
+         uiHit.action == ExplorerActionId::CmdViewMenu ||
+         uiHit.action == ExplorerActionId::CmdToolsMenu)) {
+        app->handleExplorerAction(uiHit, false);
+        return;
+    }
     if (uiHit.action == ExplorerActionId::NavSplitter && !middleClick) {
         app->navSplitterDragging = true;
         return;
@@ -7306,6 +7806,16 @@ void onCursorPos(GLFWwindow* window, const double xpos, const double ypos) {
 
         const ExplorerHitResult hit = hitTestExplorerUi(
                 app->explorerRegions, app->explorerState, static_cast<float>(xpos), static_cast<float>(ypos));
+        // When a toolbar dropdown is open, hovering onto another dropdown trigger smoothly switches menus.
+        if (app->openDropdown != ExplorerDropdownKind::None) {
+            if (hit.action == ExplorerActionId::CmdSortMenu && app->openDropdown != ExplorerDropdownKind::Sort) {
+                app->setOpenDropdown(ExplorerDropdownKind::Sort);
+            } else if (hit.action == ExplorerActionId::CmdViewMenu && app->openDropdown != ExplorerDropdownKind::View) {
+                app->setOpenDropdown(ExplorerDropdownKind::View);
+            } else if (hit.action == ExplorerActionId::CmdToolsMenu && app->openDropdown != ExplorerDropdownKind::Tools) {
+                app->setOpenDropdown(ExplorerDropdownKind::Tools);
+            }
+        }
         if (hit.action != app->explorerState.hovered.action ||
             hit.index != app->explorerState.hovered.index ||
             hit.nodeId != app->explorerState.hovered.nodeId) {
@@ -7314,12 +7824,14 @@ void onCursorPos(GLFWwindow* window, const double xpos, const double ypos) {
             app->needsRender = true;
         }
 
-        // Update cursor shape: pointing finger on clickable sidebar items, buttons, tabs, breadcrumbs, arrows, and tiles!
+        // Update cursor shape: pointing finger on clickable sidebar items, buttons, tabs, breadcrumbs, dropdown items, arrows, and tiles!
         platform::CursorShape desiredCursor = platform::CursorShape::Arrow;
         if (hit.action == ExplorerActionId::NavSplitter) {
             desiredCursor = platform::CursorShape::ResizeEW;
         } else if (hit.action == ExplorerActionId::NavScrollbar ||
-                   hit.action == ExplorerActionId::GridScrollbar) {
+                   hit.action == ExplorerActionId::GridScrollbar ||
+                   hit.action == ExplorerActionId::DropdownBackdrop ||
+                   hit.action == ExplorerActionId::DropdownDismiss) {
             desiredCursor = platform::CursorShape::Arrow;
         } else if (hit.action == ExplorerActionId::GridArea) {
             if (app->hitTestThumbnail(static_cast<int>(xpos), static_cast<int>(ypos)) >= 0) {
@@ -7646,6 +8158,7 @@ std::unique_ptr<ViewerApp> createWindowApp(
     app.hudPinned = savedSettings.hudPinned;
     app.explorerChromeVisible = savedSettings.explorerChromeVisible;
     app.thumbCaptionsVisible = savedSettings.thumbCaptionsVisible;
+    app.thumbGalleryMode = savedSettings.thumbGalleryMode;
     app.navPaneWidthDip = std::clamp(savedSettings.navPaneWidthDip, 140, 520);
     app.launchedIntoExplorer = launchedIntoExplorer;
     app.explorerTheme = ExplorerTheme::fromWindowsSystem();
@@ -7678,6 +8191,9 @@ std::unique_ptr<ViewerApp> createWindowApp(
     hostCallbacks.onThemeChanged = [&app]() { app.themeChangedRequested = true; };
     hostCallbacks.onFocusChanged = [&app](const bool focused) {
         app.explorerFocused = focused;
+        if (!focused) {
+            app.closeDropdown();
+        }
         app.uiDirty = true;
         app.needsRender = true;
     };
@@ -7849,6 +8365,7 @@ void spawnTornOffWindow(SharedRuntime& shared, PendingTearOff&& req) {
     s.navPaneWidthDip = req.navPaneWidthDip;
     s.explorerChromeVisible = req.chromeVisible;
     s.thumbCaptionsVisible = req.captionsVisible;
+    s.thumbGalleryMode = req.galleryMode;
     s.sortOrder = (req.sortOrder == FolderSortOrder::Name) ? 1 : 0;
 
     int curX = 0, curY = 0;
@@ -7867,6 +8384,7 @@ void spawnTornOffWindow(SharedRuntime& shared, PendingTearOff&& req) {
         w.navPaneWidthDip = std::clamp(s.navPaneWidthDip, 140, 520);
         w.explorerChromeVisible = s.explorerChromeVisible;
         w.thumbCaptionsVisible = s.thumbCaptionsVisible;
+        w.thumbGalleryMode = s.thumbGalleryMode;
         w.folderIndex.setSortOrder(req.sortOrder);
         if (req.source != nullptr) {
             w.explorerTheme = req.source->explorerTheme;
@@ -8142,6 +8660,9 @@ void tickWindowApp(ViewerApp& app) {
     }
     if (std::exchange(app.toggleCaptionsRequested, false)) {
         app.toggleThumbCaptions();
+    }
+    if (std::exchange(app.toggleGalleryModeRequested, false)) {
+        app.setThumbGalleryMode(!app.thumbGalleryMode);
     }
     if (std::exchange(app.newTabRequested, false)) {
         app.openNewExplorerTab(platform::userHomeDir());
@@ -8464,6 +8985,7 @@ void run(StartupTarget target) {
                         spareSettings.navPaneWidthDip = multiTabWin->navPaneWidthDip;
                         spareSettings.explorerChromeVisible = multiTabWin->explorerChromeVisible;
                         spareSettings.thumbCaptionsVisible = multiTabWin->thumbCaptionsVisible;
+                        spareSettings.thumbGalleryMode = multiTabWin->thumbGalleryMode;
                         spareSettings.sortOrder = (multiTabWin->folderIndex.sortOrder() == FolderSortOrder::Name) ? 1 : 0;
                         auto sp = createWindowApp(shared, matchRect, spareSettings, /*launchedIntoExplorer=*/true);
                         sp->ensureThumbResourcesInitialized();

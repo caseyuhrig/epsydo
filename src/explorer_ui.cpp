@@ -60,6 +60,26 @@ struct MeshBuilder {
         rect(r.x0, r.y0, r.x1, r.y1, c, radius, stroke);
     }
 
+    void softShadow(const UiRect& r, const float offsetX, const float offsetY,
+                    const float radius, const float blurPx, const ThemeColor c) {
+        if (!r.valid() || c.a == 0 || blurPx <= 0.5f) return;
+        const float pad = blurPx * 1.45f;
+        const float x0 = r.x0 + offsetX - pad;
+        const float y0 = r.y0 + offsetY - pad;
+        const float x1 = r.x1 + offsetX + pad;
+        const float y1 = r.y1 + offsetY + pad;
+        const float halfW = r.width() * 0.5f;
+        const float halfH = r.height() * 0.5f;
+        const float qHalfW = halfW + pad;
+        const float qHalfH = halfH + pad;
+        const float rf = c.rf(), gf = c.gf(), bf = c.bf(), af = c.af();
+        const UiVertex v0{ndcX(x0), ndcY(y0), 0.0f, rf, gf, bf, af, -qHalfW, -qHalfH, 3.0f, 0.0f, halfW, halfH, radius, blurPx};
+        const UiVertex v1{ndcX(x1), ndcY(y0), 0.0f, rf, gf, bf, af,  qHalfW, -qHalfH, 3.0f, 0.0f, halfW, halfH, radius, blurPx};
+        const UiVertex v2{ndcX(x1), ndcY(y1), 0.0f, rf, gf, bf, af,  qHalfW,  qHalfH, 3.0f, 0.0f, halfW, halfH, radius, blurPx};
+        const UiVertex v3{ndcX(x0), ndcY(y1), 0.0f, rf, gf, bf, af, -qHalfW,  qHalfH, 3.0f, 0.0f, halfW, halfH, radius, blurPx};
+        pushQuad(v0, v1, v2, v3);
+    }
+
     void line(const float x0, const float y0, const float x1, const float y1,
               const float thickness, const ThemeColor c) {
         if (c.a == 0) return;
@@ -357,28 +377,43 @@ ExplorerRegions computeExplorerRegions(
         }
     }
 
-    // Command bar buttons.
+    // Command bar buttons (Win11 Explorer layout with grouped dividers & Sort/View/Tools dropdowns).
     const float cmdBtnH = dip(28.0f, r.dpiScale);
     const float cmdCy = (r.commandBar.y0 + r.commandBar.y1) * 0.5f;
     float cx = r.commandBar.x0 + dip(10.0f, r.dpiScale);
     const float cmdGap = dip(4.0f, r.dpiScale);
-    auto addCmd = [&](const ExplorerActionId act, const std::string& label, const bool active, const bool enabled) {
-        const float w = font.measureWidth(label, UiFontSize::Regular) + dip(18.0f, r.dpiScale);
+    const float iconPad = font.hasIconFont() ? dip(18.0f, r.dpiScale) : 0.0f;
+    const float chevPad = dip(15.0f, r.dpiScale);
+    auto addCmd = [&](const ExplorerActionId act, const std::string& label, const uint32_t fluentIcon,
+                      const bool active, const bool enabled, const bool hasChevron = false) {
+        const float textW = font.measureWidth(label, UiFontSize::Regular);
+        const float w = dip(18.0f, r.dpiScale) + (fluentIcon != 0 ? iconPad : 0.0f) + textW + (hasChevron ? chevPad : 0.0f);
         if (cx + w > r.commandBar.x1 - dip(108.0f, r.dpiScale)) return;
         r.commandButtons.push_back({
-            act, label, {cx, cmdCy - cmdBtnH * 0.5f, cx + w, cmdCy + cmdBtnH * 0.5f}, active, enabled
+            act, label, fluentIcon,
+            {cx, cmdCy - cmdBtnH * 0.5f, cx + w, cmdCy + cmdBtnH * 0.5f},
+            active, enabled, hasChevron
         });
         cx += w + cmdGap;
     };
-    addCmd(ExplorerActionId::CmdNewFolder, "+ New", false, true);
-    addCmd(ExplorerActionId::CmdRename, "Rename", false, state.hasSelection);
-    addCmd(ExplorerActionId::CmdDelete, "Delete", false, state.hasSelection);
-    addCmd(ExplorerActionId::CmdToggleSort, state.sortOrder == 1 ? "Sort: Name" : "Sort: Modified", false, true);
-    addCmd(ExplorerActionId::CmdThumbSmaller, "Size -", false, state.thumbCellSize > 96);
-    addCmd(ExplorerActionId::CmdThumbLarger, "Size +", false, state.thumbCellSize < 384);
-    addCmd(ExplorerActionId::CmdToggleCaptions, "Filenames", state.captionsVisible, true);
-    addCmd(ExplorerActionId::CmdToggleFavorites, "Favorites", state.favoritesOnly, true);
-    addCmd(ExplorerActionId::CmdCheckDuplicates, "Duplicates", false, state.canDedupe);
+    auto addSep = [&]() {
+        if (cx + dip(12.0f, r.dpiScale) > r.commandBar.x1 - dip(112.0f, r.dpiScale)) return;
+        cx += dip(3.0f, r.dpiScale);
+        r.commandSeparatorsX.push_back(std::round(cx));
+        cx += dip(7.0f, r.dpiScale);
+    };
+
+    addCmd(ExplorerActionId::CmdNewFolder, "New", 0xE710, false, true, false);
+    addSep();
+    addCmd(ExplorerActionId::CmdRename, "Rename", 0xE8AC, false, state.hasSelection, false);
+    addCmd(ExplorerActionId::CmdDelete, "Delete", 0xE74D, false, state.hasSelection, false);
+    addSep();
+    addCmd(ExplorerActionId::CmdSortMenu, "Sort", 0xE8CB,
+            state.openDropdown == ExplorerDropdownKind::Sort, true, true);
+    addCmd(ExplorerActionId::CmdViewMenu, "View", state.galleryMode ? 0xF0E2 : 0xE80A,
+            state.openDropdown == ExplorerDropdownKind::View, true, true);
+    addCmd(ExplorerActionId::CmdToolsMenu, "Tools", 0xE90F,
+            state.openDropdown == ExplorerDropdownKind::Tools, true, true);
 
     // Right-aligned "Minimal (N)" toggle button.
     const std::string minLabel = "Minimal (N)";
@@ -387,10 +422,100 @@ ExplorerRegions computeExplorerRegions(
         r.commandButtons.push_back({
             ExplorerActionId::CmdToggleChrome,
             minLabel,
+            0,
             {r.commandBar.x1 - dip(10.0f, r.dpiScale) - minW, cmdCy - cmdBtnH * 0.5f,
              r.commandBar.x1 - dip(10.0f, r.dpiScale), cmdCy + cmdBtnH * 0.5f},
-            false, true
+            false, true, false
         });
+    }
+
+    // Active Win11 toolbar dropdown menu layout (anchored beneath Sort / View / Tools).
+    if (state.openDropdown != ExplorerDropdownKind::None) {
+        ExplorerActionId anchorAct = ExplorerActionId::None;
+        if (state.openDropdown == ExplorerDropdownKind::Sort) anchorAct = ExplorerActionId::CmdSortMenu;
+        else if (state.openDropdown == ExplorerDropdownKind::View) anchorAct = ExplorerActionId::CmdViewMenu;
+        else if (state.openDropdown == ExplorerDropdownKind::Tools) anchorAct = ExplorerActionId::CmdToolsMenu;
+
+        UiRect anchorRect{};
+        for (const auto& b : r.commandButtons) {
+            if (b.action == anchorAct) {
+                anchorRect = b.rect;
+                break;
+            }
+        }
+        if (anchorRect.valid()) {
+            auto pushItem = [&](const ExplorerMenuAction act, const std::string& label,
+                                const std::string& shortcut, const bool checked,
+                                const bool radio, const bool enabled = true) {
+                r.dropdownItems.push_back({act, label, shortcut, {}, false, checked, radio, enabled});
+            };
+            auto pushSep = [&]() {
+                r.dropdownItems.push_back({ExplorerMenuAction::None, {}, {}, {}, true, false, false, false});
+            };
+
+            if (state.openDropdown == ExplorerDropdownKind::Sort) {
+                pushItem(ExplorerMenuAction::SortLastModified, "Last modified", "S", state.sortOrder == 0, true);
+                pushItem(ExplorerMenuAction::SortName, "Name", "", state.sortOrder == 1, true);
+            } else if (state.openDropdown == ExplorerDropdownKind::View) {
+                pushItem(ExplorerMenuAction::ViewGridUniform, "Uniform grid", "G", !state.galleryMode, true);
+                pushItem(ExplorerMenuAction::ViewGalleryJustified, "Justified gallery", "G", state.galleryMode, true);
+                pushSep();
+                pushItem(ExplorerMenuAction::SizeExtraLarge, "Extra large icons", "", state.thumbCellSize >= 296, true);
+                pushItem(ExplorerMenuAction::SizeLarge, "Large icons", "", state.thumbCellSize >= 236 && state.thumbCellSize < 296, true);
+                pushItem(ExplorerMenuAction::SizeMedium, "Medium icons", "", state.thumbCellSize >= 180 && state.thumbCellSize < 236, true);
+                pushItem(ExplorerMenuAction::SizeSmall, "Small icons", "", state.thumbCellSize >= 128 && state.thumbCellSize < 180, true);
+                pushItem(ExplorerMenuAction::SizeCompact, "Compact icons", "", state.thumbCellSize < 128, true);
+                pushSep();
+                pushItem(ExplorerMenuAction::ToggleFilenames, "Filenames", "C", state.captionsVisible, false);
+                pushItem(ExplorerMenuAction::ToggleFavoritesOnly, "Favorites only", "F", state.favoritesOnly, false);
+                pushItem(ExplorerMenuAction::ToggleMinimalMode, "Minimal mode", "N", !state.chromeVisible, false);
+            } else if (state.openDropdown == ExplorerDropdownKind::Tools) {
+                pushItem(ExplorerMenuAction::ToolExactDuplicates, "Find exact duplicates...", "", false, false, state.canDedupe);
+                pushItem(ExplorerMenuAction::ToolMoveFavorites, "Move favorites...", "M", false, false, state.hasFolderFavorites);
+            }
+
+            const float s = r.dpiScale;
+            const float padOuter = dip(5.0f, s);
+            const float itemH = dip(30.0f, s);
+            const float sepH = dip(9.0f, s);
+            const float leftMarkW = dip(26.0f, s);
+            const float rightPad = dip(14.0f, s);
+            const float shortcutGap = dip(24.0f, s);
+
+            float menuW = dip(196.0f, s);
+            float totalH = padOuter * 2.0f;
+            for (const auto& it : r.dropdownItems) {
+                if (it.isSeparator) {
+                    totalH += sepH;
+                } else {
+                    totalH += itemH;
+                    const float lw = font.measureWidth(it.label, UiFontSize::Regular);
+                    const float sw = it.shortcut.empty() ? 0.0f
+                            : (shortcutGap + font.measureWidth(it.shortcut, UiFontSize::Small));
+                    menuW = std::max(menuW, padOuter * 2.0f + leftMarkW + lw + sw + rightPad);
+                }
+            }
+            menuW = std::min(menuW, std::max(dip(180.0f, s), fw - dip(24.0f, s)));
+
+            float mx0 = anchorRect.x0;
+            if (mx0 + menuW > fw - dip(10.0f, s)) {
+                mx0 = std::max(dip(10.0f, s), fw - dip(10.0f, s) - menuW);
+            }
+            const float my0 = anchorRect.y1 + dip(4.0f, s);
+            const float my1 = std::min(fh - dip(10.0f, s), my0 + totalH);
+            r.dropdownRect = {std::round(mx0), std::round(my0), std::round(mx0 + menuW), std::round(my1)};
+
+            float iy = r.dropdownRect.y0 + padOuter;
+            for (auto& it : r.dropdownItems) {
+                if (it.isSeparator) {
+                    it.rect = {r.dropdownRect.x0 + dip(10.0f, s), iy, r.dropdownRect.x1 - dip(10.0f, s), iy + sepH};
+                    iy += sepH;
+                } else {
+                    it.rect = {r.dropdownRect.x0 + padOuter, iy, r.dropdownRect.x1 - padOuter, iy + itemH};
+                    iy += itemH;
+                }
+            }
+        }
     }
 
     // Nav tree scroll metrics (slim Win11 scrollbar with top/bottom arrows, no track background).
@@ -485,6 +610,30 @@ ExplorerHitResult hitTestExplorerUi(
             return {ExplorerActionId::GridArea, -1, 0};
         }
         return {};
+    }
+
+    // Active toolbar dropdown menu takes top hit-test priority.
+    if (state.openDropdown != ExplorerDropdownKind::None && r.dropdownRect.valid()) {
+        if (r.dropdownRect.contains(px, py)) {
+            for (size_t i = 0; i < r.dropdownItems.size(); i++) {
+                const auto& it = r.dropdownItems[i];
+                if (!it.isSeparator && it.enabled && it.rect.contains(px, py)) {
+                    return {ExplorerActionId::DropdownItem, static_cast<int>(i), 0};
+                }
+            }
+            return {ExplorerActionId::DropdownBackdrop, -1, 0};
+        }
+        // Still allow hovering/clicking the Sort / View / Tools toolbar triggers to switch or toggle menus.
+        for (size_t i = 0; i < r.commandButtons.size(); i++) {
+            const auto& b = r.commandButtons[i];
+            if ((b.action == ExplorerActionId::CmdSortMenu ||
+                 b.action == ExplorerActionId::CmdViewMenu ||
+                 b.action == ExplorerActionId::CmdToolsMenu) &&
+                b.rect.contains(px, py)) {
+                return {b.action, static_cast<int>(i), 0};
+            }
+        }
+        return {ExplorerActionId::DropdownDismiss, -1, 0};
     }
 
     // Caption buttons.
@@ -852,7 +1001,10 @@ void buildExplorerUiMesh(
             }
         }
 
-        // 4. Command Bar buttons.
+        // 4. Command Bar buttons & subtle Win11 group separators.
+        for (const float sx : r.commandSeparatorsX) {
+            mb.rect(sx, r.commandBar.y0 + dip(10.0f, s), sx + 1.0f, r.commandBar.y1 - dip(10.0f, s), theme.separator);
+        }
         for (size_t i = 0; i < r.commandButtons.size(); i++) {
             const auto& btn = r.commandButtons[i];
             const bool hov = btn.enabled && state.hovered.action == btn.action &&
@@ -862,10 +1014,27 @@ void buildExplorerUiMesh(
             } else if (hov) {
                 mb.rect(btn.rect, theme.itemHover, dip(4.0f, s));
             }
-            const ThemeColor tc = !btn.enabled ? theme.textDisabled
-                    : (btn.active ? theme.accent : theme.textPrimary);
+            const ThemeColor tc = !btn.enabled ? theme.textDisabled : theme.textPrimary;
+            const ThemeColor ic = !btn.enabled ? theme.textDisabled
+                    : (btn.active ? theme.accent : theme.iconDefault);
+            float tx = btn.rect.x0 + dip(9.0f, s);
+            const float btnCy = (btn.rect.y0 + btn.rect.y1) * 0.5f;
+            if (btn.fluentIcon != 0 && font.hasIconFont()) {
+                mb.iconGlyph(font, btn.fluentIcon, dip(13.5f, s), tx + dip(6.0f, s), btnCy, ic);
+                tx += dip(18.0f, s);
+            }
             mb.text(font, btn.label, UiFontSize::Regular,
-                    btn.rect.x0 + dip(9.0f, s), btn.rect.y0, btn.rect.height(), true, tc, &btn.rect);
+                    tx, btn.rect.y0, btn.rect.height(), true, tc, &btn.rect);
+            if (btn.hasChevron) {
+                const float chevCx = btn.rect.x1 - dip(10.0f, s);
+                if (font.hasIconFont()) {
+                    mb.iconGlyph(font, 0xE70D, dip(8.5f, s), chevCx, btnCy + dip(0.5f, s),
+                            btn.enabled ? theme.iconMuted : theme.textDisabled);
+                } else {
+                    mb.drawChevronDown(chevCx, btnCy, dip(3.0f, s), stroke1,
+                            btn.enabled ? theme.iconMuted : theme.textDisabled);
+                }
+            }
         }
 
         // 5. Left Windows Shell Namespace Navigation Tree.
@@ -1051,6 +1220,57 @@ void buildExplorerUiMesh(
             mb.text(font, truncated, UiFontSize::Small, tx + 1.0f, ty + 1.0f, capH, false, shadowCol, &r.gridRect);
             mb.text(font, truncated, UiFontSize::Small, tx, ty, capH, false, textCol, &r.gridRect);
         }
+    }
+
+    // 7b. Active Windows 11 toolbar dropdown popup menu (floats above grid & captions).
+    if (state.chromeVisible && state.openDropdown != ExplorerDropdownKind::None && r.dropdownRect.valid()) {
+        const float menuRad = dip(8.0f, s);
+        const ThemeColor menuBg = theme.darkMode ? ThemeColor{38, 38, 42, 252} : ThemeColor{252, 252, 253, 252};
+        const ThemeColor menuBorder = theme.darkMode ? ThemeColor{68, 68, 74, 255} : ThemeColor{210, 212, 218, 255};
+        const ThemeColor itemHov = theme.darkMode ? ThemeColor{255, 255, 255, 18} : ThemeColor{0, 0, 0, 12};
+
+        mb.softShadow(r.dropdownRect, dip(2.0f, s), dip(6.0f, s), menuRad, dip(22.0f, s), {0, 0, 0, 125});
+        mb.softShadow(r.dropdownRect, dip(0.5f, s), dip(2.0f, s), menuRad, dip(7.0f, s), {0, 0, 0, 85});
+        mb.rect(r.dropdownRect, menuBg, menuRad);
+
+        for (size_t i = 0; i < r.dropdownItems.size(); i++) {
+            const auto& it = r.dropdownItems[i];
+            if (it.isSeparator) {
+                const float sy = std::round((it.rect.y0 + it.rect.y1) * 0.5f);
+                mb.rect(it.rect.x0, sy, it.rect.x1, sy + 1.0f, theme.separator);
+                continue;
+            }
+            const bool hov = it.enabled &&
+                             state.hovered.action == ExplorerActionId::DropdownItem &&
+                             state.hovered.index == static_cast<int>(i);
+            if (hov) {
+                mb.rect(it.rect, itemHov, dip(4.0f, s));
+            }
+            const float cy = (it.rect.y0 + it.rect.y1) * 0.5f;
+            const ThemeColor fg = it.enabled ? theme.textPrimary : theme.textDisabled;
+            const float markCx = it.rect.x0 + dip(13.0f, s);
+            if (it.checked) {
+                if (it.radio) {
+                    const float dotR = dip(2.6f, s);
+                    mb.rect(markCx - dotR, cy - dotR, markCx + dotR, cy + dotR, theme.accent, dotR);
+                } else if (font.hasIconFont()) {
+                    mb.iconGlyph(font, 0xE73E, dip(11.0f, s), markCx, cy, theme.accent);
+                } else {
+                    const float st = std::max(1.3f, dip(1.5f, s));
+                    mb.line(markCx - dip(4.0f, s), cy, markCx - dip(1.0f, s), cy + dip(3.0f, s), st, theme.accent);
+                    mb.line(markCx - dip(1.2f, s), cy + dip(3.0f, s), markCx + dip(4.2f, s), cy - dip(3.2f, s), st, theme.accent);
+                }
+            }
+            const float textX = it.rect.x0 + dip(26.0f, s);
+            mb.text(font, it.label, UiFontSize::Regular, textX, it.rect.y0, it.rect.height(), true, fg, &it.rect);
+            if (!it.shortcut.empty()) {
+                const float sw = font.measureWidth(it.shortcut, UiFontSize::Small);
+                mb.text(font, it.shortcut, UiFontSize::Small,
+                        it.rect.x1 - dip(10.0f, s) - sw, it.rect.y0, it.rect.height(), true,
+                        it.enabled ? theme.textSecondary : theme.textDisabled, &it.rect);
+            }
+        }
+        mb.rect(r.dropdownRect, menuBorder, menuRad, 1.0f);
     }
 
     // 8. Custom Windows 11 1px outer window border (always rendered in Explorer/Thumbnail mode when not maximized).

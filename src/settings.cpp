@@ -61,6 +61,8 @@ AppSettings SettingsStore::load() {
             s.explorerChromeVisible = (val == "1" || val == "true");
         } else if (key == "thumb_captions") {
             s.thumbCaptionsVisible = (val == "1" || val == "true");
+        } else if (key == "thumb_gallery_mode") {
+            s.thumbGalleryMode = (val == "1" || val == "true");
         } else if (key == "nav_pane_width") {
             const int parsed = std::atoi(val.c_str());
             if (parsed >= 140 && parsed <= 520) s.navPaneWidthDip = parsed;
@@ -90,6 +92,7 @@ bool SettingsStore::save(const AppSettings& s) {
         out << "hud_pinned=" << (s.hudPinned ? "1" : "0") << "\n";
         out << "explorer_chrome=" << (s.explorerChromeVisible ? "1" : "0") << "\n";
         out << "thumb_captions=" << (s.thumbCaptionsVisible ? "1" : "0") << "\n";
+        out << "thumb_gallery_mode=" << (s.thumbGalleryMode ? "1" : "0") << "\n";
         out << "nav_pane_width=" << std::clamp(s.navPaneWidthDip, 140, 520) << "\n";
         out.flush();
         if (!out) {

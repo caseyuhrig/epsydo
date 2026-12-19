@@ -76,6 +76,31 @@ struct ExplorerTileCaption {
     bool selected = false;
 };
 
+enum class ExplorerDropdownKind {
+    None,
+    Sort,
+    View,
+    Tools,
+};
+
+enum class ExplorerMenuAction {
+    None,
+    SortLastModified,
+    SortName,
+    ViewGridUniform,
+    ViewGalleryJustified,
+    SizeExtraLarge,
+    SizeLarge,
+    SizeMedium,
+    SizeSmall,
+    SizeCompact,
+    ToggleFilenames,
+    ToggleFavoritesOnly,
+    ToggleMinimalMode,
+    ToolExactDuplicates,
+    ToolMoveFavorites,
+};
+
 enum class ExplorerActionId {
     None,
     TabSelect,
@@ -92,6 +117,9 @@ enum class ExplorerActionId {
     CmdNewFolder,
     CmdRename,
     CmdDelete,
+    CmdSortMenu,
+    CmdViewMenu,
+    CmdToolsMenu,
     CmdToggleSort,
     CmdThumbSmaller,
     CmdThumbLarger,
@@ -99,6 +127,9 @@ enum class ExplorerActionId {
     CmdToggleFavorites,
     CmdCheckDuplicates,
     CmdToggleChrome,
+    DropdownItem,
+    DropdownBackdrop,
+    DropdownDismiss,
     NavTreeToggleExpand,
     NavTreeActivate,
     NavScrollbarUp,
@@ -151,11 +182,27 @@ struct ExplorerRegions {
     struct CmdButton {
         ExplorerActionId action = ExplorerActionId::None;
         std::string label;
+        uint32_t fluentIcon = 0;
         UiRect rect;
         bool active = false;
         bool enabled = true;
+        bool hasChevron = false;
     };
     std::vector<CmdButton> commandButtons;
+    std::vector<float> commandSeparatorsX;
+
+    struct DropdownItem {
+        ExplorerMenuAction menuAction = ExplorerMenuAction::None;
+        std::string label;
+        std::string shortcut;
+        UiRect rect;
+        bool isSeparator = false;
+        bool checked = false;
+        bool radio = false;
+        bool enabled = true;
+    };
+    UiRect dropdownRect;
+    std::vector<DropdownItem> dropdownItems;
 
     float navRowHeight = 28.0f;
     float navMaxScrollY = 0.0f;
@@ -178,14 +225,17 @@ struct ExplorerUiState {
     bool maximized = false;
     bool focused = true;
     bool captionsVisible = true;
+    bool galleryMode = false;
     bool favoritesOnly = false;
     bool canGoBack = false;
     bool canGoForward = false;
     bool canGoUp = false;
     bool hasSelection = false;
     bool canDedupe = false;
+    bool hasFolderFavorites = false;
     int sortOrder = 0;  // 0 = Modified, 1 = Name
     int thumbCellSize = 216;
+    ExplorerDropdownKind openDropdown = ExplorerDropdownKind::None;
     int navPaneWidthDip = 232;
     float navScrollY = 0.0f;
     bool navScrollbarDragging = false;

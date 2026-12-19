@@ -12,6 +12,7 @@ struct AppSettings {
     bool hudPinned = false;
     bool explorerChromeVisible = true;
     bool thumbCaptionsVisible = true;
+    bool thumbGalleryMode = false;  // false = Uniform Grid, true = Justified Gallery (true aspect ratios)
     int navPaneWidthDip = 232;
 };
 
