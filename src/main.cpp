@@ -141,7 +141,8 @@ constexpr float CLEAR_LINEAR = 0.007f;
 // 1022 dynamic LRU layers keep ~15-25 full pages resident in VRAM; the final 2 layers hold
 // reusable "Rendering..." and "Unavailable" placeholders drawn in the same single draw call.
 constexpr uint32_t THUMB_GPU_SLOTS = 512;
-constexpr uint32_t THUMB_DYNAMIC_SLOTS = THUMB_GPU_SLOTS - 2;
+constexpr uint32_t THUMB_DYNAMIC_SLOTS = THUMB_GPU_SLOTS - 3;
+constexpr uint32_t THUMB_VIDEO_PREVIEW_LAYER = THUMB_GPU_SLOTS - 3;
 constexpr uint32_t THUMB_LOADING_LAYER = THUMB_GPU_SLOTS - 2;
 constexpr uint32_t THUMB_FAILED_LAYER = THUMB_GPU_SLOTS - 1;
 
@@ -1497,6 +1498,18 @@ struct ViewerApp {
     std::unordered_set<size_t> thumbFailedIndices;
     size_t lastClickedThumb = static_cast<size_t>(-1);
     std::chrono::steady_clock::time_point lastClickTime{};
+
+    // Silent hover-to-play video preview state in Explorer grid.
+    platform::VideoPreviewStream videoPreviewStream;
+    std::vector<uint8_t> videoPreviewFrameScratch;
+    bool videoPreviewPending = false;
+    bool videoPreviewActive = false;
+    bool videoPreviewHasFrame = false;
+    size_t videoPreviewFileIndex = SIZE_MAX;
+    std::filesystem::path videoPreviewPath;
+    std::chrono::steady_clock::time_point videoHoverStartTime{};
+    int videoPreviewW = 0;
+    int videoPreviewH = 0;
 
     int imageWidth = 0;
     int imageHeight = 0;
@@ -3277,6 +3290,7 @@ struct ViewerApp {
             ModalDialogConfig cfg,
             std::function<std::string(const std::string&)> validator = nullptr) {
         if (activeWindow() == nullptr) return false;
+        stopVideoPreview();
         ensureUiResourcesInitialized();
 
         modalState.init(std::move(cfg));
@@ -3768,6 +3782,151 @@ struct ViewerApp {
         return changed;
     }
 
+    void stopVideoPreview() {
+        const bool wasVisual = videoPreviewActive && videoPreviewHasFrame;
+        videoPreviewStream.stop();
+        videoPreviewPending = false;
+        videoPreviewActive = false;
+        videoPreviewHasFrame = false;
+        videoPreviewFileIndex = SIZE_MAX;
+        videoPreviewPath.clear();
+        videoPreviewW = 0;
+        videoPreviewH = 0;
+        if (wasVisual) {
+            thumbGridDirty = true;
+            needsRender = true;
+        }
+    }
+
+    void updateVideoHoverTarget(const int hitIndex) {
+        if (!thumbnailMode || modalActive || openDropdown != ExplorerDropdownKind::None ||
+            tabDragging || tearOffDragActive ||
+            navSplitterDragging || navScrollbarDragging || gridScrollbarDragging ||
+            hitIndex < 0) {
+            if (videoPreviewPending || videoPreviewActive) {
+                stopVideoPreview();
+            }
+            return;
+        }
+        int curSX = 0, curSY = 0;
+        if (!platform::cursorScreenPos(curSX, curSY) ||
+            !windowHost.isSlotTopmostAtScreenPoint(activeSlot, curSX, curSY)) {
+            if (videoPreviewPending || videoPreviewActive) {
+                stopVideoPreview();
+            }
+            return;
+        }
+        const size_t idx = static_cast<size_t>(hitIndex);
+        if (idx >= thumbFiles.size() || isThumbDirectory(idx) ||
+            !isSupportedVideoExtension(thumbFiles[idx])) {
+            if (videoPreviewPending || videoPreviewActive) {
+                stopVideoPreview();
+            }
+            return;
+        }
+        if ((videoPreviewPending || videoPreviewActive) &&
+            videoPreviewFileIndex == idx &&
+            videoPreviewPath == thumbFiles[idx]) {
+            return;
+        }
+        stopVideoPreview();
+        videoPreviewPending = true;
+        videoPreviewFileIndex = idx;
+        videoPreviewPath = thumbFiles[idx];
+        videoHoverStartTime = std::chrono::steady_clock::now();
+    }
+
+    void tickVideoPreview() {
+        if (!thumbnailMode || modalActive || openDropdown != ExplorerDropdownKind::None ||
+            tabDragging || tearOffDragActive ||
+            navSplitterDragging || navScrollbarDragging || gridScrollbarDragging) {
+            if (videoPreviewPending || videoPreviewActive) {
+                stopVideoPreview();
+            }
+            return;
+        }
+        if (videoPreviewPending || videoPreviewActive) {
+            int curSX = 0, curSY = 0, curCX = 0, curCY = 0;
+            if (!platform::cursorScreenPos(curSX, curSY) ||
+                !windowHost.isSlotTopmostAtScreenPoint(activeSlot, curSX, curSY) ||
+                !windowHost.screenToClient(activeSlot, curSX, curSY, curCX, curCY)) {
+                stopVideoPreview();
+                return;
+            }
+            const ExplorerHitResult uiHit = hitTestExplorerUi(
+                    explorerRegions, explorerState, static_cast<float>(curCX), static_cast<float>(curCY));
+            const int hit = (uiHit.action == ExplorerActionId::GridArea) ? hitTestThumbnail(curCX, curCY) : -1;
+            updateVideoHoverTarget(hit);
+            if (!videoPreviewPending && !videoPreviewActive) {
+                return;
+            }
+        }
+
+        if (videoPreviewPending) {
+            const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - videoHoverStartTime).count();
+            if (elapsedMs < 180) return;
+
+            const int maxDim = ThumbCache::MAX_THUMB_DIM;
+            int targetW = maxDim & ~1;
+            int targetH = std::max(32, ((maxDim * 9) / 16) & ~1);
+            if (const auto slotIt = thumbFileToSlot.find(videoPreviewFileIndex); slotIt != thumbFileToSlot.end()) {
+                const ThumbGpuSlot& gs = thumbGpuSlots[slotIt->second];
+                if (gs.isFullFrameThumb && gs.width > 0 && gs.height > 0) {
+                    const double scale = std::min(1.0,
+                            static_cast<double>(maxDim) / static_cast<double>(std::max(gs.width, gs.height)));
+                    targetW = std::clamp(static_cast<int>(std::lround(gs.width * scale)) & ~1, 32, ThumbCache::MAX_THUMB_DIM);
+                    targetH = std::clamp(static_cast<int>(std::lround(gs.height * scale)) & ~1, 32, ThumbCache::MAX_THUMB_DIM);
+                }
+            }
+            if (videoPreviewStream.start(videoPreviewPath, targetW, targetH, 24)) {
+                videoPreviewPending = false;
+                videoPreviewActive = true;
+                videoPreviewHasFrame = false;
+            } else {
+                stopVideoPreview();
+            }
+            return;
+        }
+
+        if (videoPreviewActive) {
+            int fw = 0, fh = 0;
+            if (videoPreviewStream.takeLatestFrame(videoPreviewFrameScratch, fw, fh)) {
+                if (thumbArrayTexture != nullptr &&
+                    fw > 0 && fh > 0 &&
+                    fw <= ThumbCache::MAX_THUMB_DIM && fh <= ThumbCache::MAX_THUMB_DIM) {
+                    auto mips = ThumbCache::buildMipChain(
+                            videoPreviewFrameScratch.data(), fw, fh, /*opaqueEdgeClamp=*/true);
+                    for (uint8_t level = 0; level < mips.size(); level++) {
+                        ThumbMipLevel& m = mips[level];
+                        if (m.width <= 0 || m.height <= 0 || m.rgba.empty()) continue;
+                        auto* kept = new std::vector<uint8_t>(std::move(m.rgba));
+                        filament::Texture::PixelBufferDescriptor buffer(
+                                kept->data(),
+                                kept->size(),
+                                filament::Texture::Format::RGBA,
+                                filament::Texture::Type::UBYTE,
+                                [](void*, size_t, void* user) { delete static_cast<std::vector<uint8_t>*>(user); },
+                                kept);
+                        thumbArrayTexture->setImage(*engine, level,
+                                0, 0, THUMB_VIDEO_PREVIEW_LAYER,
+                                static_cast<uint32_t>(m.width), static_cast<uint32_t>(m.height), 1,
+                                std::move(buffer));
+                    }
+                    if (!videoPreviewHasFrame || videoPreviewW != fw || videoPreviewH != fh) {
+                        videoPreviewHasFrame = true;
+                        videoPreviewW = fw;
+                        videoPreviewH = fh;
+                        thumbGridDirty = true;
+                    }
+                    needsRender = true;
+                }
+            } else if (!videoPreviewStream.isRunning()) {
+                stopVideoPreview();
+            }
+        }
+    }
+
     bool computeGridScrollbarRects(
             const int fbWidth, const int fbHeight,
             UiRect& outTrack, UiRect& outThumb, double& outMaxScrollY) const {
@@ -3915,6 +4074,8 @@ struct ViewerApp {
                     const bool failed = thumbFailedIndices.find(idx) != thumbFailedIndices.end();
                     const auto slotIt = thumbFileToSlot.find(idx);
                     const bool loaded = (slotIt != thumbFileToSlot.end());
+                    const bool useVideoPreview = (videoPreviewActive && videoPreviewHasFrame &&
+                            idx == videoPreviewFileIndex && videoPreviewW > 0 && videoPreviewH > 0);
                     const bool isNonImage = isThumbDirectory(idx) || !FolderIndex::isSupportedImageExtension(thumbFiles[idx]);
                     bool bottomLight = !explorerTheme.darkMode;
 
@@ -3928,7 +4089,7 @@ struct ViewerApp {
                                 0.0f, 0.0f, 0.0f, 0.0f,
                                 0.0f, 0.0f);
                     }
-                    if (!loaded) {
+                    if (!loaded && !useVideoPreview) {
                         const float phLayer = static_cast<float>(failed ? THUMB_FAILED_LAYER : THUMB_LOADING_LAYER);
                         const float drawS = std::min(innerW, innerH);
                         const float drawX = cellX + (cellW - drawS) * 0.5f;
@@ -3945,13 +4106,16 @@ struct ViewerApp {
                         bottomLight = !explorerTheme.darkMode;
                     }
 
-                    if (loaded) {
-                        const uint32_t layer = slotIt->second;
-                        const ThumbGpuSlot& gpuSlot = thumbGpuSlots[layer];
+                    if (loaded || useVideoPreview) {
+                        const uint32_t layer = useVideoPreview ? THUMB_VIDEO_PREVIEW_LAYER : slotIt->second;
+                        const int srcW = useVideoPreview ? videoPreviewW : thumbGpuSlots[layer].width;
+                        const int srcH = useVideoPreview ? videoPreviewH : thumbGpuSlots[layer].height;
+                        const bool isSlotFullFrame = useVideoPreview ? true : thumbGpuSlots[layer].isFullFrameThumb;
+                        const bool slotBottomIsLight = loaded ? thumbGpuSlots[slotIt->second].bottomIsLight : false;
                         bottomLight = !explorerTheme.darkMode;
-                        if (gpuSlot.width > 0 && gpuSlot.height > 0) {
-                            const float texW = static_cast<float>(gpuSlot.width);
-                            const float texH = static_cast<float>(gpuSlot.height);
+                        if (srcW > 0 && srcH > 0) {
+                            const float texW = static_cast<float>(srcW);
+                            const float texH = static_cast<float>(srcH);
                             float drawX = 0.0f;
                             float drawY = 0.0f;
                             float drawW = 0.0f;
@@ -3963,7 +4127,7 @@ struct ViewerApp {
 
                             // In Justified Gallery mode, full-frame images & videos match their tile's exact
                             // aspect ratio (zero cropping!). In Uniform Grid mode, cover-crop cleanly to square.
-                            const bool isFullFrameMedia = (!isNonImage || gpuSlot.isFullFrameThumb);
+                            const bool isFullFrameMedia = (!isNonImage || isSlotFullFrame);
                             const bool useFullFrameCover =
                                     thumbLayout.scaleMode == ThumbScaleMode::Cover && isFullFrameMedia;
                             if (m.galleryMode && isFullFrameMedia) {
@@ -4005,15 +4169,15 @@ struct ViewerApp {
                                 u1 = std::clamp(cropX0 + side, 0.5f, maxU) * invAtlas;
                                 v1 = std::clamp(cropY0 + side, 0.5f, maxV) * invAtlas;
                             } else {
-                                const float boxMaxW = !gpuSlot.isFullFrameThumb ? (innerW * 0.72f) : innerW;
-                                const float boxMaxH = !gpuSlot.isFullFrameThumb ? (innerH * 0.72f) : innerH;
+                                const float boxMaxW = !isSlotFullFrame ? (innerW * 0.72f) : innerW;
+                                const float boxMaxH = !isSlotFullFrame ? (innerH * 0.72f) : innerH;
                                 const double scale = std::min(
-                                        static_cast<double>(boxMaxW) / static_cast<double>(gpuSlot.width),
-                                        static_cast<double>(boxMaxH) / static_cast<double>(gpuSlot.height));
-                                drawW = static_cast<float>(gpuSlot.width * scale);
-                                drawH = static_cast<float>(gpuSlot.height * scale);
+                                        static_cast<double>(boxMaxW) / static_cast<double>(srcW),
+                                        static_cast<double>(boxMaxH) / static_cast<double>(srcH));
+                                drawW = static_cast<float>(srcW * scale);
+                                drawH = static_cast<float>(srcH * scale);
                                 drawX = cellX + (cellW - drawW) * 0.5f;
-                                drawY = cellY + (cellH - drawH) * 0.5f - (!gpuSlot.isFullFrameThumb ? 6.0f : 0.0f);
+                                drawY = cellY + (cellH - drawH) * 0.5f - (!isSlotFullFrame ? 6.0f : 0.0f);
                                 u0 = 0.5f * invAtlas;
                                 v0 = 0.5f * invAtlas;
                                 u1 = (texW - 0.5f) * invAtlas;
@@ -4024,7 +4188,7 @@ struct ViewerApp {
                             // drawn graphic actually reaches behind the bottom caption strip.
                             const float captionTopY = cellY + cellH - 24.0f;
                             if (useFullFrameCover || (m.galleryMode && isFullFrameMedia) || (drawY + drawH) > captionTopY) {
-                                bottomLight = gpuSlot.bottomIsLight;
+                                bottomLight = slotBottomIsLight;
                             }
 
                             appendQuad(
@@ -4820,6 +4984,7 @@ struct ViewerApp {
     void syncThumbFilesFromFolderIndex(
             const std::optional<std::filesystem::path>& focusPath = std::nullopt,
             const size_t fallbackIndex = 0) {
+        stopVideoPreview();
         std::string lowerQuery = searchQuery;
         for (char& ch : lowerQuery) {
             if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
@@ -5858,6 +6023,9 @@ struct ViewerApp {
 
     void setOpenDropdown(const ExplorerDropdownKind kind) {
         if (openDropdown == kind) return;
+        if (kind != ExplorerDropdownKind::None) {
+            stopVideoPreview();
+        }
         openDropdown = kind;
         explorerState.openDropdown = kind;
         uiDirty = true;
@@ -6238,6 +6406,7 @@ struct ViewerApp {
 
     void exitThumbnailModeAndOpenSelected(const bool toggledByKey = false) {
         if (!thumbnailMode) return;
+        stopVideoPreview();
         if (thumbSelected < thumbFiles.size() && isThumbDirectory(thumbSelected)) {
             if (!toggledByKey || !hasLoadedImage) {
                 navigateThumbnailDirectory(thumbFiles[thumbSelected], std::nullopt, true);
@@ -6618,6 +6787,7 @@ struct ViewerApp {
 
     void showContextMenu(const int screenX, const int screenY) {
         if (transferInProgress || activeWindow() == nullptr) return;
+        stopVideoPreview();
 
         // When right-clicking a thumbnail in Thumbnail View, select it so copy/open actions target it.
         if (thumbnailMode) {
@@ -6806,6 +6976,7 @@ struct ViewerApp {
 
     void destroy() {
         log("Shutdown started");
+        stopVideoPreview();
         windowHost.closeProgressDialog();
         windowHost.closeMetadataWindow(-1);
         // Hide the viewer immediately so quitting feels instant and never triggers "Not Responding"
@@ -8716,6 +8887,7 @@ void onCursorPos(GLFWwindow* window, const double xpos, const double ypos) {
 
         // Update cursor shape: pointing finger on clickable sidebar items, buttons, tabs, breadcrumbs, dropdown items, arrows, and tiles!
         platform::CursorShape desiredCursor = platform::CursorShape::Arrow;
+        int hoveredThumbIdx = -1;
         if (hit.action == ExplorerActionId::NavSplitter) {
             desiredCursor = platform::CursorShape::ResizeEW;
         } else if (hit.action == ExplorerActionId::NavScrollbar ||
@@ -8724,13 +8896,15 @@ void onCursorPos(GLFWwindow* window, const double xpos, const double ypos) {
                    hit.action == ExplorerActionId::DropdownDismiss) {
             desiredCursor = platform::CursorShape::Arrow;
         } else if (hit.action == ExplorerActionId::GridArea) {
-            if (app->hitTestThumbnail(static_cast<int>(xpos), static_cast<int>(ypos)) >= 0) {
+            hoveredThumbIdx = app->hitTestThumbnail(static_cast<int>(xpos), static_cast<int>(ypos));
+            if (hoveredThumbIdx >= 0) {
                 desiredCursor = platform::CursorShape::Hand;
             }
         } else if (hit.action != ExplorerActionId::None &&
                    hit.action != ExplorerActionId::CaptionDrag) {
             desiredCursor = platform::CursorShape::Hand;
         }
+        app->updateVideoHoverTarget(hoveredThumbIdx);
         app->windowHost.setCursorShape(app->activeSlot, desiredCursor);
         return;
     }
@@ -9145,6 +9319,15 @@ std::unique_ptr<ViewerApp> createWindowApp(
             try { onCursorPos(w, x, y); }
             catch (const std::exception& e) { logError(std::string("onCursorPos exception: ") + e.what()); }
             catch (...) { logError("onCursorPos unknown exception"); }
+        });
+        glfwSetCursorEnterCallback(slot.window, [](GLFWwindow* w, int entered) {
+            try {
+                if (entered == GLFW_FALSE) {
+                    if (auto* a = static_cast<ViewerApp*>(glfwGetWindowUserPointer(w)); a != nullptr) {
+                        a->stopVideoPreview();
+                    }
+                }
+            } catch (...) {}
         });
         glfwSetScrollCallback(slot.window, [](GLFWwindow* w, double x, double y) {
             try { onScroll(w, x, y); }
@@ -9684,6 +9867,7 @@ void tickWindowApp(ViewerApp& app) {
             app.thumbGridDirty = true;
             app.needsRender = true;
         }
+        app.tickVideoPreview();
     } else {
         if (const int step = std::exchange(app.pendingStep, 0); step != 0) {
             app.navigateFolder(step);
@@ -9932,6 +10116,9 @@ void run(StartupTarget target) {
                 }
                 if (w.thumbnailMode && w.thumbCache.hasPendingWork()) {
                     waitSeconds = std::min(waitSeconds, 0.012);
+                }
+                if (w.thumbnailMode && (w.videoPreviewActive || w.videoPreviewPending)) {
+                    waitSeconds = std::min(waitSeconds, w.videoPreviewActive ? 0.008 : 0.025);
                 }
                 if (!w.thumbnailMode && !w.animPaused &&
                     w.activeAnimation.has_value() && w.activeAnimation->isAnimated()) {

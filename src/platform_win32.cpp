@@ -1650,6 +1650,258 @@ bool extractVideoThumbnailPng(
     }
 }
 
+struct VideoPreviewStream::Impl {
+    std::mutex procMutex;
+    HANDLE procHandle = nullptr;
+    HANDLE jobHandle = nullptr;
+
+    std::mutex paceMutex;
+    std::condition_variable paceCv;
+    std::atomic<bool> stopRequested{false};
+    std::atomic<bool> running{false};
+
+    std::mutex frameMutex;
+    std::vector<uint8_t> latestFrame;
+    int frameW = 0;
+    int frameH = 0;
+    bool hasNewFrame = false;
+
+    std::thread worker;
+
+    void stop() {
+        stopRequested.store(true, std::memory_order_release);
+        paceCv.notify_all();
+        {
+            const std::lock_guard<std::mutex> lock(procMutex);
+            if (procHandle != nullptr) {
+                TerminateProcess(procHandle, 0);
+            }
+        }
+        if (worker.joinable()) {
+            worker.join();
+        }
+        {
+            const std::lock_guard<std::mutex> lock(procMutex);
+            if (procHandle != nullptr) {
+                WaitForSingleObject(procHandle, 300);
+                CloseHandle(procHandle);
+                procHandle = nullptr;
+            }
+            if (jobHandle != nullptr) {
+                CloseHandle(jobHandle);
+                jobHandle = nullptr;
+            }
+        }
+        {
+            const std::lock_guard<std::mutex> lock(frameMutex);
+            latestFrame.clear();
+            latestFrame.shrink_to_fit();
+            frameW = 0;
+            frameH = 0;
+            hasNewFrame = false;
+        }
+        running.store(false, std::memory_order_release);
+    }
+
+    ~Impl() {
+        stop();
+    }
+};
+
+VideoPreviewStream::VideoPreviewStream() : impl_(std::make_unique<Impl>()) {}
+VideoPreviewStream::~VideoPreviewStream() = default;
+
+bool VideoPreviewStream::start(
+        const std::filesystem::path& videoPath, const int frameWidth, const int frameHeight, const int fps) {
+    try {
+        stop();
+        if (videoPath.empty() || frameWidth < 16 || frameHeight < 16) return false;
+        const std::wstring ffmpegExe = findFfmpegExecutable();
+        if (ffmpegExe.empty()) return false;
+
+        const std::filesystem::path fullVideo = resolveFullPath(videoPath);
+        if (fullVideo.empty()) return false;
+
+        const int w = std::clamp(frameWidth & ~1, 16, 512);
+        const int h = std::clamp(frameHeight & ~1, 16, 512);
+        const int targetFps = std::clamp(fps, 5, 30);
+
+        SECURITY_ATTRIBUTES sa{};
+        sa.nLength = sizeof(sa);
+        sa.bInheritHandle = TRUE;
+
+        HANDLE stdoutRead = nullptr;
+        HANDLE stdoutWrite = nullptr;
+        if (!CreatePipe(&stdoutRead, &stdoutWrite, &sa, 0)) {
+            return false;
+        }
+        SetHandleInformation(stdoutRead, HANDLE_FLAG_INHERIT, 0);
+
+        HANDLE nulHandle = CreateFileW(
+                L"NUL",
+                GENERIC_READ | GENERIC_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                &sa,
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                nullptr);
+
+        std::wstring cmd;
+        cmd.reserve(ffmpegExe.size() + fullVideo.wstring().size() + 320);
+        cmd += L"\"";
+        cmd += ffmpegExe;
+        cmd += L"\" -hide_banner -loglevel quiet -nostdin -an -sn -dn -stream_loop -1 -i \"";
+        cmd += fullVideo.wstring();
+        cmd += L"\" -vf \"fps=";
+        cmd += std::to_wstring(targetFps);
+        cmd += L",scale=";
+        cmd += std::to_wstring(w);
+        cmd += L":";
+        cmd += std::to_wstring(h);
+        cmd += L":force_original_aspect_ratio=decrease:flags=area,pad=";
+        cmd += std::to_wstring(w);
+        cmd += L":";
+        cmd += std::to_wstring(h);
+        cmd += L":(ow-iw)/2:(oh-ih)/2:color=black\" -pix_fmt rgba -f rawvideo pipe:1";
+
+        std::vector<wchar_t> cmdBuf(cmd.begin(), cmd.end());
+        cmdBuf.push_back(L'\0');
+
+        STARTUPINFOW si{};
+        si.cb = sizeof(si);
+        si.dwFlags = STARTF_USESHOWWINDOW | STARTF_USESTDHANDLES;
+        si.wShowWindow = SW_HIDE;
+        si.hStdInput = (nulHandle != INVALID_HANDLE_VALUE) ? nulHandle : nullptr;
+        si.hStdError = (nulHandle != INVALID_HANDLE_VALUE) ? nulHandle : nullptr;
+        si.hStdOutput = stdoutWrite;
+
+        PROCESS_INFORMATION pi{};
+        const BOOL ok = CreateProcessW(
+                ffmpegExe.c_str(),
+                cmdBuf.data(),
+                nullptr,
+                nullptr,
+                TRUE,
+                CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS | CREATE_SUSPENDED,
+                nullptr,
+                nullptr,
+                &si,
+                &pi);
+
+        CloseHandle(stdoutWrite);
+        if (nulHandle != INVALID_HANDLE_VALUE) {
+            CloseHandle(nulHandle);
+        }
+        if (!ok) {
+            CloseHandle(stdoutRead);
+            return false;
+        }
+
+        HANDLE job = CreateJobObjectW(nullptr, nullptr);
+        if (job != nullptr) {
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli{};
+            jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            SetInformationJobObject(job, JobObjectExtendedLimitInformation, &jeli, sizeof(jeli));
+            AssignProcessToJobObject(job, pi.hProcess);
+        }
+        ResumeThread(pi.hThread);
+        CloseHandle(pi.hThread);
+
+        {
+            const std::lock_guard<std::mutex> lock(impl_->procMutex);
+            impl_->procHandle = pi.hProcess;
+            impl_->jobHandle = job;
+        }
+        impl_->stopRequested.store(false, std::memory_order_release);
+        impl_->running.store(true, std::memory_order_release);
+
+        Impl* implPtr = impl_.get();
+        impl_->worker = std::thread([implPtr, stdoutRead, w, h, targetFps]() {
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+            const size_t frameBytes = static_cast<size_t>(w) * static_cast<size_t>(h) * 4u;
+            std::vector<uint8_t> buf(frameBytes);
+            const auto frameInterval = std::chrono::microseconds(1000000LL / targetFps);
+            std::chrono::steady_clock::time_point streamStart{};
+            uint64_t frameCount = 0;
+
+            while (!implPtr->stopRequested.load(std::memory_order_acquire)) {
+                size_t got = 0;
+                bool pipeOk = true;
+                while (got < frameBytes && !implPtr->stopRequested.load(std::memory_order_acquire)) {
+                    const DWORD want = static_cast<DWORD>(std::min<size_t>(frameBytes - got, 1u << 20));
+                    DWORD nRead = 0;
+                    if (!ReadFile(stdoutRead, buf.data() + got, want, &nRead, nullptr) || nRead == 0) {
+                        pipeOk = false;
+                        break;
+                    }
+                    got += static_cast<size_t>(nRead);
+                }
+                if (!pipeOk || got < frameBytes || implPtr->stopRequested.load(std::memory_order_acquire)) {
+                    break;
+                }
+
+                const auto now = std::chrono::steady_clock::now();
+                if (frameCount == 0) {
+                    streamStart = now;
+                } else {
+                    const auto targetTime = streamStart + frameInterval * frameCount;
+                    if (now < targetTime) {
+                        std::unique_lock<std::mutex> lk(implPtr->paceMutex);
+                        implPtr->paceCv.wait_until(lk, targetTime, [implPtr]() {
+                            return implPtr->stopRequested.load(std::memory_order_acquire);
+                        });
+                        if (implPtr->stopRequested.load(std::memory_order_acquire)) break;
+                    } else if (now > targetTime + std::chrono::milliseconds(250)) {
+                        streamStart = now - frameInterval * frameCount;
+                    }
+                }
+                frameCount++;
+
+                {
+                    const std::lock_guard<std::mutex> lock(implPtr->frameMutex);
+                    if (implPtr->latestFrame.size() != frameBytes) {
+                        implPtr->latestFrame.resize(frameBytes);
+                    }
+                    std::memcpy(implPtr->latestFrame.data(), buf.data(), frameBytes);
+                    implPtr->frameW = w;
+                    implPtr->frameH = h;
+                    implPtr->hasNewFrame = true;
+                }
+            }
+
+            CloseHandle(stdoutRead);
+            implPtr->running.store(false, std::memory_order_release);
+        });
+        return true;
+    } catch (...) {
+        stop();
+        return false;
+    }
+}
+
+void VideoPreviewStream::stop() {
+    if (impl_) {
+        impl_->stop();
+    }
+}
+
+bool VideoPreviewStream::isRunning() const {
+    return impl_ && impl_->running.load(std::memory_order_acquire);
+}
+
+bool VideoPreviewStream::takeLatestFrame(std::vector<uint8_t>& outRgba, int& outWidth, int& outHeight) {
+    if (!impl_) return false;
+    const std::lock_guard<std::mutex> lock(impl_->frameMutex);
+    if (!impl_->hasNewFrame || impl_->latestFrame.empty() || impl_->frameW <= 0 || impl_->frameH <= 0) {
+        return false;
+    }
+    outRgba.swap(impl_->latestFrame);
+    outWidth = impl_->frameW;
+    outHeight = impl_->frameH;
+    impl_->hasNewFrame = false;
+    return true;
+}
+
 RgbaBitmap extractNavNodeIconRgba(const NavNode& node, const int iconPx) {
     try {
     ScopedComSta com;
@@ -3747,6 +3999,19 @@ void WindowHost::beginWindowDrag(const int slotIndex) {
         ReleaseCapture();
     }
     SendMessageW(hwnd, WM_SYSCOMMAND, SC_MOVE | HTCAPTION, 0);
+}
+
+bool WindowHost::isSlotTopmostAtScreenPoint(
+        const int slotIndex, const int screenX, const int screenY) const {
+    if (slotIndex < 0 || slotIndex >= 2) return false;
+    HWND hwnd = impl_->slots[slotIndex].hwnd;
+    if (hwnd == nullptr || !IsWindow(hwnd) || !IsWindowVisible(hwnd) || IsIconic(hwnd)) return false;
+    const POINT pt{screenX, screenY};
+    HWND under = WindowFromPoint(pt);
+    if (under == nullptr) return false;
+    if (under == hwnd) return true;
+    HWND root = GetAncestor(under, GA_ROOT);
+    return root == hwnd;
 }
 
 int WindowHost::findTopmostHostAtPoint(

@@ -262,6 +262,26 @@ RgbaBitmap extractFileThumbnailRgba(
         const std::filesystem::path& filePath, int maxDim, bool preferThumbnailOnly = false);
 bool extractVideoThumbnailPng(
         const std::filesystem::path& videoPath, const std::filesystem::path& outPngPath, int maxDim);
+
+// Streams silent decoded RGBA video frames from an external decoder (ffmpeg) on a background
+// thread for hover-to-play video thumbnails.
+class VideoPreviewStream {
+public:
+    VideoPreviewStream();
+    ~VideoPreviewStream();
+
+    VideoPreviewStream(const VideoPreviewStream&) = delete;
+    VideoPreviewStream& operator=(const VideoPreviewStream&) = delete;
+
+    bool start(const std::filesystem::path& videoPath, int frameWidth, int frameHeight, int fps = 24);
+    void stop();
+    bool isRunning() const;
+    bool takeLatestFrame(std::vector<uint8_t>& outRgba, int& outWidth, int& outHeight);
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
 std::vector<NavNode> loadRootNavNodes();
 std::vector<NavNode> loadChildNavNodes(const NavNode& parent);
 bool activateVirtualNavNode(const NavNode& node);
@@ -346,6 +366,7 @@ public:
     void setMouseCapture(int slotIndex, bool capture);
     void setSlotPosition(int slotIndex, int x, int y);
     void beginWindowDrag(int slotIndex);
+    bool isSlotTopmostAtScreenPoint(int slotIndex, int screenX, int screenY) const;
 
     // Walks OS window Z-order at (screenX, screenY), ignoring excludeHost, and returns the
     // index into candidates if one of our windows is topmost under the cursor (or -1 if occluded).
