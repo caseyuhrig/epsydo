@@ -859,9 +859,6 @@ void buildExplorerUiMesh(
                              state.hovered.index == static_cast<int>(i);
             if (btn.active) {
                 mb.rect(btn.rect, theme.itemSelected, dip(4.0f, s));
-                // Subtle accent bottom bar for active toggle buttons.
-                mb.rect(btn.rect.x0 + dip(8.0f, s), btn.rect.y1 - dip(2.0f, s),
-                        btn.rect.x1 - dip(8.0f, s), btn.rect.y1, theme.accent, dip(1.0f, s));
             } else if (hov) {
                 mb.rect(btn.rect, theme.itemHover, dip(4.0f, s));
             }
@@ -899,11 +896,6 @@ void buildExplorerUiMesh(
                                    state.hovered.index == static_cast<int>(i);
                 if (row.selected) {
                     mb.rect(rowRect, theme.itemSelected, dip(4.0f, s));
-                    // Win11 left accent pill indicator on selected nav row.
-                    const float indH = std::min(dip(14.0f, s), rowRect.height() - dip(4.0f, s));
-                    const float indCy = (rowRect.y0 + rowRect.y1) * 0.5f;
-                    mb.rect(rowRect.x0, indCy - indH * 0.5f, rowRect.x0 + dip(3.0f, s), indCy + indH * 0.5f,
-                            theme.accent, dip(1.5f, s));
                 } else if (isHov) {
                     mb.rect(rowRect, theme.itemHover, dip(4.0f, s));
                 }

@@ -5,6 +5,101 @@
 
 namespace {
 
+struct TonePalette {
+    ThemeColor bannerBg;
+    ThemeColor accent;       // Used for tilted "!", toast left bar, and toast icon
+    ThemeColor bannerShadow;
+    ThemeColor cornerFold;
+    ThemeColor inputBorder;
+    ThemeColor selectionBg;
+    ThemeColor btnBg;
+    ThemeColor btnHover;
+    ThemeColor btnPressed;
+    ThemeColor btnBorder;
+    ThemeColor btnText;
+};
+
+TonePalette paletteForTone(const ModalTone tone) {
+    switch (tone) {
+        case ModalTone::Danger:
+            return {
+                {154, 34, 34, 255},
+                {238, 52, 52, 255},
+                {96, 16, 16, 180},
+                {202, 58, 58, 255},
+                {196, 62, 62, 255},
+                {196, 48, 48, 125},
+                {64, 22, 25, 255},
+                {82, 26, 30, 255},
+                {54, 18, 20, 255},
+                {104, 38, 42, 255},
+                {255, 74, 74, 255},
+            };
+        case ModalTone::Positive:
+            return {
+                {28, 108, 46, 255},
+                {62, 196, 86, 255},
+                {14, 62, 24, 180},
+                {46, 146, 68, 255},
+                {54, 162, 74, 255},
+                {42, 132, 62, 145},
+                {42, 126, 48, 255},
+                {52, 146, 58, 255},
+                {32, 98, 38, 255},
+                {66, 166, 72, 255},
+                {255, 255, 255, 255},
+            };
+        case ModalTone::Warning:
+            return {
+                {146, 104, 18, 255},
+                {242, 186, 46, 255},
+                {92, 62, 8, 180},
+                {194, 144, 34, 255},
+                {210, 158, 38, 255},
+                {190, 142, 28, 135},
+                {164, 118, 22, 255},
+                {188, 136, 28, 255},
+                {134, 96, 16, 255},
+                {214, 160, 42, 255},
+                {255, 255, 255, 255},
+            };
+        case ModalTone::Info:
+            return {
+                {24, 96, 146, 255},
+                {48, 174, 238, 255},
+                {12, 54, 88, 180},
+                {42, 134, 188, 255},
+                {46, 152, 214, 255},
+                {36, 128, 184, 140},
+                {32, 118, 174, 255},
+                {42, 138, 198, 255},
+                {24, 94, 142, 255},
+                {64, 160, 222, 255},
+                {255, 255, 255, 255},
+            };
+        case ModalTone::Custom:
+            return {
+                {96, 46, 148, 255},
+                {174, 106, 238, 255},
+                {56, 24, 92, 180},
+                {132, 72, 190, 255},
+                {150, 88, 212, 255},
+                {128, 66, 188, 140},
+                {112, 56, 168, 255},
+                {132, 68, 194, 255},
+                {88, 42, 136, 255},
+                {156, 94, 216, 255},
+                {255, 255, 255, 255},
+            };
+    }
+    return paletteForTone(ModalTone::Info);
+}
+
+ThemeColor withAlphaScale(ThemeColor c, const float scale) {
+    c.a = static_cast<uint8_t>(std::clamp(std::lround(static_cast<float>(c.a) * scale), 0l, 255l));
+    return c;
+}
+
 float dip(const float v, const float scale) {
     return std::round(v * scale);
 }
@@ -85,6 +180,82 @@ struct ModalMeshBuilder {
 
     void rect(const UiRect& r, const ThemeColor c, const float radius = 0.0f, const float stroke = 0.0f) {
         rect(r.x0, r.y0, r.x1, r.y1, c, radius, stroke);
+    }
+
+    void line(const float x0, const float y0, const float x1, const float y1,
+              const float thickness, const ThemeColor c) {
+        if (c.a == 0) return;
+        const float dx = x1 - x0;
+        const float dy = y1 - y0;
+        const float len = std::hypot(dx, dy);
+        if (len < 0.01f) return;
+        const float nx = (-dy / len) * (thickness * 0.5f);
+        const float ny = ( dx / len) * (thickness * 0.5f);
+        solidQuad(x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny, c);
+    }
+
+    void drawToastToneIcon(const ModalTone tone, const float cx, const float cy,
+                           const float r, const ThemeColor c, const float s) {
+        const float st = std::max(1.5f, dip(1.85f, s));
+        switch (tone) {
+            case ModalTone::Danger: {
+                // Circle outline + crisp X
+                rect(cx - r, cy - r, cx + r, cy + r, c, r, st);
+                const float h = r * 0.42f;
+                line(cx - h, cy - h, cx + h, cy + h, st, c);
+                line(cx + h, cy - h, cx - h, cy + h, st, c);
+                break;
+            }
+            case ModalTone::Positive: {
+                // Circle outline + crisp checkmark
+                rect(cx - r, cy - r, cx + r, cy + r, c, r, st);
+                line(cx - r * 0.42f, cy + r * 0.02f, cx - r * 0.10f, cy + r * 0.34f, st, c);
+                line(cx - r * 0.14f, cy + r * 0.34f, cx + r * 0.44f, cy - r * 0.30f, st, c);
+                break;
+            }
+            case ModalTone::Warning: {
+                // Crisp equilateral warning triangle + "!"
+                const float topY = cy - r * 0.92f;
+                const float botY = cy + r * 0.82f;
+                const float halfW = r * 1.02f;
+                line(cx, topY, cx + halfW, botY, st, c);
+                line(cx + halfW, botY, cx - halfW, botY, st, c);
+                line(cx - halfW, botY, cx, topY, st, c);
+                line(cx, cy - r * 0.32f, cx, cy + r * 0.24f, st, c);
+                const float dotR = std::max(1.1f, r * 0.115f);
+                rect(cx - dotR, cy + r * 0.48f - dotR, cx + dotR, cy + r * 0.48f + dotR, c, dotR);
+                break;
+            }
+            case ModalTone::Info: {
+                // Circle outline + crisp "i"
+                rect(cx - r, cy - r, cx + r, cy + r, c, r, st);
+                const float dotR = std::max(1.1f, r * 0.125f);
+                rect(cx - dotR, cy - r * 0.42f - dotR, cx + dotR, cy - r * 0.42f + dotR, c, dotR);
+                line(cx, cy - r * 0.10f, cx, cy + r * 0.46f, st, c);
+                break;
+            }
+            case ModalTone::Custom: {
+                // 4-point sparkle outline + tiny secondary sparkle (matching purple reference icon)
+                auto drawSparkle = [&](const float sx, const float sy, const float sr, const float sw) {
+                    const float mid = sr * 0.28f;
+                    line(sx, sy - sr, sx + mid, sy - mid, sw, c);
+                    line(sx + mid, sy - mid, sx + sr, sy, sw, c);
+                    line(sx + sr, sy, sx + mid, sy + mid, sw, c);
+                    line(sx + mid, sy + mid, sx, sy + sr, sw, c);
+                    line(sx, sy + sr, sx - mid, sy + mid, sw, c);
+                    line(sx - mid, sy + mid, sx - sr, sy, sw, c);
+                    line(sx - sr, sy, sx - mid, sy - mid, sw, c);
+                    line(sx - mid, sy - mid, sx, sy - sr, sw, c);
+                };
+                drawSparkle(cx - r * 0.08f, cy + r * 0.05f, r * 0.92f, st * 0.88f);
+                const float subR = r * 0.30f;
+                const float subCx = cx + r * 0.72f;
+                const float subCy = cy - r * 0.62f;
+                line(subCx - subR, subCy, subCx + subR, subCy, st * 0.75f, c);
+                line(subCx, subCy - subR, subCx, subCy + subR, st * 0.75f, c);
+                break;
+            }
+        }
     }
 
     void softShadow(const UiRect& r, const float offsetX, const float offsetY,
@@ -400,10 +571,14 @@ ModalDialogLayout computeModalDialogLayout(
         l.footer.x1 - btnPadRight - confirmW, btnCy - btnH * 0.5f,
         l.footer.x1 - btnPadRight, btnCy + btnH * 0.5f
     };
-    l.cancelBtn = {
-        l.confirmBtn.x0 - btnGap - cancelW, btnCy - btnH * 0.5f,
-        l.confirmBtn.x0 - btnGap, btnCy + btnH * 0.5f
-    };
+    if (!state.config.cancelLabel.empty()) {
+        l.cancelBtn = {
+            l.confirmBtn.x0 - btnGap - cancelW, btnCy - btnH * 0.5f,
+            l.confirmBtn.x0 - btnGap, btnCy + btnH * 0.5f
+        };
+    } else {
+        l.cancelBtn = {};
+    }
 
     return l;
 }
@@ -413,7 +588,7 @@ ModalHitId hitTestModalDialog(
         const ModalDialogState& state,
         const float px, const float py) {
     if (l.confirmBtn.contains(px, py)) return ModalHitId::ConfirmButton;
-    if (l.cancelBtn.contains(px, py)) return ModalHitId::CancelButton;
+    if (l.cancelBtn.valid() && l.cancelBtn.contains(px, py)) return ModalHitId::CancelButton;
     if (state.config.hasInput && l.inputBox.contains(px, py)) return ModalHitId::InputBox;
     if (l.card.contains(px, py)) return ModalHitId::Card;
     return ModalHitId::Scrim;
@@ -431,7 +606,7 @@ void appendModalDialogMesh(
     const float s = l.dpiScale;
     const float cardRad = dip(10.0f, s);
     const float btnRad = dip(7.0f, s);
-    const bool danger = (state.config.tone == ModalTone::Danger);
+    const TonePalette pal = paletteForTone(state.config.tone);
 
     // 1. Translucent dark scrim over the entire window.
     mb.rect(0.0f, 0.0f, static_cast<float>(l.fbWidth), static_cast<float>(l.fbHeight), {0, 0, 0, 150});
@@ -446,11 +621,11 @@ void appendModalDialogMesh(
     mb.softShadow(l.card, dip(1.0f, s), dip(2.5f, s), cardRad, dip(11.0f, s), {0, 0, 0, 115});
     mb.rect(l.card, cardBg, cardRad);
 
-    // 3. Iconic slanted "!" banner on the top-left of the dialog (red for Danger, green for Positive!).
-    const ThemeColor bannerBg = danger ? ThemeColor{154, 34, 34, 255} : ThemeColor{28, 108, 46, 255};
-    const ThemeColor bannerAccent = danger ? ThemeColor{238, 52, 52, 255} : ThemeColor{62, 196, 86, 255};
-    const ThemeColor bannerShadow = danger ? ThemeColor{96, 16, 16, 180} : ThemeColor{14, 62, 24, 180};
-    const ThemeColor cornerFold = danger ? ThemeColor{202, 58, 58, 255} : ThemeColor{46, 146, 68, 255};
+    // 3. Iconic slanted "!" banner on the top-left of the dialog (supports all 5 tones!).
+    const ThemeColor bannerBg = pal.bannerBg;
+    const ThemeColor bannerAccent = pal.accent;
+    const ThemeColor bannerShadow = pal.bannerShadow;
+    const ThemeColor cornerFold = pal.cornerFold;
 
     {
         const float bx0 = l.bannerArea.x0 + 1.0f;
@@ -508,7 +683,7 @@ void appendModalDialogMesh(
     if (state.config.hasInput && l.inputBox.valid()) {
         const float inputRad = dip(6.0f, s);
         const ThemeColor inputBg{14, 14, 16, 255};
-        const ThemeColor inputBorder = danger ? ThemeColor{196, 62, 62, 255} : ThemeColor{54, 162, 74, 255};
+        const ThemeColor inputBorder = pal.inputBorder;
         mb.rect(l.inputBox, inputBg, inputRad);
         mb.rect(l.inputBox, inputBorder, inputRad, std::max(1.0f, dip(1.2f, s)));
 
@@ -526,10 +701,7 @@ void appendModalDialogMesh(
             const float cx0 = std::clamp(sx0, textClip.x0, textClip.x1);
             const float cx1 = std::clamp(sx1, textClip.x0, textClip.x1);
             if (cx1 > cx0) {
-                const ThemeColor selBg = danger
-                        ? ThemeColor{196, 48, 48, 125}
-                        : ThemeColor{42, 132, 62, 145};
-                mb.rect(cx0, l.inputBox.y0 + dip(5.0f, s), cx1, l.inputBox.y1 - dip(5.0f, s), selBg, dip(2.0f, s));
+                mb.rect(cx0, l.inputBox.y0 + dip(5.0f, s), cx1, l.inputBox.y1 - dip(5.0f, s), pal.selectionBg, dip(2.0f, s));
             }
         }
 
@@ -553,8 +725,8 @@ void appendModalDialogMesh(
         }
     }
 
-    // 7. Footer Buttons (Cancel + Confirm).
-    {
+    // 7. Footer Buttons (optional Cancel + Confirm).
+    if (l.cancelBtn.valid()) {
         const bool hov = (state.hovered == ModalHitId::CancelButton);
         const bool prs = (state.pressed == ModalHitId::CancelButton && hov);
         const ThemeColor bg = prs ? ThemeColor{28, 28, 31, 255}
@@ -570,20 +742,9 @@ void appendModalDialogMesh(
     {
         const bool hov = (state.hovered == ModalHitId::ConfirmButton);
         const bool prs = (state.pressed == ModalHitId::ConfirmButton && hov);
-        ThemeColor bg, bd, fg;
-        if (danger) {
-            // Matches Image 1's "Remove Member" button: rich dark crimson pill + bright red text.
-            bg = prs ? ThemeColor{54, 18, 20, 255}
-                    : (hov ? ThemeColor{82, 26, 30, 255} : ThemeColor{64, 22, 25, 255});
-            bd = {104, 38, 42, 255};
-            fg = {255, 74, 74, 255};
-        } else {
-            // Matches Image 3's "Continue" button: crisp green fill + white text.
-            bg = prs ? ThemeColor{32, 98, 38, 255}
-                    : (hov ? ThemeColor{52, 146, 58, 255} : ThemeColor{42, 126, 48, 255});
-            bd = {66, 166, 72, 255};
-            fg = {255, 255, 255, 255};
-        }
+        const ThemeColor bg = prs ? pal.btnPressed : (hov ? pal.btnHover : pal.btnBg);
+        const ThemeColor bd = pal.btnBorder;
+        const ThemeColor fg = pal.btnText;
         mb.rect(l.confirmBtn, bg, btnRad);
         mb.rect(l.confirmBtn, bd, btnRad, 1.0f);
         const float tw = font.measureWidth(state.config.confirmLabel, UiFontSize::Regular);
@@ -595,4 +756,141 @@ void appendModalDialogMesh(
     // 8. Crisp 1px outer rounded border around the entire dialog card (clips slanted banner edges cleanly!).
     mb.rect(l.card, cardBorder, cardRad, std::max(1.0f, dip(1.0f, s)));
     (void)theme;
+}
+
+ToastLayout computeToastLayout(
+        const int fbWidth, const int fbHeight, const float dpiScale,
+        const float areaLeft, const float areaRight, const float bottomMarginPx,
+        const ToastNotification& toast,
+        UiFontAtlas& font) {
+    ToastLayout l;
+    if (fbWidth <= 0 || fbHeight <= 0 || (toast.title.empty() && toast.message.empty())) return l;
+    const float s = std::clamp(dpiScale, 1.0f, 3.0f);
+
+    const float effLeft = std::clamp(areaLeft, 0.0f, static_cast<float>(fbWidth));
+    const float effRight = std::clamp(areaRight, effLeft, static_cast<float>(fbWidth));
+    const float areaW = std::max(dip(200.0f, s), effRight - effLeft);
+
+    const float maxW = std::max(dip(200.0f, s), std::min(dip(380.0f, s), areaW - dip(32.0f, s)));
+    const float minW = std::min(dip(250.0f, s), maxW);
+    const float leftColW = dip(52.0f, s);
+    const float rightColW = dip(34.0f, s);
+
+    const bool hasSub = !toast.message.empty();
+    const float titleW = toast.title.empty() ? 0.0f
+            : font.measureWidth(toast.title, hasSub ? UiFontSize::Medium : UiFontSize::Regular);
+    const float msgW = hasSub ? font.measureWidth(toast.message, UiFontSize::Regular) : 0.0f;
+    const float desiredW = leftColW + std::max(titleW, msgW) + rightColW + dip(8.0f, s);
+    const float cardW = std::clamp(desiredW, minW, maxW);
+    const float textMaxW = std::max(dip(90.0f, s), cardW - leftColW - rightColW);
+
+    const float titleH = toast.title.empty() ? 0.0f
+            : font.lineHeight(hasSub ? UiFontSize::Medium : UiFontSize::Regular);
+    float msgH = 0.0f;
+    if (hasSub) {
+        std::vector<UiGlyphQuad> dummy;
+        msgH = font.layoutParagraph(toast.message, UiFontSize::Regular, 0.0f, 0.0f, textMaxW, dummy);
+    }
+
+    const float padY = dip(13.0f, s);
+    const float gapY = (titleH > 0.0f && msgH > 0.0f) ? dip(3.0f, s) : 0.0f;
+    const float cardH = std::max(dip(hasSub ? 64.0f : 48.0f, s), padY * 2.0f + titleH + gapY + msgH);
+
+    const float centerX = (effLeft + effRight) * 0.5f;
+    const float minX0 = dip(12.0f, s);
+    const float maxX0 = std::max(minX0, static_cast<float>(fbWidth) - dip(12.0f, s) - cardW);
+    const float x0 = std::clamp(centerX - cardW * 0.5f, minX0, maxX0);
+    const float x1 = x0 + cardW;
+    const float baseY1 = std::max(dip(12.0f, s) + cardH, static_cast<float>(fbHeight) - bottomMarginPx);
+    const float baseY0 = std::max(dip(12.0f, s), baseY1 - cardH);
+    const float y0 = baseY0 + toast.yOffsetPx;
+    const float y1 = baseY1 + toast.yOffsetPx;
+
+    l.card = {std::round(x0), std::round(y0), std::round(x1), std::round(y1)};
+    const float closeSz = dip(22.0f, s);
+    l.closeBtn = {
+        l.card.x1 - dip(8.0f, s) - closeSz,
+        l.card.y0 + dip(8.0f, s),
+        l.card.x1 - dip(8.0f, s),
+        l.card.y0 + dip(8.0f, s) + closeSz
+    };
+    return l;
+}
+
+void appendToastNotificationMesh(
+        const int fbWidth, const int fbHeight, const float dpiScale,
+        const ToastLayout& l,
+        const ToastNotification& toast,
+        UiFontAtlas& font,
+        std::vector<UiVertex>& outVertices,
+        std::vector<uint32_t>& outIndices) {
+    if (fbWidth <= 0 || fbHeight <= 0 || !l.card.valid() || toast.opacity <= 0.01f) return;
+    ModalMeshBuilder mb(fbWidth, fbHeight, outVertices, outIndices);
+    const float s = std::clamp(dpiScale, 1.0f, 3.0f);
+    const float op = std::clamp(toast.opacity, 0.0f, 1.0f);
+    const float rad = dip(9.0f, s);
+    const TonePalette pal = paletteForTone(toast.tone);
+
+    // Use our exact modal dialog dark gray/black palette (not the darker blue-slate from the example).
+    const ThemeColor cardBg = withAlphaScale({22, 22, 24, 250}, op);
+    const ThemeColor cardBorder = withAlphaScale({54, 54, 58, 255}, op);
+    const ThemeColor accentCol = withAlphaScale(pal.accent, op);
+
+    // 1. Two-layer fuzzy SDF drop shadow (same top-left lighting as dialogs).
+    mb.softShadow(l.card, dip(2.5f, s), dip(5.0f, s), rad, dip(24.0f, s), withAlphaScale({0, 0, 0, 130}, op));
+    mb.softShadow(l.card, dip(1.0f, s), dip(2.0f, s), rad, dip(8.0f, s), withAlphaScale({0, 0, 0, 100}, op));
+
+    // 2. Left accent stripe ONLY (no bottom progress bar): draw a rounded colored left cap,
+    //    then overlay the dark gray card shifted right by stripeW so only the clean left bar shows!
+    const float stripeW = dip(4.5f, s);
+    mb.rect(l.card.x0, l.card.y0, l.card.x0 + rad * 2.2f, l.card.y1, accentCol, rad);
+    // Dark gray card body covering everything to the right of the left color bar.
+    mb.rect(l.card.x0 + stripeW, l.card.y0, l.card.x1, l.card.y1, cardBg, rad);
+    // Square off the inner-left edge of the card body where it meets the straight edge of the stripe.
+    mb.rect(l.card.x0 + stripeW, l.card.y0 + 1.0f,
+            l.card.x0 + stripeW + rad, l.card.y1 - 1.0f, cardBg);
+
+    // 3. Tone icon centered in the left column.
+    const float iconCx = l.card.x0 + stripeW + dip(24.0f, s);
+    const float iconCy = (l.card.y0 + l.card.y1) * 0.5f;
+    mb.drawToastToneIcon(toast.tone, iconCx, iconCy, dip(11.0f, s), accentCol, s);
+
+    // 4. Title + optional subtitle text.
+    const bool hasSub = !toast.message.empty();
+    const float textX = l.card.x0 + dip(52.0f, s);
+    const float textRight = l.closeBtn.x0 - dip(6.0f, s);
+    const float textMaxW = std::max(dip(60.0f, s), textRight - textX);
+    const UiRect textClip{textX, l.card.y0 + dip(6.0f, s), textRight, l.card.y1 - dip(6.0f, s)};
+
+    const ThemeColor titleCol = withAlphaScale({246, 246, 248, 255}, op);
+    const ThemeColor msgCol = withAlphaScale({184, 188, 194, 255}, op);
+    if (hasSub) {
+        const float titleH = font.lineHeight(UiFontSize::Medium);
+        const float topY = l.card.y0 + dip(11.0f, s);
+        const std::string t = font.truncateToWidth(toast.title, UiFontSize::Medium, textMaxW);
+        mb.text(font, t, UiFontSize::Medium, textX, topY, titleH, false, titleCol, &textClip);
+        mb.paragraph(font, toast.message, UiFontSize::Regular,
+                textX, topY + titleH + dip(3.0f, s), textMaxW, msgCol, &textClip);
+    } else {
+        const std::string t = font.truncateToWidth(toast.title, UiFontSize::Regular, textMaxW);
+        mb.text(font, t, UiFontSize::Regular, textX, l.card.y0, l.card.height(), true, titleCol, &textClip);
+    }
+
+    // 5. Subtle top-right dismiss "X".
+    {
+        if (toast.closeHovered) {
+            mb.rect(l.closeBtn, withAlphaScale({255, 255, 255, 22}, op), dip(4.0f, s));
+        }
+        const float xcx = (l.closeBtn.x0 + l.closeBtn.x1) * 0.5f;
+        const float xcy = (l.closeBtn.y0 + l.closeBtn.y1) * 0.5f;
+        const float xh = dip(4.2f, s);
+        const ThemeColor xCol = withAlphaScale(
+                toast.closeHovered ? ThemeColor{246, 246, 248, 255} : ThemeColor{136, 140, 148, 255}, op);
+        const float xSt = std::max(1.2f, dip(1.35f, s));
+        mb.line(xcx - xh, xcy - xh, xcx + xh, xcy + xh, xSt, xCol);
+        mb.line(xcx + xh, xcy - xh, xcx - xh, xcy + xh, xSt, xCol);
+    }
+
+    // 6. Crisp 1px outer rounded border around the toast card.
+    mb.rect(l.card, cardBorder, rad, std::max(1.0f, dip(1.0f, s)));
 }

@@ -241,6 +241,16 @@ FileTimes queryFileTimes(const std::filesystem::path& filePath);
 std::string utf16BytesToUtf8(const uint8_t* data, size_t byteLen, bool littleEndian);
 int caseInsensitiveCompare(const std::string& a, const std::string& b);
 
+enum class ToastSoundKind {
+    Info,
+    Positive,
+    Warning,
+    Danger,
+    Custom,
+};
+
+void playToastSound(ToastSoundKind kind);
+
 // --- Clipboard, Shell, & File Operations ---
 bool copyTextToClipboard(GLFWwindow* window, const std::string& utf8Text);
 bool copyRgbaImageToClipboard(GLFWwindow* window, const uint8_t* rgba, int width, int height);

@@ -1160,7 +1160,7 @@ struct ViewerApp {
     bool starInScene = false;
     bool starDirty = true;
 
-    // HUD / auto-fading toast pill overlay rendering resources.
+    // HUD pinned status overlay rendering resources.
     filament::MaterialInstance* hudMaterialInstance = nullptr;
     filament::Texture* hudTexture = nullptr;
     filament::VertexBuffer* hudVertexBuffer = nullptr;
@@ -1169,13 +1169,25 @@ struct ViewerApp {
     bool hudBuilt = false;
     bool hudInScene = false;
     bool hudPinned = false;
-    std::string toastText;
-    std::chrono::steady_clock::time_point toastExpiresAt{};
     std::string lastRenderedHudText;
     int lastHudPillW = 0;
     int lastHudVpW = 0;
     int lastHudVpH = 0;
     float lastHudOpacity = -1.0f;
+
+    // Styled Vulkan toast notification state (5-tone, rise-in -> 2s hold -> fade-down, hover-to-pause, click-to-dismiss).
+    static constexpr int64_t TOAST_FADE_IN_MS = 220;
+    static constexpr int64_t TOAST_FADE_OUT_MS = 260;
+    std::string toastTitle;
+    std::string toastMessage;
+    ModalTone toastTone = ModalTone::Info;
+    bool toastActive = false;
+    int64_t toastElapsedMs = 0;
+    int64_t toastHoldMs = 2000;
+    std::chrono::steady_clock::time_point toastLastTick{};
+    ToastLayout toastLayout{};
+    bool toastHovered = false;
+    bool toastCloseHovered = false;
 
     // Image view transform (Zoom & Pan + non-destructive Rotate & Flip).
     double zoomLevel = 1.0;
@@ -1425,7 +1437,7 @@ struct ViewerApp {
     }
 
     void updateCursorAutoHide() {
-        windowHost.updateCursorAutoHide(activeSlot, !thumbnailMode && !modalActive);
+        windowHost.updateCursorAutoHide(activeSlot, !thumbnailMode && !modalActive && !toastHovered);
     }
 
     bool useMonitorBackdropWindow() const {
@@ -1470,10 +1482,47 @@ struct ViewerApp {
         SettingsStore::save(s);
     }
 
-    void showToast(const std::string& text, const int durationMs = 1500) {
-        if (text.empty()) return;
-        toastText = text;
-        toastExpiresAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(durationMs);
+    static platform::ToastSoundKind soundKindForTone(const ModalTone tone) {
+        switch (tone) {
+            case ModalTone::Positive: return platform::ToastSoundKind::Positive;
+            case ModalTone::Warning: return platform::ToastSoundKind::Warning;
+            case ModalTone::Danger: return platform::ToastSoundKind::Danger;
+            case ModalTone::Custom: return platform::ToastSoundKind::Custom;
+            case ModalTone::Info:
+            default: return platform::ToastSoundKind::Info;
+        }
+    }
+
+    void showToast(
+            const std::string& title,
+            const std::string& message = {},
+            const ModalTone tone = ModalTone::Info,
+            const int holdMs = 2000) {
+        if (title.empty() && message.empty()) return;
+        toastTitle = title;
+        toastMessage = message;
+        toastTone = tone;
+        toastActive = true;
+        toastElapsedMs = 0;
+        toastHoldMs = std::max(500, holdMs);
+        toastLastTick = std::chrono::steady_clock::now();
+        toastHovered = false;
+        toastCloseHovered = false;
+        uiDirty = true;
+        needsRender = true;
+        platform::playToastSound(soundKindForTone(tone));
+    }
+
+    void dismissToast() {
+        if (!toastActive && toastTitle.empty() && toastMessage.empty()) return;
+        toastActive = false;
+        toastTitle.clear();
+        toastMessage.clear();
+        toastElapsedMs = 0;
+        toastLayout = {};
+        toastHovered = false;
+        toastCloseHovered = false;
+        uiDirty = true;
         needsRender = true;
     }
 
@@ -1494,7 +1543,7 @@ struct ViewerApp {
         slideshowActive = false;
         slideshowOrder.clear();
         slideshowPos = 0;
-        if (notify) showToast("Slideshow: OFF");
+        if (notify) showToast("Slideshow Stopped", "", ModalTone::Info);
     }
 
     void rebuildSlideshowOrder() {
@@ -1532,14 +1581,16 @@ struct ViewerApp {
             exitThumbnailModeAndOpenSelected();
         }
         if (folderIndex.imageCount() <= 1) {
-            showToast("Need at least 2 images for slideshow");
+            showToast("Slideshow Unavailable", "Need at least 2 images in this folder.", ModalTone::Warning);
             return;
         }
         slideshowActive = true;
         rebuildSlideshowOrder();
         nextSlideshowTime = std::chrono::steady_clock::now() + std::chrono::milliseconds(slideshowIntervalMs);
         const int secs = std::max(1, slideshowIntervalMs / 1000);
-        showToast("Slideshow: ON (" + std::to_string(secs) + "s" + (slideshowShuffle ? ", Shuffle" : "") + ")");
+        showToast("Slideshow Started",
+                std::to_string(secs) + "s interval" + (slideshowShuffle ? " · Shuffle on" : ""),
+                ModalTone::Positive);
         log("Slideshow: ON (" + std::to_string(secs) + "s" + (slideshowShuffle ? ", shuffle" : "") + ")");
     }
 
@@ -1549,7 +1600,7 @@ struct ViewerApp {
             nextSlideshowTime = std::chrono::steady_clock::now() + std::chrono::milliseconds(slideshowIntervalMs);
         }
         saveSettings();
-        showToast("Slideshow interval: " + std::to_string(slideshowIntervalMs / 1000) + "s");
+        showToast("Slideshow Interval", std::to_string(slideshowIntervalMs / 1000) + " seconds per image", ModalTone::Info);
     }
 
     void toggleSlideshowShuffle() {
@@ -1558,7 +1609,7 @@ struct ViewerApp {
             rebuildSlideshowOrder();
         }
         saveSettings();
-        showToast(std::string("Slideshow shuffle: ") + (slideshowShuffle ? "ON" : "OFF"));
+        showToast("Slideshow Shuffle", slideshowShuffle ? "Shuffle enabled" : "Shuffle disabled", ModalTone::Info);
     }
 
     void advanceSlideshowIfDue() {
@@ -1632,7 +1683,7 @@ struct ViewerApp {
             const int delayMs = std::clamp(activeAnimation->frames[animFrameIndex].delayMs, 16, 10000);
             nextAnimFrameTime = std::chrono::steady_clock::now() + std::chrono::milliseconds(delayMs);
         }
-        showToast(animPaused ? "Animation: Paused" : "Animation: Playing");
+        showToast(animPaused ? "Animation Paused" : "Animation Playing", "", ModalTone::Info);
     }
 
     void stepAnimationFrame(const int delta) {
@@ -1645,7 +1696,7 @@ struct ViewerApp {
         std::ptrdiff_t next = (static_cast<std::ptrdiff_t>(animFrameIndex) + delta) % count;
         if (next < 0) next += count;
         uploadAnimationFrame(static_cast<size_t>(next));
-        showToast("Frame " + std::to_string(next + 1) + " / " + std::to_string(count));
+        showToast("Frame " + std::to_string(next + 1) + " of " + std::to_string(count), "", ModalTone::Info);
     }
 
     void activeImageViewportSize(const int fbWidth, const int fbHeight, int& vpLeft, int& vpTop, int& vpW, int& vpH) const {
@@ -1748,7 +1799,7 @@ struct ViewerApp {
         }
         updateSlotLayout(active(), fbW, fbH);
         needsRender = true;
-        showToast("Zoom: " + std::to_string(static_cast<int>(std::lround(zoomLevel * 100.0))) + "%");
+        showToast("Zoom " + std::to_string(static_cast<int>(std::lround(zoomLevel * 100.0))) + "%", "", ModalTone::Info);
     }
 
     void resetZoom() {
@@ -1759,7 +1810,7 @@ struct ViewerApp {
         panningImage = false;
         updateSlotLayout(active(), active().viewportWidth, active().viewportHeight);
         needsRender = true;
-        showToast("Zoom: 100%");
+        showToast("Zoom 100%", "Reset to default fit", ModalTone::Info);
     }
 
     void applyTransformChange(const std::string& toastMsg, const bool dimsChanged) {
@@ -1786,7 +1837,7 @@ struct ViewerApp {
             updateSlotLayout(active(), active().viewportWidth, active().viewportHeight);
             needsRender = true;
         }
-        showToast(toastMsg);
+        showToast(toastMsg, "", ModalTone::Info);
     }
 
     void rotateImage(const int deltaQuad) {
@@ -1819,7 +1870,7 @@ struct ViewerApp {
         thumbGridDirty = true;
         starDirty = true;
         needsRender = true;
-        showToast("Thumbnails: " + std::to_string(thumbLayout.cellSize) + "px");
+        showToast("Thumbnail Size", std::to_string(thumbLayout.cellSize) + " px", ModalTone::Info);
     }
 
     void toggleFavoritesFilter() {
@@ -1828,7 +1879,7 @@ struct ViewerApp {
         if (!thumbFavoritesOnly) {
             const auto favs = favoritesInCurrentFolder();
             if (favs.empty()) {
-                showToast("No favorites in this folder");
+                showToast("No Favorites", "No favorited images in this folder.", ModalTone::Warning);
                 return;
             }
             thumbFavoritesOnly = true;
@@ -1841,7 +1892,10 @@ struct ViewerApp {
             thumbGridDirty = true;
             starDirty = true;
             needsRender = true;
-            showToast("Favorites Only (" + std::to_string(thumbFiles.size()) + ")");
+            showToast("Favorites Only",
+                    "Showing " + std::to_string(thumbFiles.size()) +
+                    (thumbFiles.size() == 1 ? " favorited image" : " favorited images"),
+                    ModalTone::Custom);
         } else {
             thumbFavoritesOnly = false;
             const std::filesystem::path focusPath = activeContextPath();
@@ -1852,7 +1906,7 @@ struct ViewerApp {
             thumbGridDirty = true;
             starDirty = true;
             needsRender = true;
-            showToast("Showing All Files");
+            showToast("Showing All Files", "Favorites filter turned off", ModalTone::Info);
         }
     }
 
@@ -1905,7 +1959,7 @@ struct ViewerApp {
         std::filesystem::rename(target, newPath, ec);
         if (ec) {
             showConfirmModal(ModalTone::Danger, "Rename Failed",
-                    "Could not rename \"" + oldName + "\": " + ec.message(), "OK", "Close");
+                    "Could not rename \"" + oldName + "\": " + ec.message(), "OK", "");
             return;
         }
 
@@ -1932,7 +1986,7 @@ struct ViewerApp {
             uiDirty = true;
             needsRender = true;
         }
-        showToast("Renamed: " + newName);
+        showToast("Renamed", newName, ModalTone::Positive);
         log("Renamed " + oldName + " -> " + newName);
     }
 
@@ -1941,7 +1995,7 @@ struct ViewerApp {
         saveSettings();
         needsRender = true;
         if (!hudPinned) {
-            showToast("Status Overlay: OFF", 900);
+            showToast("Status Overlay Off", "", ModalTone::Info);
         }
     }
 
@@ -1994,33 +2048,97 @@ struct ViewerApp {
     }
 
     bool hasActiveToast() const {
-        return !toastText.empty() && std::chrono::steady_clock::now() < toastExpiresAt;
+        return toastActive && (!toastTitle.empty() || !toastMessage.empty());
+    }
+
+    bool isToastAnimating() const {
+        if (!hasActiveToast() || modalActive) return false;
+        if (toastElapsedMs < TOAST_FADE_IN_MS) return true;
+        if (!toastHovered && toastElapsedMs >= TOAST_FADE_IN_MS + toastHoldMs) return true;
+        return false;
+    }
+
+    void currentToastAnim(const float dpi, float& outOpacity, float& outYOffsetPx) const {
+        outOpacity = 0.0f;
+        outYOffsetPx = 0.0f;
+        if (!hasActiveToast()) return;
+
+        if (toastElapsedMs < TOAST_FADE_IN_MS) {
+            const float t = std::clamp(
+                    static_cast<float>(toastElapsedMs) / static_cast<float>(TOAST_FADE_IN_MS), 0.0f, 1.0f);
+            const float inv = 1.0f - t;
+            const float eased = 1.0f - inv * inv * inv;  // Cubic ease-out rise
+            outOpacity = std::max(0.02f, eased);
+            outYOffsetPx = (1.0f - eased) * 24.0f * dpi;
+            return;
+        }
+
+        const int64_t fadeOutStart = TOAST_FADE_IN_MS + toastHoldMs;
+        if (toastElapsedMs < fadeOutStart) {
+            outOpacity = 1.0f;
+            outYOffsetPx = 0.0f;
+            return;
+        }
+
+        const float t = std::clamp(
+                static_cast<float>(toastElapsedMs - fadeOutStart) / static_cast<float>(TOAST_FADE_OUT_MS),
+                0.0f, 1.0f);
+        const float easeIn = t * t;  // Smooth drop & fade back down
+        outOpacity = std::clamp(1.0f - easeIn, 0.0f, 1.0f);
+        outYOffsetPx = easeIn * 20.0f * dpi;
+    }
+
+    void tickToastTimer() {
+        if (!hasActiveToast()) return;
+        const auto now = std::chrono::steady_clock::now();
+        const int64_t dtMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - toastLastTick).count();
+        toastLastTick = now;
+        if (modalActive || dtMs <= 0) return;
+
+        const int64_t fadeOutStart = TOAST_FADE_IN_MS + toastHoldMs;
+        const int64_t totalMs = fadeOutStart + TOAST_FADE_OUT_MS;
+        const int64_t prevElapsed = toastElapsedMs;
+
+        if (toastHovered) {
+            // Allow fade-in to finish while hovered, and snap back to full opacity if hovered during fade-out.
+            if (toastElapsedMs < TOAST_FADE_IN_MS) {
+                toastElapsedMs = std::min(TOAST_FADE_IN_MS, toastElapsedMs + dtMs);
+                uiDirty = true;
+                needsRender = true;
+            } else if (toastElapsedMs >= fadeOutStart) {
+                toastElapsedMs = std::max<int64_t>(TOAST_FADE_IN_MS, fadeOutStart - 1);
+                uiDirty = true;
+                needsRender = true;
+            }
+            return;
+        }
+
+        toastElapsedMs += dtMs;
+        if (toastElapsedMs >= totalMs) {
+            dismissToast();
+            return;
+        }
+        const bool wasAnimating = (prevElapsed < TOAST_FADE_IN_MS) || (prevElapsed >= fadeOutStart);
+        const bool nowAnimating = (toastElapsedMs < TOAST_FADE_IN_MS) || (toastElapsedMs >= fadeOutStart);
+        if (wasAnimating || nowAnimating) {
+            uiDirty = true;
+            needsRender = true;
+        }
     }
 
     void updateHudOverlay(const int vpW, const int vpH) {
         if (hudMaterialInstance == nullptr || engine == nullptr || scene == nullptr || vpW <= 0 || vpH <= 0) {
             return;
         }
-        const auto now = std::chrono::steady_clock::now();
         std::string text;
         float opacity = 0.0f;
 
-        if (!toastText.empty() && now < toastExpiresAt) {
-            text = toastText;
-            const auto remMs = std::chrono::duration_cast<std::chrono::milliseconds>(toastExpiresAt - now).count();
-            opacity = (remMs < 300) ? std::clamp(static_cast<float>(remMs) / 300.0f, 0.0f, 1.0f) : 1.0f;
-            if (remMs <= 320) needsRender = true;
-        } else {
-            if (!toastText.empty()) {
-                toastText.clear();
-            }
-            if (hudPinned) {
-                text = buildPinnedHudText();
-                opacity = 1.0f;
-            } else if (isSelectedThumbRendering()) {
-                text = "Rendering thumbnail...";
-                opacity = 0.92f;
-            }
+        if (hudPinned) {
+            text = buildPinnedHudText();
+            opacity = 1.0f;
+        } else if (isSelectedThumbRendering()) {
+            text = "Rendering thumbnail...";
+            opacity = 0.92f;
         }
 
         if (text.empty() || opacity <= 0.005f) {
@@ -2230,7 +2348,7 @@ struct ViewerApp {
             swapToStandby(rect, std::nullopt);
         }
         saveSettings();
-        showToast(std::string("Black Background: ") + (blackBackground ? "ON" : "OFF"));
+        showToast("Black Background", blackBackground ? "Enabled" : "Disabled", ModalTone::Info);
         log(std::string("Black background: ") + (blackBackground ? "ON" : "OFF"));
     }
 
@@ -2335,6 +2453,9 @@ struct ViewerApp {
             if (uiInScene) {
                 scene->remove(uiEntity);
                 uiInScene = false;
+            }
+            if (hasActiveToast() || modalActive) {
+                uiDirty = true;
             }
             if ((hasLoadedImage || showingEmptyMessage) && !quadInScene) {
                 scene->addEntity(quadEntity);
@@ -2867,8 +2988,23 @@ struct ViewerApp {
     }
 
     void rebuildExplorerUiMesh(const int fbWidth, const int fbHeight, const bool alreadyPrepared = false) {
-        if ((!thumbnailMode && !modalActive) || engine == nullptr || scene == nullptr) return;
+        if (engine == nullptr || scene == nullptr) return;
+        if (!thumbnailMode && !modalActive && !hasActiveToast()) {
+            if (uiInScene) {
+                scene->remove(uiEntity);
+                uiInScene = false;
+            }
+            toastLayout = {};
+            uiDirty = false;
+            return;
+        }
         ensureUiResourcesInitialized();
+
+        const float dpi = windowHost.windowDpiScale(activeSlot);
+        int uiOffX = 0, uiOffY = 0, uiW = fbWidth, uiH = fbHeight;
+        if (!thumbnailMode && useMonitorBackdropWindow()) {
+            activeImageViewportSize(fbWidth, fbHeight, uiOffX, uiOffY, uiW, uiH);
+        }
 
         std::vector<UiVertex> vertices;
         std::vector<uint32_t> indices;
@@ -2887,9 +3023,41 @@ struct ViewerApp {
                 explorerState.visibleCaptions = currentVisibleCaptions;
                 buildExplorerUiMesh(explorerRegions, explorerTheme, explorerState, shared->uiFont, vertices, indices);
             }
+            if (hasActiveToast() && !modalActive) {
+                ToastNotification tn;
+                tn.tone = toastTone;
+                tn.title = toastTitle;
+                tn.message = toastMessage;
+                currentToastAnim(dpi, tn.opacity, tn.yOffsetPx);
+                tn.hovered = toastHovered;
+                tn.closeHovered = toastCloseHovered;
+                const float toastAreaLeft = (thumbnailMode && explorerChromeVisible && explorerRegions.gridRect.valid())
+                        ? explorerRegions.gridRect.x0
+                        : 0.0f;
+                const float toastAreaRight = (thumbnailMode && explorerChromeVisible && explorerRegions.gridRect.valid())
+                        ? explorerRegions.gridRect.x1
+                        : static_cast<float>(uiW);
+                const float bottomMarginPx = (thumbnailMode && explorerChromeVisible && explorerRegions.statusBar.valid())
+                        ? (explorerRegions.statusBar.height() + 18.0f * dpi)
+                        : (22.0f * dpi);
+                const ToastLayout localLayout = computeToastLayout(
+                        uiW, uiH, dpi, toastAreaLeft, toastAreaRight, bottomMarginPx, tn, shared->uiFont);
+                appendToastNotificationMesh(
+                        uiW, uiH, dpi, localLayout, tn, shared->uiFont, vertices, indices);
+                toastLayout = localLayout;
+                toastLayout.card.x0 += static_cast<float>(uiOffX);
+                toastLayout.card.y0 += static_cast<float>(uiOffY);
+                toastLayout.card.x1 += static_cast<float>(uiOffX);
+                toastLayout.card.y1 += static_cast<float>(uiOffY);
+                toastLayout.closeBtn.x0 += static_cast<float>(uiOffX);
+                toastLayout.closeBtn.y0 += static_cast<float>(uiOffY);
+                toastLayout.closeBtn.x1 += static_cast<float>(uiOffX);
+                toastLayout.closeBtn.y1 += static_cast<float>(uiOffY);
+            } else {
+                toastLayout = {};
+            }
             if (modalActive) {
-                const float dpi = windowHost.windowDpiScale(activeSlot);
-                modalLayout = computeModalDialogLayout(fbWidth, fbHeight, dpi, modalState, shared->uiFont);
+                modalLayout = computeModalDialogLayout(uiW, uiH, dpi, modalState, shared->uiFont);
                 appendModalDialogMesh(modalLayout, explorerTheme, modalState, shared->uiFont, vertices, indices);
             }
             if (shared->uiFont.atlasGeneration() == genBefore) {
@@ -3703,7 +3871,7 @@ struct ViewerApp {
                     .material(0, starMaterialInstance)
                     .geometry(0, filament::RenderableManager::PrimitiveType::TRIANGLES,
                             starVertexBuffer, starIndexBuffer, 0, idxCount)
-                    .priority(7)
+                    .priority(5)
                     .culling(false)
                     .receiveShadows(false)
                     .castShadows(false)
@@ -3801,7 +3969,7 @@ struct ViewerApp {
 
         if (fbWidth != slot.viewportWidth || fbHeight != slot.viewportHeight) {
             updateSlotLayout(slot, fbWidth, fbHeight);
-            if (!thumbnailMode && modalActive) {
+            if (!thumbnailMode && (modalActive || hasActiveToast() || uiInScene)) {
                 rebuildExplorerUiMesh(fbWidth, fbHeight);
             }
         } else {
@@ -3810,7 +3978,7 @@ struct ViewerApp {
                 if (thumbQueueDirty) scheduleVisibleThumbnails(fbWidth, fbHeight);
                 if (thumbGridDirty) rebuildThumbGridMesh(fbWidth, fbHeight);
                 if (uiDirty) rebuildExplorerUiMesh(fbWidth, fbHeight, /*alreadyPrepared=*/true);
-            } else if (!thumbnailMode && modalActive && uiDirty) {
+            } else if (!thumbnailMode && (modalActive || hasActiveToast() || uiInScene) && uiDirty) {
                 rebuildExplorerUiMesh(fbWidth, fbHeight);
             }
             if (starDirty) {
@@ -4112,7 +4280,7 @@ struct ViewerApp {
     void navigateFolder(const int delta) {
         if (delta == 0) return;
         if (!folderIndex.isReady()) {
-            showToast("Indexing folder...", 900);
+            showToast("Indexing Folder", "Please wait while files are scanned.", ModalTone::Warning);
             return;
         }
         const size_t total = folderIndex.imageCount();
@@ -4145,7 +4313,7 @@ struct ViewerApp {
             }
             if (filtered.empty()) {
                 thumbFavoritesOnly = false;
-                showToast("Favorites filter cleared");
+                showToast("Favorites Cleared", "No favorites remain in this folder.", ModalTone::Warning);
             } else {
                 dirs.clear();
                 others.clear();
@@ -4234,7 +4402,9 @@ struct ViewerApp {
             needsRender = true;
         }
         saveSettings();
-        showToast(std::string("Sort: ") + (order == FolderSortOrder::LastModified ? "Last Modified" : "Name"));
+        showToast("Sort Order",
+                order == FolderSortOrder::LastModified ? "Sorted by Last Modified" : "Sorted by Name",
+                ModalTone::Info);
         log(std::string("Sort order: ") + (order == FolderSortOrder::LastModified ? "Last Modified" : "Name"));
     }
 
@@ -4263,7 +4433,7 @@ struct ViewerApp {
         std::string err;
         if (!platform::recycleFileToTrash(activeWindow(), target, err)) {
             log(err);
-            showToast("Could not delete " + itemName);
+            showToast("Delete Failed", "Could not delete " + itemName, ModalTone::Danger, 3000);
             return;
         }
 
@@ -4286,7 +4456,7 @@ struct ViewerApp {
             starDirty = true;
             uiDirty = true;
             needsRender = true;
-            showToast("Deleted: " + itemName);
+            showToast("Deleted", itemName + " moved to Recycle Bin", ModalTone::Danger);
             return;
         }
 
@@ -4391,7 +4561,9 @@ struct ViewerApp {
         }
         starDirty = true;
         needsRender = true;
-        showToast(isNowFav ? "Added to Favorites" : "Removed from Favorites", 1100);
+        showToast(isNowFav ? "Added to Favorites" : "Removed from Favorites",
+                utf8FromPath(target.filename()),
+                isNowFav ? ModalTone::Positive : ModalTone::Warning);
         log(std::string(isNowFav ? "Favorited: " : "Unfavorited: ") + utf8FromPath(target));
     }
 
@@ -5003,7 +5175,9 @@ struct ViewerApp {
         thumbGridDirty = true;
         uiDirty = true;
         needsRender = true;
-        showToast(explorerChromeVisible ? "Explorer View" : "Minimal Thumbnail View (N to restore)");
+        showToast(explorerChromeVisible ? "Explorer View" : "Minimal Mode",
+                explorerChromeVisible ? "Navigation and toolbar shown" : "Press N to restore navigation",
+                ModalTone::Info);
     }
 
     void toggleThumbCaptions() {
@@ -5013,7 +5187,8 @@ struct ViewerApp {
         thumbGridDirty = true;
         uiDirty = true;
         needsRender = true;
-        showToast(thumbCaptionsVisible ? "Filenames: ON" : "Filenames: OFF");
+        showToast(thumbCaptionsVisible ? "Filenames Shown" : "Filenames Hidden",
+                "", thumbCaptionsVisible ? ModalTone::Positive : ModalTone::Info);
     }
 
     void toggleExplorerMaximize() {
@@ -5088,7 +5263,7 @@ struct ViewerApp {
                     thumbFileToSlot.clear();
                     thumbFailedIndices.clear();
                     navigateThumbnailDirectory(activeFolderPath(), std::nullopt, false);
-                    showToast("Refreshed");
+                    showToast("Refreshed", "Folder contents reloaded", ModalTone::Positive);
                 }
                 break;
             case ExplorerActionId::BreadcrumbClick:
@@ -5103,9 +5278,9 @@ struct ViewerApp {
                 if (!dir.empty()) {
                     if (const auto created = platform::createNewSubfolder(dir)) {
                         navigateThumbnailDirectory(dir, *created, false);
-                        showToast("Created " + utf8FromPath(created->filename()));
+                        showToast("Folder Created", utf8FromPath(created->filename()), ModalTone::Positive);
                     } else {
-                        showToast("Could not create folder");
+                        showToast("Create Folder Failed", "Could not create a new subfolder here.", ModalTone::Danger, 2800);
                     }
                 }
                 break;
@@ -5201,7 +5376,7 @@ struct ViewerApp {
     void enterThumbnailMode() {
         if (thumbnailMode || showingEmptyMessage || activeWindow() == nullptr) return;
         if (!folderIndex.isReady()) {
-            showToast("Indexing folder...", 900);
+            showToast("Indexing Folder", "Please wait while files are scanned.", ModalTone::Warning);
             return;
         }
         stopSlideshow(false);
@@ -5278,7 +5453,7 @@ struct ViewerApp {
             !FolderIndex::isSupportedImageExtension(thumbFiles[thumbSelected])) {
             const std::filesystem::path chosen = thumbFiles[thumbSelected];
             if (!platform::openFileWithDefaultApp(chosen)) {
-                showToast("Could not open " + utf8FromPath(chosen.filename()));
+                showToast("Open Failed", "Could not open " + utf8FromPath(chosen.filename()), ModalTone::Danger, 2800);
             }
             return;
         }
@@ -5531,7 +5706,7 @@ struct ViewerApp {
         saveSettings();
         const char* modeName = targetMode == ViewSizeMode::Fullscreen ? "Fullscreen"
                 : (targetMode == ViewSizeMode::Actual ? "Actual Size" : "Fit 80%");
-        showToast(std::string("View: ") + modeName);
+        showToast("View Mode", modeName, ModalTone::Info);
         log(std::string("View size mode: ") + modeName);
     }
 
@@ -5613,22 +5788,24 @@ struct ViewerApp {
         switch (chosen) {
             case platform::MenuAction::CopyFilename:
                 if (state.hasItem) {
-                    if (platform::copyTextToClipboard(activeWindow(), utf8FromPath(resolveFullPath(itemPath).filename()))) {
-                        showToast("Copied filename");
+                    const std::string fname = utf8FromPath(resolveFullPath(itemPath).filename());
+                    if (platform::copyTextToClipboard(activeWindow(), fname)) {
+                        showToast("Copied Filename", fname, ModalTone::Positive, 2000);
                     }
                 }
                 break;
             case platform::MenuAction::CopyPath:
                 if (state.hasItem) {
-                    if (platform::copyTextToClipboard(activeWindow(), utf8FromPath(resolveFullPath(itemPath)))) {
-                        showToast("Copied path");
+                    const std::string full = utf8FromPath(resolveFullPath(itemPath));
+                    if (platform::copyTextToClipboard(activeWindow(), full)) {
+                        showToast("Copied Path", utf8FromPath(resolveFullPath(itemPath).filename()), ModalTone::Positive, 2000);
                     }
                 }
                 break;
             case platform::MenuAction::CopyImage:
                 if (state.hasImage) {
                     if (copyImageToClipboard(activeWindow(), targetPath)) {
-                        showToast("Copied image");
+                        showToast("Copied Image", utf8FromPath(targetPath.filename()), ModalTone::Positive, 2000);
                     }
                 }
                 break;
@@ -6019,12 +6196,8 @@ void ViewerApp::checkForDuplicates() {
     const std::vector<std::filesystem::path> files = folderIndex.allFiles();
     log("Check for Duplicates started (images=" + std::to_string(files.size()) + ")");
     if (files.size() < 2) {
-        windowHost.setContextMenuOpen(true);
-        resetCursorIdle(true);
-        platform::showMessageDialog(activeWindow(), "Check for Duplicates",
-                "No duplicate images were found in this folder.", false);
-        windowHost.setContextMenuOpen(false);
-        resetCursorIdle(true);
+        showConfirmModal(ModalTone::Info, "Check for Duplicates",
+                "No duplicate images were found in this folder.", "OK", "");
         return;
     }
 
@@ -6062,12 +6235,8 @@ void ViewerApp::checkForDuplicates() {
     }
 
     if (candidates.empty()) {
-        windowHost.setContextMenuOpen(true);
-        resetCursorIdle(true);
-        platform::showMessageDialog(activeWindow(), "Check for Duplicates",
-                "No duplicate images were found in this folder.", false);
-        windowHost.setContextMenuOpen(false);
-        resetCursorIdle(true);
+        showConfirmModal(ModalTone::Info, "Check for Duplicates",
+                "No duplicate images were found in this folder.", "OK", "");
         return;
     }
 
@@ -6183,12 +6352,8 @@ void ViewerApp::checkForDuplicates() {
     }
 
     if (duplicates.empty()) {
-        windowHost.setContextMenuOpen(true);
-        resetCursorIdle(true);
-        platform::showMessageDialog(activeWindow(), "Check for Duplicates",
-                "No duplicate images were found in this folder.", false);
-        windowHost.setContextMenuOpen(false);
-        resetCursorIdle(true);
+        showConfirmModal(ModalTone::Info, "Check for Duplicates",
+                "No duplicate images were found in this folder.", "OK", "");
         return;
     }
 
@@ -6371,6 +6536,17 @@ void ViewerApp::checkForDuplicates() {
     }
 
     windowHost.focusSlot(activeSlot);
+
+    if (deletedCount > 0) {
+        const std::string msg = std::to_string(deletedCount) +
+                (deletedCount == 1 ? " duplicate moved to Recycle Bin" : " duplicates moved to Recycle Bin") +
+                (failedCount > 0 ? (" (" + std::to_string(failedCount) + " failed)") : "");
+        showToast("Duplicates Removed", msg,
+                failedCount > 0 ? ModalTone::Warning : ModalTone::Positive, 2800);
+    } else if (failedCount > 0) {
+        showToast("Delete Failed", "Could not remove " + std::to_string(failedCount) + " duplicate(s).",
+                ModalTone::Danger, 3000);
+    }
 
     log("Check for Duplicates: recycled " + std::to_string(deletedCount) + " duplicate(s)"
             + (delCancelled ? " (canceled)" : "")
@@ -6717,6 +6893,16 @@ void onMouseButton(GLFWwindow* window, const int button, const int action, int) 
 
     if (app->transferInProgress) return;
 
+    if (button == GLFW_MOUSE_BUTTON_LEFT && action == GLFW_PRESS &&
+        app->hasActiveToast() && app->toastLayout.card.valid()) {
+        double cx = 0.0, cy = 0.0;
+        glfwGetCursorPos(window, &cx, &cy);
+        if (app->toastLayout.card.contains(static_cast<float>(cx), static_cast<float>(cy))) {
+            app->dismissToast();
+            return;
+        }
+    }
+
     if (!app->thumbnailMode) {
         if (button == GLFW_MOUSE_BUTTON_MIDDLE && action == GLFW_PRESS) {
             app->resetZoomRequested = true;
@@ -6932,6 +7118,26 @@ void onCursorPos(GLFWwindow* window, const double xpos, const double ypos) {
                         : platform::CursorShape::Arrow;
         app->windowHost.setCursorShape(app->activeSlot, shape);
         return;
+    }
+
+    if (app->hasActiveToast() && app->toastLayout.card.valid()) {
+        const float mx = static_cast<float>(xpos);
+        const float my = static_cast<float>(ypos);
+        const bool overCard = app->toastLayout.card.contains(mx, my);
+        const bool overClose = app->toastLayout.closeBtn.contains(mx, my);
+        if (overCard != app->toastHovered || overClose != app->toastCloseHovered) {
+            app->toastHovered = overCard;
+            app->toastCloseHovered = overClose;
+            app->uiDirty = true;
+            app->needsRender = true;
+        }
+        if (overCard) {
+            app->windowHost.setCursorShape(app->activeSlot, platform::CursorShape::Hand);
+            return;
+        }
+    } else if (app->toastHovered || app->toastCloseHovered) {
+        app->toastHovered = false;
+        app->toastCloseHovered = false;
     }
 
     if (app->thumbnailMode) {
@@ -7746,19 +7952,21 @@ void tickWindowApp(ViewerApp& app) {
         const std::filesystem::path itemPath = app.activeContextPath();
         if (!imgPath.empty()) {
             if (copyImageToClipboard(app.activeWindow(), imgPath)) {
-                app.showToast("Copied image");
+                app.showToast("Copied Image", utf8FromPath(imgPath.filename()), ModalTone::Positive, 2000);
             }
         } else if (!itemPath.empty()) {
-            if (platform::copyTextToClipboard(app.activeWindow(), utf8FromPath(resolveFullPath(itemPath).filename()))) {
-                app.showToast("Copied filename");
+            const std::string fname = utf8FromPath(resolveFullPath(itemPath).filename());
+            if (platform::copyTextToClipboard(app.activeWindow(), fname)) {
+                app.showToast("Copied Filename", fname, ModalTone::Positive, 2000);
             }
         }
     }
     if (std::exchange(app.copyPathRequested, false)) {
         const std::filesystem::path itemPath = app.activeContextPath();
         if (!itemPath.empty()) {
-            if (platform::copyTextToClipboard(app.activeWindow(), utf8FromPath(resolveFullPath(itemPath)))) {
-                app.showToast("Copied path");
+            const std::string full = utf8FromPath(resolveFullPath(itemPath));
+            if (platform::copyTextToClipboard(app.activeWindow(), full)) {
+                app.showToast("Copied Path", utf8FromPath(resolveFullPath(itemPath).filename()), ModalTone::Positive, 2000);
             }
         }
     }
@@ -7899,7 +8107,7 @@ void tickWindowApp(ViewerApp& app) {
             app.thumbFileToSlot.clear();
             app.thumbFailedIndices.clear();
             app.navigateThumbnailDirectory(app.activeFolderPath(), std::nullopt, false);
-            app.showToast("Refreshed");
+            app.showToast("Refreshed", "Folder contents reloaded", ModalTone::Positive);
         }
     }
     if (!app.pendingDropPath.empty()) {
@@ -7979,13 +8187,7 @@ void tickWindowApp(ViewerApp& app) {
         }
     }
     app.updateCursorAutoHide();
-    if (app.hasActiveToast()) {
-        const auto now = std::chrono::steady_clock::now();
-        const auto remMs = std::chrono::duration_cast<std::chrono::milliseconds>(app.toastExpiresAt - now).count();
-        if (remMs <= 340) app.needsRender = true;
-    } else if (!app.toastText.empty()) {
-        app.needsRender = true;
-    }
+    app.tickToastTimer();
     if (app.needsRender) {
         app.renderSlot(app.active());
     }
@@ -8144,7 +8346,7 @@ void run(StartupTarget target) {
                     waitSeconds = std::min(waitSeconds, std::max(0.004, static_cast<double>(remMs) * 0.001));
                 }
                 if (w.hasActiveToast()) {
-                    waitSeconds = std::min(waitSeconds, 0.016);
+                    waitSeconds = std::min(waitSeconds, w.isToastAnimating() ? 0.008 : 0.030);
                 }
                 if (w.tearOffDragActive) {
                     waitSeconds = std::min(waitSeconds, 0.004);

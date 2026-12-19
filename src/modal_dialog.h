@@ -9,8 +9,26 @@
 #include <vector>
 
 enum class ModalTone {
-    Danger,    // Red slanted "!" banner + dark crimson confirm button (Delete / destructive)
-    Positive,  // Green slanted "!" banner + vibrant green confirm button (Rename / scan / input)
+    Danger,    // Red (Delete / error)
+    Positive,  // Green (Rename / success / scan)
+    Warning,   // Yellow/Amber (Warning / action required)
+    Info,      // Blue/Cyan (Info / neutral notice)
+    Custom,    // Purple (Special / custom highlight)
+};
+
+struct ToastNotification {
+    ModalTone tone = ModalTone::Info;
+    std::string title;
+    std::string message;
+    float opacity = 1.0f;
+    float yOffsetPx = 0.0f;  // Positive shifts downward (used for rise-in / fade-down motion)
+    bool hovered = false;
+    bool closeHovered = false;
+};
+
+struct ToastLayout {
+    UiRect card;
+    UiRect closeBtn;
 };
 
 enum class ModalHitId {
@@ -101,6 +119,22 @@ void appendModalDialogMesh(
         const ModalDialogLayout& layout,
         const ExplorerTheme& theme,
         const ModalDialogState& state,
+        UiFontAtlas& font,
+        std::vector<UiVertex>& outVertices,
+        std::vector<uint32_t>& outIndices);
+
+// Computes layout and appends a styled toast notification popup (left color bar, tone icon,
+// dark gray/black card matching our modal dialogs, fuzzy drop shadow, and dismiss X) into the Vulkan UI mesh.
+ToastLayout computeToastLayout(
+        int fbWidth, int fbHeight, float dpiScale,
+        float areaLeft, float areaRight, float bottomMarginPx,
+        const ToastNotification& toast,
+        UiFontAtlas& font);
+
+void appendToastNotificationMesh(
+        int fbWidth, int fbHeight, float dpiScale,
+        const ToastLayout& layout,
+        const ToastNotification& toast,
         UiFontAtlas& font,
         std::vector<UiVertex>& outVertices,
         std::vector<uint32_t>& outIndices);
