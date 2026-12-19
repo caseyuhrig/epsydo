@@ -24,7 +24,6 @@
 //   Backspace / Mouse Back / Alt+Up  Go up one folder (Thumbnail View)
 //   Alt+Enter / F11                  Cycle view size (80% fit -> Fullscreen -> Actual size)
 //   Esc                              Quit (Image View) / return to Image View (Thumbnail View)
-//   Q                                Close
 
 #include "explorer_theme.h"
 #include "explorer_ui.h"
@@ -750,7 +749,15 @@ public:
 
     void start(FolderIndex& folderIndex) {
         folderIndex_ = &folderIndex;
-        worker_ = std::thread([this]() { runLoop(); });
+        worker_ = std::thread([this]() {
+            try {
+                runLoop();
+            } catch (const std::exception& e) {
+                logError(std::string("ImagePrefetcher exception: ") + e.what());
+            } catch (...) {
+                logError("ImagePrefetcher unknown exception");
+            }
+        });
     }
 
     void requestNeighbors() {
@@ -3301,7 +3308,10 @@ struct ViewerApp {
         bool changed = false;
         for (CompletedThumb& done : ready) {
             if (done.folderGeneration != thumbFolderGen) continue;
-            if (done.failed || done.rgba.empty() || done.width <= 0 || done.height <= 0) {
+            if (done.failed || done.rgba.empty() ||
+                done.width <= 0 || done.height <= 0 ||
+                done.width > ThumbCache::MAX_THUMB_DIM || done.height > ThumbCache::MAX_THUMB_DIM ||
+                done.rgba.size() < static_cast<size_t>(done.width) * static_cast<size_t>(done.height) * 4u) {
                 thumbFailedIndices.insert(done.fileIndex);
                 changed = true;
                 continue;
@@ -3551,7 +3561,7 @@ struct ViewerApp {
                     if (loaded) {
                         const uint32_t layer = slotIt->second;
                         const ThumbGpuSlot& gpuSlot = thumbGpuSlots[layer];
-                        bottomLight = gpuSlot.bottomIsLight;
+                        bottomLight = !explorerTheme.darkMode;
                         if (gpuSlot.width > 0 && gpuSlot.height > 0) {
                             const float texW = static_cast<float>(gpuSlot.width);
                             const float texH = static_cast<float>(gpuSlot.height);
@@ -3599,6 +3609,13 @@ struct ViewerApp {
                                 v0 = 0.5f * invAtlas;
                                 u1 = (texW - 0.5f) * invAtlas;
                                 v1 = (texH - 0.5f) * invAtlas;
+                            }
+
+                            // Only flip caption text contrast based on thumbnail brightness when the
+                            // drawn graphic actually reaches behind the bottom caption strip.
+                            const float captionTopY = cellY + static_cast<float>(thumbLayout.cellSize) - 24.0f;
+                            if (useFullFrameCover || (drawY + drawH) > captionTopY) {
+                                bottomLight = gpuSlot.bottomIsLight;
                             }
 
                             appendQuad(
@@ -4747,30 +4764,36 @@ struct ViewerApp {
         windowHost.openProgressDialog(toPlatformRect(mon), "Moving Favorites", list.size(), moveCancelRequested);
 
         std::thread worker([&]() {
-            platform::MoveProgressCallbacks progressCtx{&moveCancelRequested, &currentFileSubProgress};
-            for (size_t i = 0; i < list.size(); i++) {
-                if (moveCancelRequested.load(std::memory_order_relaxed)) {
-                    break;
-                }
-                const std::filesystem::path& src = list[i];
-                activeFileIndex.store(i, std::memory_order_relaxed);
-                currentFileSubProgress.store(0, std::memory_order_relaxed);
-                {
-                    const std::lock_guard<std::mutex> lock(eventMutex);
-                    activeFilename = utf8FromPath(src.filename());
-                }
+            try {
+                platform::MoveProgressCallbacks progressCtx{&moveCancelRequested, &currentFileSubProgress};
+                for (size_t i = 0; i < list.size(); i++) {
+                    if (moveCancelRequested.load(std::memory_order_relaxed)) {
+                        break;
+                    }
+                    const std::filesystem::path& src = list[i];
+                    activeFileIndex.store(i, std::memory_order_relaxed);
+                    currentFileSubProgress.store(0, std::memory_order_relaxed);
+                    {
+                        const std::lock_guard<std::mutex> lock(eventMutex);
+                        activeFilename = utf8FromPath(src.filename());
+                    }
 
-                std::filesystem::path finalDest;
-                std::string moveError;
-                const platform::MoveFileOutcome outcome = platform::moveFilePreservingTimestamps(
-                        src, destDir, finalDest, moveError, &progressCtx);
-                {
-                    const std::lock_guard<std::mutex> lock(eventMutex);
-                    completedEvents.push_back({src, std::move(finalDest), outcome, std::move(moveError)});
+                    std::filesystem::path finalDest;
+                    std::string moveError;
+                    const platform::MoveFileOutcome outcome = platform::moveFilePreservingTimestamps(
+                            src, destDir, finalDest, moveError, &progressCtx);
+                    {
+                        const std::lock_guard<std::mutex> lock(eventMutex);
+                        completedEvents.push_back({src, std::move(finalDest), outcome, std::move(moveError)});
+                    }
+                    if (outcome == platform::MoveFileOutcome::Cancelled) {
+                        break;
+                    }
                 }
-                if (outcome == platform::MoveFileOutcome::Cancelled) {
-                    break;
-                }
+            } catch (const std::exception& e) {
+                logError(std::string("MoveFavorites worker exception: ") + e.what());
+            } catch (...) {
+                logError("MoveFavorites worker unknown exception");
             }
             workerDone.store(true, std::memory_order_release);
         });
@@ -6270,20 +6293,26 @@ void ViewerApp::checkForDuplicates() {
     scanWorkers.reserve(threadCount);
     for (size_t t = 0; t < threadCount; t++) {
         scanWorkers.emplace_back([&]() {
-            for (;;) {
-                if (moveCancelRequested.load(std::memory_order_relaxed)) break;
-                const size_t i = nextCandidate.fetch_add(1, std::memory_order_relaxed);
-                if (i >= candidates.size()) break;
-                {
-                    const std::lock_guard<std::mutex> lock(scanMutex);
-                    scanFilename = utf8FromPath(candidates[i].path.filename());
+            try {
+                for (;;) {
+                    if (moveCancelRequested.load(std::memory_order_relaxed)) break;
+                    const size_t i = nextCandidate.fetch_add(1, std::memory_order_relaxed);
+                    if (i >= candidates.size()) break;
+                    {
+                        const std::lock_guard<std::mutex> lock(scanMutex);
+                        scanFilename = utf8FromPath(candidates[i].path.filename());
+                    }
+                    if (auto digest = platform::computeFileSha256(candidates[i].path, &moveCancelRequested, nullptr)) {
+                        std::string key(reinterpret_cast<const char*>(digest->data()), digest->size());
+                        const std::lock_guard<std::mutex> lock(scanMutex);
+                        byHash[std::move(key)].push_back(candidates[i]);
+                    }
+                    scanCompleted.fetch_add(1, std::memory_order_relaxed);
                 }
-                if (auto digest = platform::computeFileSha256(candidates[i].path, &moveCancelRequested, nullptr)) {
-                    std::string key(reinterpret_cast<const char*>(digest->data()), digest->size());
-                    const std::lock_guard<std::mutex> lock(scanMutex);
-                    byHash[std::move(key)].push_back(candidates[i]);
-                }
-                scanCompleted.fetch_add(1, std::memory_order_relaxed);
+            } catch (const std::exception& e) {
+                logError(std::string("Duplicate scan worker exception: ") + e.what());
+            } catch (...) {
+                logError("Duplicate scan worker unknown exception");
             }
             activeWorkers.fetch_sub(1, std::memory_order_acq_rel);
         });
@@ -6398,21 +6427,27 @@ void ViewerApp::checkForDuplicates() {
     windowHost.openProgressDialog(toPlatformRect(mon), "Deleting Duplicates", duplicates.size(), moveCancelRequested);
 
     std::thread delWorker([&]() {
-        platform::BatchRecycleCallbacks cb;
-        cb.cancelRequested = &moveCancelRequested;
-        cb.onItemStarting = [&](const size_t, const std::filesystem::path& path) {
-            {
+        try {
+            platform::BatchRecycleCallbacks cb;
+            cb.cancelRequested = &moveCancelRequested;
+            cb.onItemStarting = [&](const size_t, const std::filesystem::path& path) {
+                {
+                    const std::lock_guard<std::mutex> lock(delMutex);
+                    delFilename = utf8FromPath(path.filename());
+                }
+                delStarted.fetch_add(1, std::memory_order_relaxed);
+            };
+            cb.onItemFinished = [&](const size_t idx, const std::filesystem::path& path,
+                                    const bool ok, const std::string& err) {
                 const std::lock_guard<std::mutex> lock(delMutex);
-                delFilename = utf8FromPath(path.filename());
-            }
-            delStarted.fetch_add(1, std::memory_order_relaxed);
-        };
-        cb.onItemFinished = [&](const size_t idx, const std::filesystem::path& path,
-                                const bool ok, const std::string& err) {
-            const std::lock_guard<std::mutex> lock(delMutex);
-            delEvents.push_back({path, duplicates[idx].keptPath, ok, err});
-        };
-        platform::recycleFilesToTrash(nullptr, dupPaths, cb);
+                delEvents.push_back({path, duplicates[idx].keptPath, ok, err});
+            };
+            platform::recycleFilesToTrash(nullptr, dupPaths, cb);
+        } catch (const std::exception& e) {
+            logError(std::string("Duplicate delete worker exception: ") + e.what());
+        } catch (...) {
+            logError("Duplicate delete worker unknown exception");
+        }
         delDone.store(true, std::memory_order_release);
     });
 
@@ -6644,10 +6679,6 @@ void onKey(GLFWwindow* window, const int key, int, const int action, const int m
     const bool noMods = (mods & (GLFW_MOD_CONTROL | GLFW_MOD_ALT | GLFW_MOD_SUPER)) == 0;
     const bool ctrlOnly = (mods & GLFW_MOD_CONTROL) != 0 && (mods & (GLFW_MOD_ALT | GLFW_MOD_SUPER)) == 0;
     if (action == GLFW_PRESS) {
-        if (key == GLFW_KEY_Q && noMods) {
-            app->closeRequested = true;
-            return;
-        }
         if (ctrlOnly && key == GLFW_KEY_C) {
             if ((mods & GLFW_MOD_SHIFT) != 0) {
                 app->copyPathRequested = true;
@@ -7691,14 +7722,46 @@ std::unique_ptr<ViewerApp> createWindowApp(
         glfwSetWindowPos(slot.window, initialRect.x, initialRect.y);
         glfwSetWindowSizeLimits(slot.window, MIN_WINDOW_SIZE, MIN_WINDOW_SIZE, GLFW_DONT_CARE, GLFW_DONT_CARE);
         glfwSetWindowUserPointer(slot.window, &app);
-        glfwSetKeyCallback(slot.window, onKey);
-        glfwSetCharCallback(slot.window, onChar);
-        glfwSetMouseButtonCallback(slot.window, onMouseButton);
-        glfwSetCursorPosCallback(slot.window, onCursorPos);
-        glfwSetScrollCallback(slot.window, onScroll);
-        glfwSetFramebufferSizeCallback(slot.window, onFramebufferSize);
-        glfwSetWindowRefreshCallback(slot.window, onWindowRefresh);
-        glfwSetDropCallback(slot.window, onDrop);
+        glfwSetKeyCallback(slot.window, [](GLFWwindow* w, int k, int s, int a, int m) {
+            try { onKey(w, k, s, a, m); }
+            catch (const std::exception& e) { logError(std::string("onKey exception: ") + e.what()); }
+            catch (...) { logError("onKey unknown exception"); }
+        });
+        glfwSetCharCallback(slot.window, [](GLFWwindow* w, unsigned int cp) {
+            try { onChar(w, cp); }
+            catch (const std::exception& e) { logError(std::string("onChar exception: ") + e.what()); }
+            catch (...) { logError("onChar unknown exception"); }
+        });
+        glfwSetMouseButtonCallback(slot.window, [](GLFWwindow* w, int b, int a, int m) {
+            try { onMouseButton(w, b, a, m); }
+            catch (const std::exception& e) { logError(std::string("onMouseButton exception: ") + e.what()); }
+            catch (...) { logError("onMouseButton unknown exception"); }
+        });
+        glfwSetCursorPosCallback(slot.window, [](GLFWwindow* w, double x, double y) {
+            try { onCursorPos(w, x, y); }
+            catch (const std::exception& e) { logError(std::string("onCursorPos exception: ") + e.what()); }
+            catch (...) { logError("onCursorPos unknown exception"); }
+        });
+        glfwSetScrollCallback(slot.window, [](GLFWwindow* w, double x, double y) {
+            try { onScroll(w, x, y); }
+            catch (const std::exception& e) { logError(std::string("onScroll exception: ") + e.what()); }
+            catch (...) { logError("onScroll unknown exception"); }
+        });
+        glfwSetFramebufferSizeCallback(slot.window, [](GLFWwindow* w, int fw, int fh) {
+            try { onFramebufferSize(w, fw, fh); }
+            catch (const std::exception& e) { logError(std::string("onFramebufferSize exception: ") + e.what()); }
+            catch (...) { logError("onFramebufferSize unknown exception"); }
+        });
+        glfwSetWindowRefreshCallback(slot.window, [](GLFWwindow* w) {
+            try { onWindowRefresh(w); }
+            catch (const std::exception& e) { logError(std::string("onWindowRefresh exception: ") + e.what()); }
+            catch (...) { logError("onWindowRefresh unknown exception"); }
+        });
+        glfwSetDropCallback(slot.window, [](GLFWwindow* w, int count, const char** paths) {
+            try { onDrop(w, count, paths); }
+            catch (const std::exception& e) { logError(std::string("onDrop exception: ") + e.what()); }
+            catch (...) { logError("onDrop unknown exception"); }
+        });
         app.windowHost.attachSlot(slot.index, slot.window);
     }
 
@@ -8318,12 +8381,24 @@ void run(StartupTarget target) {
 
         while (!shared.windows.empty()) {
             if (shared.pendingTearOff.has_value()) {
-                PendingTearOff req = std::exchange(shared.pendingTearOff, std::nullopt).value();
-                spawnTornOffWindow(shared, std::move(req));
+                try {
+                    PendingTearOff req = std::exchange(shared.pendingTearOff, std::nullopt).value();
+                    spawnTornOffWindow(shared, std::move(req));
+                } catch (const std::exception& e) {
+                    logError(std::string("spawnTornOffWindow exception: ") + e.what());
+                } catch (...) {
+                    logError("spawnTornOffWindow unknown exception");
+                }
             }
             if (shared.pendingDock.has_value()) {
-                PendingDock req = std::exchange(shared.pendingDock, std::nullopt).value();
-                dockWindowIntoTarget(shared, std::move(req));
+                try {
+                    PendingDock req = std::exchange(shared.pendingDock, std::nullopt).value();
+                    dockWindowIntoTarget(shared, std::move(req));
+                } catch (const std::exception& e) {
+                    logError(std::string("dockWindowIntoTarget exception: ") + e.what());
+                } catch (...) {
+                    logError("dockWindowIntoTarget unknown exception");
+                }
             }
             double waitSeconds = 0.05;
             for (size_t i = 0; i < shared.windows.size(); ) {
@@ -8335,7 +8410,15 @@ void run(StartupTarget target) {
                     shared.windows.erase(shared.windows.begin() + static_cast<std::ptrdiff_t>(i));
                     continue;
                 }
-                tickWindowApp(w);
+                try {
+                    tickWindowApp(w);
+                } catch (const std::exception& e) {
+                    logError(std::string("tickWindowApp exception: ") + e.what());
+                    w.showToast("Unexpected Error", e.what(), ModalTone::Danger, 3200);
+                } catch (...) {
+                    logError("tickWindowApp unknown exception");
+                    w.showToast("Unexpected Error", "An error occurred while updating the view.", ModalTone::Danger, 3200);
+                }
                 if (w.thumbnailMode && w.thumbCache.hasPendingWork()) {
                     waitSeconds = std::min(waitSeconds, 0.012);
                 }

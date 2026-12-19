@@ -116,7 +116,7 @@ You can also **drag and drop** an image file or folder directly onto the window.
 | `Alt+Enter` / `F11` | Cycle size: 80% fit → Fullscreen → Actual Size | Open selected image in Fullscreen |
 | `B` | Toggle solid black / transparent background | — |
 | `Esc` | Stop slideshow / Quit | Return to Image View |
-| `Q` / `Alt+F4` | Quit | Quit |
+| `Alt+F4` | Quit | Quit |
 
 ### Right-Click Context Menu
 
@@ -135,7 +135,7 @@ You can also **drag and drop** an image file or folder directly onto the window.
 13. **View Size** (`F11`) — choose or cycle between **Fit 80%** (default), **Fullscreen**, and **Actual Size**.
 14. **Black Background** (`B`) — toggles a solid black vs. transparent background on the single-image screen (works across 80% fit, Fullscreen, and Actual Size, as well as transparent PNGs).
 15. **Sort** (`S`) — choose **Last Modified** (default, newest first) or **Name** (natural order).
-16. **Quit** (`Q`) — close `epsydo`.
+16. **Quit** (`Alt+F4`) — close `epsydo`.
 
 ---
 

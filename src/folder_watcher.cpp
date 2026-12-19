@@ -63,7 +63,12 @@ void FolderWatcher::watch(const std::filesystem::path& dirPath) {
     pendingChange_.store(false, std::memory_order_relaxed);
     lastEventSteadyMs_.store(0, std::memory_order_relaxed);
 
-    worker_ = std::thread([this, resolved]() { runLoop(resolved); });
+    worker_ = std::thread([this, resolved]() {
+        try {
+            runLoop(resolved);
+        } catch (...) {
+        }
+    });
 #endif
 }
 

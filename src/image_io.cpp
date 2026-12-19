@@ -399,6 +399,7 @@ std::filesystem::path resolveFullPath(const std::filesystem::path& filePath) {
 
 LoadedImage decodeImageFile(const std::filesystem::path& filePath, const bool decodeAnimation) {
     LoadedImage result;
+    try {
     const std::string displayPath = utf8FromPath(filePath);
     if (filePath.empty()) {
         result.error = "Invalid file path";
@@ -429,7 +430,8 @@ LoadedImage decodeImageFile(const std::filesystem::path& filePath, const bool de
     result.pixels = stbi_load_from_memory(
             bytes.data(), static_cast<int>(bytes.size()), &result.width, &result.height, &channels, 4);
     result.allocator = LoadedImage::PixelAllocator::Stbi;
-    if (result.pixels == nullptr || result.width <= 0 || result.height <= 0) {
+    if (result.pixels == nullptr || result.width <= 0 || result.height <= 0 ||
+        result.width > 65536 || result.height > 65536) {
         result.release();
         const char* reason = stbi_failure_reason();
         result.error = "Could not decode image " + displayPath + (reason ? (": " + std::string(reason)) : "");
@@ -440,26 +442,43 @@ LoadedImage decodeImageFile(const std::filesystem::path& filePath, const bool de
         applyExifOrientation(result, orientation);
     }
     return result;
+    } catch (const std::exception& e) {
+        result.release();
+        result.error = std::string("Image decode exception: ") + e.what();
+        return result;
+    } catch (...) {
+        result.release();
+        result.error = "Unknown image decode exception";
+        return result;
+    }
 }
 
 std::vector<uint8_t> resizeRgbaSrgb(
         const unsigned char* srcPixels, const int srcWidth, const int srcHeight,
         const int dstWidth, const int dstHeight) {
-    std::vector<uint8_t> out(static_cast<size_t>(dstWidth) * static_cast<size_t>(dstHeight) * 4u);
-    if (srcPixels == nullptr || srcWidth <= 0 || srcHeight <= 0 || dstWidth <= 0 || dstHeight <= 0) {
+    try {
+        if (srcPixels == nullptr || srcWidth <= 0 || srcHeight <= 0 ||
+            dstWidth <= 0 || dstHeight <= 0 ||
+            srcWidth > 65536 || srcHeight > 65536 ||
+            dstWidth > 16384 || dstHeight > 16384) {
+            return {};
+        }
+        std::vector<uint8_t> out(static_cast<size_t>(dstWidth) * static_cast<size_t>(dstHeight) * 4u);
+        if (!stbir_resize_uint8_srgb(
+                srcPixels, srcWidth, srcHeight, srcWidth * 4,
+                out.data(), dstWidth, dstHeight, dstWidth * 4,
+                STBIR_RGBA)) {
+            return {};
+        }
+        return out;
+    } catch (...) {
         return {};
     }
-    if (!stbir_resize_uint8_srgb(
-            srcPixels, srcWidth, srcHeight, srcWidth * 4,
-            out.data(), dstWidth, dstHeight, dstWidth * 4,
-            STBIR_RGBA)) {
-        return {};
-    }
-    return out;
 }
 
 bool writePngFileAtomic(const std::filesystem::path& targetPath, const uint8_t* rgba, const int width, const int height) {
-    if (rgba == nullptr || width <= 0 || height <= 0 || targetPath.empty()) return false;
+    try {
+    if (rgba == nullptr || width <= 0 || height <= 0 || width > 16384 || height > 16384 || targetPath.empty()) return false;
 
     std::error_code ec;
     const std::filesystem::path parent = targetPath.parent_path();
@@ -499,6 +518,9 @@ bool writePngFileAtomic(const std::filesystem::path& targetPath, const uint8_t* 
         }
     }
     return true;
+    } catch (...) {
+        return false;
+    }
 }
 
 bool probeImageDimensions(const std::filesystem::path& filePath, int& width, int& height, int& channels) {

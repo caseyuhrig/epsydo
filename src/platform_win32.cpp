@@ -21,13 +21,18 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
+#include <exception>
 #include <fstream>
+#include <mutex>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -535,6 +540,33 @@ void onPureCall() {
     std::_Exit(1);
 }
 
+void onTerminate() {
+    enterFatalHandlerOrWait();
+    CrashContext ctx;
+    const std::string baseName = "crash-" + formatLocalTimestampImpl(true) +
+            "-pid" + std::to_string(GetCurrentProcessId());
+    ctx.reason = "Unhandled C++ exception (std::terminate)";
+    std::ostringstream details;
+    details << "Process ID: " << GetCurrentProcessId() << "\n";
+    details << "Thread ID: " << GetCurrentThreadId() << "\n";
+    if (const std::exception_ptr ep = std::current_exception()) {
+        try {
+            std::rethrow_exception(ep);
+        } catch (const std::exception& e) {
+            details << "Exception: " << e.what() << "\n";
+        } catch (...) {
+            details << "Exception: (unknown non-std::exception)\n";
+        }
+    }
+    details << "Stack trace:\n" << captureCurrentStackTrace(2);
+    ctx.details = details.str();
+    ctx.dumpPath = writeMiniDumpImpl(gCrashDir, baseName, nullptr);
+    if (gFatalCrashCallback != nullptr) {
+        gFatalCrashCallback(ctx);
+    }
+    std::_Exit(1);
+}
+
 LONG WINAPI onUnhandledException(EXCEPTION_POINTERS* info) {
     enterFatalHandlerOrWait();
     const DWORD exceptionCode = (info != nullptr && info->ExceptionRecord != nullptr)
@@ -767,6 +799,7 @@ void installCrashHandlers(
     _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
     _set_invalid_parameter_handler(onInvalidParameter);
     _set_purecall_handler(onPureCall);
+    std::set_terminate(onTerminate);
     std::signal(SIGABRT, onFatalSignal);
     std::signal(SIGSEGV, onFatalSignal);
     std::signal(SIGFPE, onFatalSignal);
@@ -1224,7 +1257,9 @@ RgbaBitmap hbitmapToRgba(HBITMAP hbm) {
     RgbaBitmap out;
     if (hbm == nullptr) return out;
     BITMAP bm{};
-    if (GetObjectW(hbm, sizeof(bm), &bm) == 0 || bm.bmWidth <= 0 || bm.bmHeight <= 0) {
+    if (GetObjectW(hbm, sizeof(bm), &bm) == 0 ||
+        bm.bmWidth <= 0 || bm.bmHeight <= 0 ||
+        bm.bmWidth > 8192 || bm.bmHeight > 8192) {
         return out;
     }
 
@@ -1240,6 +1275,7 @@ RgbaBitmap hbitmapToRgba(HBITMAP hbm) {
 
     std::vector<uint8_t> bgra(static_cast<size_t>(w) * static_cast<size_t>(h) * 4u, 0);
     HDC hdc = GetDC(nullptr);
+    if (hdc == nullptr) return out;
     const int lines = GetDIBits(hdc, hbm, 0, static_cast<UINT>(h), bgra.data(), &bi, DIB_RGB_COLORS);
     ReleaseDC(nullptr, hdc);
     if (lines == 0) return out;
@@ -1349,34 +1385,273 @@ NavNode makeNavNodeFromPidl(
     return node;
 }
 
+// Leaf SEH-protected helper (no C++ destructors in frame) so buggy/corrupt third-party
+// Windows Shell thumbnail extensions (SVG/AI/EPS/video codecs) can never crash the process.
+bool extractShellHbitmapSeh(
+        const wchar_t* fullPath,
+        const int maxDim,
+        const bool preferThumbnailOnly,
+        HBITMAP* outHbm,
+        bool* outIsThumbnail) {
+    if (fullPath == nullptr || outHbm == nullptr || outIsThumbnail == nullptr) return false;
+    *outHbm = nullptr;
+    *outIsThumbnail = false;
+    __try {
+        IShellItemImageFactory* factory = nullptr;
+        if (FAILED(SHCreateItemFromParsingName(fullPath, nullptr, IID_PPV_ARGS(&factory))) || factory == nullptr) {
+            return false;
+        }
+        SIZE sz{maxDim, maxDim};
+        HBITMAP hbm = nullptr;
+        HRESULT hr = E_FAIL;
+        bool isThumb = false;
+        if (preferThumbnailOnly) {
+            hr = factory->GetImage(sz, SIIGBF_THUMBNAILONLY | SIIGBF_RESIZETOFIT | SIIGBF_BIGGERSIZEOK, &hbm);
+            if (SUCCEEDED(hr) && hbm != nullptr) {
+                isThumb = true;
+            } else {
+                hbm = nullptr;
+                hr = factory->GetImage(sz, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK, &hbm);
+                isThumb = false;
+            }
+        } else {
+            hr = factory->GetImage(sz, SIIGBF_RESIZETOFIT | SIIGBF_BIGGERSIZEOK, &hbm);
+            if (SUCCEEDED(hr) && hbm != nullptr) {
+                isThumb = true;
+            } else {
+                hbm = nullptr;
+                hr = factory->GetImage(sz, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK, &hbm);
+                isThumb = false;
+            }
+        }
+        factory->Release();
+        if (SUCCEEDED(hr) && hbm != nullptr) {
+            *outHbm = hbm;
+            *outIsThumbnail = isThumb;
+            return true;
+        }
+        return false;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// Single dedicated persistent COM STA thread for Shell thumbnail extraction.
+// Many Shell extensions (D2D/SVG/EPS/AI/video codecs) crash with heap corruption in ntdll.dll
+// when called concurrently from multiple worker threads or subjected to repeated CoUninitialize() teardown.
+class ShellThumbStaWorker {
+public:
+    static ShellThumbStaWorker& instance() {
+        // Intentionally leaked on process exit so shutdown never deadlocks waiting on COM/loader lock.
+        static auto* inst = new ShellThumbStaWorker();
+        return *inst;
+    }
+
+    RgbaBitmap extract(const std::wstring& fullPath, const int maxDim, const bool preferThumbnailOnly) {
+        auto req = std::make_shared<Request>();
+        req->fullPath = fullPath;
+        req->maxDim = maxDim;
+        req->preferThumbnailOnly = preferThumbnailOnly;
+        {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            queue_.push_back(req);
+        }
+        cv_.notify_one();
+        std::unique_lock<std::mutex> rlock(req->mutex);
+        req->cv.wait(rlock, [&]() { return req->done; });
+        return std::move(req->result);
+    }
+
+private:
+    struct Request {
+        std::wstring fullPath;
+        int maxDim = 0;
+        bool preferThumbnailOnly = false;
+        std::mutex mutex;
+        std::condition_variable cv;
+        bool done = false;
+        RgbaBitmap result;
+    };
+
+    ShellThumbStaWorker() {
+        std::thread([this]() { runLoop(); }).detach();
+    }
+
+    void runLoop() {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        for (;;) {
+            std::shared_ptr<Request> req;
+            {
+                std::unique_lock<std::mutex> lock(mutex_);
+                cv_.wait(lock, [this]() { return !queue_.empty(); });
+                req = std::move(queue_.front());
+                queue_.pop_front();
+            }
+
+            RgbaBitmap bmp;
+            try {
+                HBITMAP hbm = nullptr;
+                bool isThumb = false;
+                if (extractShellHbitmapSeh(
+                        req->fullPath.c_str(), req->maxDim, req->preferThumbnailOnly, &hbm, &isThumb) &&
+                    hbm != nullptr) {
+                    bmp = hbitmapToRgba(hbm);
+                    bmp.isThumbnail = isThumb && !bmp.rgba.empty();
+                    DeleteObject(hbm);
+                }
+            } catch (...) {
+                bmp = {};
+            }
+
+            {
+                const std::lock_guard<std::mutex> rlock(req->mutex);
+                req->result = std::move(bmp);
+                req->done = true;
+            }
+            req->cv.notify_one();
+        }
+    }
+
+    std::mutex mutex_;
+    std::condition_variable cv_;
+    std::deque<std::shared_ptr<Request>> queue_;
+};
+
+std::wstring findFfmpegExecutable() {
+    static std::once_flag once;
+    static std::wstring cached;
+    std::call_once(once, []() {
+        wchar_t buf[32768] = {};
+        const DWORD len = SearchPathW(nullptr, L"ffmpeg.exe", nullptr,
+                static_cast<DWORD>(std::size(buf)), buf, nullptr);
+        if (len > 0 && len < std::size(buf)) {
+            cached.assign(buf, len);
+        }
+    });
+    return cached;
+}
+
+bool runFfmpegSingleFrame(
+        const std::wstring& ffmpegExe,
+        const std::wstring& videoPath,
+        const std::wstring& outPngPath,
+        const wchar_t* seekArg,
+        const int maxDim) {
+    const int dim = std::clamp(maxDim, 64, 1024);
+    std::wstring cmd;
+    cmd.reserve(ffmpegExe.size() + videoPath.size() + outPngPath.size() + 256);
+    cmd += L"\"";
+    cmd += ffmpegExe;
+    cmd += L"\" -hide_banner -loglevel quiet -nostdin -y -ss ";
+    cmd += seekArg;
+    cmd += L" -i \"";
+    cmd += videoPath;
+    cmd += L"\" -frames:v 1 -vf \"scale='min(";
+    cmd += std::to_wstring(dim);
+    cmd += L",iw)':'min(";
+    cmd += std::to_wstring(dim);
+    cmd += L",ih)':force_original_aspect_ratio=decrease\" -f image2 \"";
+    cmd += outPngPath;
+    cmd += L"\"";
+
+    std::vector<wchar_t> cmdBuf(cmd.begin(), cmd.end());
+    cmdBuf.push_back(L'\0');
+
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi{};
+
+    if (!CreateProcessW(
+            ffmpegExe.c_str(),
+            cmdBuf.data(),
+            nullptr,
+            nullptr,
+            FALSE,
+            CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS,
+            nullptr,
+            nullptr,
+            &si,
+            &pi)) {
+        return false;
+    }
+
+    const DWORD waitRes = WaitForSingleObject(pi.hProcess, 6000);
+    DWORD exitCode = 1;
+    if (waitRes == WAIT_OBJECT_0) {
+        GetExitCodeProcess(pi.hProcess, &exitCode);
+    } else {
+        TerminateProcess(pi.hProcess, 1);
+        WaitForSingleObject(pi.hProcess, 500);
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+
+    if (exitCode != 0) return false;
+    std::error_code ec;
+    const auto sz = std::filesystem::file_size(std::filesystem::path(outPngPath), ec);
+    return !ec && sz > 0;
+}
+
 }  // namespace
 
-RgbaBitmap extractFileThumbnailRgba(const std::filesystem::path& filePath, const int maxDim) {
-    ScopedComSta com;
-    RgbaBitmap result;
-    if (filePath.empty() || maxDim <= 0) return result;
+RgbaBitmap extractFileThumbnailRgba(
+        const std::filesystem::path& filePath, const int maxDim, const bool preferThumbnailOnly) {
+    try {
+        if (filePath.empty() || maxDim <= 0) return {};
+        const std::filesystem::path full = resolveFullPath(filePath);
+        if (full.empty()) return {};
+        return ShellThumbStaWorker::instance().extract(full.wstring(), maxDim, preferThumbnailOnly);
+    } catch (...) {
+        return {};
+    }
+}
 
-    IShellItemImageFactory* factory = nullptr;
-    const std::filesystem::path full = resolveFullPath(filePath);
-    if (FAILED(SHCreateItemFromParsingName(full.c_str(), nullptr, IID_PPV_ARGS(&factory))) || factory == nullptr) {
-        return result;
-    }
+bool extractVideoThumbnailPng(
+        const std::filesystem::path& videoPath, const std::filesystem::path& outPngPath, const int maxDim) {
+    try {
+        if (videoPath.empty() || outPngPath.empty() || maxDim <= 0) return false;
+        const std::wstring ffmpegExe = findFfmpegExecutable();
+        if (ffmpegExe.empty()) return false;
 
-    SIZE sz{maxDim, maxDim};
-    HBITMAP hbm = nullptr;
-    HRESULT hr = factory->GetImage(sz, SIIGBF_RESIZETOFIT | SIIGBF_BIGGERSIZEOK, &hbm);
-    if (FAILED(hr) || hbm == nullptr) {
-        hr = factory->GetImage(sz, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK, &hbm);
+        const std::filesystem::path fullVideo = resolveFullPath(videoPath);
+        if (fullVideo.empty()) return false;
+
+        std::error_code ec;
+        std::filesystem::create_directories(outPngPath.parent_path(), ec);
+        if (ec) return false;
+
+        static std::atomic<uint64_t> tmpSeq{1};
+        const uint64_t seq = tmpSeq.fetch_add(1, std::memory_order_relaxed);
+        const std::filesystem::path tmpPng =
+                outPngPath.parent_path() / (outPngPath.filename().wstring() + L"." + std::to_wstring(seq) + L".tmp.png");
+
+        bool ok = runFfmpegSingleFrame(ffmpegExe, fullVideo.wstring(), tmpPng.wstring(), L"00:00:01.0", maxDim);
+        if (!ok) {
+            std::error_code rmEc;
+            std::filesystem::remove(tmpPng, rmEc);
+            ok = runFfmpegSingleFrame(ffmpegExe, fullVideo.wstring(), tmpPng.wstring(), L"00:00:00.0", maxDim);
+        }
+        if (!ok) {
+            std::error_code rmEc;
+            std::filesystem::remove(tmpPng, rmEc);
+            return false;
+        }
+        if (!replaceFileAtomic(tmpPng, outPngPath)) {
+            std::error_code rmEc;
+            std::filesystem::remove(tmpPng, rmEc);
+            return false;
+        }
+        return true;
+    } catch (...) {
+        return false;
     }
-    if (SUCCEEDED(hr) && hbm != nullptr) {
-        result = hbitmapToRgba(hbm);
-        DeleteObject(hbm);
-    }
-    factory->Release();
-    return result;
 }
 
 RgbaBitmap extractNavNodeIconRgba(const NavNode& node, const int iconPx) {
+    try {
     ScopedComSta com;
     RgbaBitmap result;
     if (iconPx <= 0) return result;
@@ -1401,6 +1676,9 @@ RgbaBitmap extractNavNodeIconRgba(const NavNode& node, const int iconPx) {
     }
     factory->Release();
     return result;
+    } catch (...) {
+        return {};
+    }
 }
 
 std::vector<NavNode> loadRootNavNodes() {
@@ -2721,6 +2999,7 @@ struct WindowHost::Impl {
 }
 
     static LRESULT CALLBACK borderlessWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    try {
     Impl* host = findHost(hwnd);
     const bool transferActive = host != nullptr && host->cb.isTransferInProgress &&
             host->cb.isTransferInProgress();
@@ -2998,6 +3277,9 @@ struct WindowHost::Impl {
         }
     }
     return DefWindowProcW(hwnd, msg, wParam, lParam);
+    } catch (...) {
+        return DefWindowProcW(hwnd, msg, wParam, lParam);
+    }
 }
 };  // struct WindowHost::Impl
 
@@ -3601,7 +3883,7 @@ MenuAction WindowHost::showContextMenu(
         }
     }
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, CMD_QUIT, L"Quit\tQ");
+    AppendMenuW(menu, MF_STRING, CMD_QUIT, L"Quit\tAlt+F4");
 
     impl_->contextMenuOpen = true;
     impl_->resetCursorIdle(activeSlot, true);

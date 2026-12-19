@@ -157,6 +157,7 @@ struct RgbaBitmap {
     int width = 0;
     int height = 0;
     std::vector<uint8_t> rgba;
+    bool isThumbnail = false;  // True when OS returned a real thumbnail preview (not a fallback file/app icon)
 };
 
 struct NavNode {
@@ -257,7 +258,10 @@ bool copyRgbaImageToClipboard(GLFWwindow* window, const uint8_t* rgba, int width
 void revealInFileManager(const std::filesystem::path& filePath);
 bool openFileWithDefaultApp(const std::filesystem::path& filePath);
 std::optional<std::filesystem::path> createNewSubfolder(const std::filesystem::path& parentDir);
-RgbaBitmap extractFileThumbnailRgba(const std::filesystem::path& filePath, int maxDim);
+RgbaBitmap extractFileThumbnailRgba(
+        const std::filesystem::path& filePath, int maxDim, bool preferThumbnailOnly = false);
+bool extractVideoThumbnailPng(
+        const std::filesystem::path& videoPath, const std::filesystem::path& outPngPath, int maxDim);
 std::vector<NavNode> loadRootNavNodes();
 std::vector<NavNode> loadChildNavNodes(const NavNode& parent);
 bool activateVirtualNavNode(const NavNode& node);

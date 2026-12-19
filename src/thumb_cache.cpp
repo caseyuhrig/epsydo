@@ -12,6 +12,18 @@
 
 namespace {
 
+bool isSupportedVideoExtension(const std::filesystem::path& p) {
+    std::string ext = p.extension().string();
+    for (char& ch : ext) {
+        if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+    }
+    return ext == ".mp4" || ext == ".m4v" || ext == ".mov" || ext == ".mkv" ||
+           ext == ".webm" || ext == ".avi" || ext == ".wmv" || ext == ".flv" ||
+           ext == ".mpg" || ext == ".mpeg" || ext == ".ts" || ext == ".m2ts" ||
+           ext == ".mts" || ext == ".3gp" || ext == ".ogv" || ext == ".vob" ||
+           ext == ".asf" || ext == ".rmvb" || ext == ".divx";
+}
+
 bool isOpaqueFullFrameThumbnail(const uint8_t* rgba, const int w, const int h) {
     if (rgba == nullptr || w < 8 || h < 8) return false;
     auto alphaAt = [&](const int x, const int y) -> uint8_t {
@@ -307,6 +319,7 @@ CompletedThumb ThumbCache::loadOrGenerate(
     result.folderGeneration = folderGeneration;
     result.fileIndex = fileIndex;
 
+    try {
     if (isCancelled(folderGeneration, workToken)) {
         return result;
     }
@@ -323,28 +336,85 @@ CompletedThumb ThumbCache::loadOrGenerate(
         }
     };
 
-    // Directories & non-image files: extract crisp native OS Shell icons / previews.
+    auto applyShellBitmap = [&](platform::RgbaBitmap& shellBmp, const bool isDir) -> bool {
+        if (shellBmp.width <= 0 || shellBmp.height <= 0 || shellBmp.rgba.empty()) return false;
+        int dstW = shellBmp.width;
+        int dstH = shellBmp.height;
+        if (dstW > MAX_THUMB_DIM || dstH > MAX_THUMB_DIM) {
+            const double scale = std::min(
+                    static_cast<double>(MAX_THUMB_DIM) / static_cast<double>(dstW),
+                    static_cast<double>(MAX_THUMB_DIM) / static_cast<double>(dstH));
+            dstW = std::clamp(static_cast<int>(std::lround(dstW * scale)), 1, MAX_THUMB_DIM);
+            dstH = std::clamp(static_cast<int>(std::lround(dstH * scale)), 1, MAX_THUMB_DIM);
+            result.rgba = resizeRgbaSrgb(shellBmp.rgba.data(), shellBmp.width, shellBmp.height, dstW, dstH);
+        } else {
+            result.rgba = std::move(shellBmp.rgba);
+        }
+        if (result.rgba.empty()) return false;
+        result.width = dstW;
+        result.height = dstH;
+        result.isFullFrameThumb = !isDir && shellBmp.isThumbnail &&
+                isOpaqueFullFrameThumbnail(result.rgba.data(), dstW, dstH);
+        finalizeContrast();
+        return true;
+    };
+
+    // Directories & non-image files: extract crisp native OS Shell icons / previews,
+    // with cached ffmpeg video frame generation whenever Windows only returns a generic icon.
     std::error_code dirEc;
     const bool isDir = std::filesystem::is_directory(sourcePath, dirEc) && !dirEc;
+    const bool isVideo = !isDir && isSupportedVideoExtension(sourcePath);
     if (isDir || !FolderIndex::isSupportedImageExtension(sourcePath)) {
-        platform::RgbaBitmap shellBmp = platform::extractFileThumbnailRgba(sourcePath, MAX_THUMB_DIM);
-        if (shellBmp.width > 0 && shellBmp.height > 0 && !shellBmp.rgba.empty()) {
-            int dstW = shellBmp.width;
-            int dstH = shellBmp.height;
-            if (dstW > MAX_THUMB_DIM || dstH > MAX_THUMB_DIM) {
-                const double scale = std::min(
-                        static_cast<double>(MAX_THUMB_DIM) / static_cast<double>(dstW),
-                        static_cast<double>(MAX_THUMB_DIM) / static_cast<double>(dstH));
-                dstW = std::clamp(static_cast<int>(std::lround(dstW * scale)), 1, MAX_THUMB_DIM);
-                dstH = std::clamp(static_cast<int>(std::lround(dstH * scale)), 1, MAX_THUMB_DIM);
-                result.rgba = resizeRgbaSrgb(shellBmp.rgba.data(), shellBmp.width, shellBmp.height, dstW, dstH);
-            } else {
-                result.rgba = std::move(shellBmp.rgba);
+        if (isVideo) {
+            const std::filesystem::path videoThumbPath = cachePathFor(sourcePath);
+            if (isThumbCacheFresh(videoThumbPath, sourcePath)) {
+                LoadedImage cached = decodeImageFile(videoThumbPath);
+                if (cached.pixels != nullptr &&
+                    cached.width > 0 && cached.height > 0 &&
+                    cached.width <= MAX_THUMB_DIM && cached.height <= MAX_THUMB_DIM) {
+                    result.width = cached.width;
+                    result.height = cached.height;
+                    const size_t bytes = static_cast<size_t>(cached.width) * static_cast<size_t>(cached.height) * 4u;
+                    result.rgba.resize(bytes);
+                    std::memcpy(result.rgba.data(), cached.pixels, bytes);
+                    result.isFullFrameThumb = true;
+                    finalizeContrast();
+                    return result;
+                }
             }
-            result.width = dstW;
-            result.height = dstH;
-            result.isFullFrameThumb = !isDir && isOpaqueFullFrameThumbnail(result.rgba.data(), dstW, dstH);
-            finalizeContrast();
+            if (isCancelled(folderGeneration, workToken)) return result;
+
+            platform::RgbaBitmap shellBmp = platform::extractFileThumbnailRgba(
+                    sourcePath, MAX_THUMB_DIM, /*preferThumbnailOnly=*/true);
+            if (shellBmp.isThumbnail && applyShellBitmap(shellBmp, false)) {
+                return result;
+            }
+            if (!isCancelled(folderGeneration, workToken) &&
+                platform::extractVideoThumbnailPng(sourcePath, videoThumbPath, MAX_THUMB_DIM)) {
+                LoadedImage gen = decodeImageFile(videoThumbPath);
+                if (gen.pixels != nullptr &&
+                    gen.width > 0 && gen.height > 0 &&
+                    gen.width <= MAX_THUMB_DIM && gen.height <= MAX_THUMB_DIM) {
+                    result.width = gen.width;
+                    result.height = gen.height;
+                    const size_t bytes = static_cast<size_t>(gen.width) * static_cast<size_t>(gen.height) * 4u;
+                    result.rgba.resize(bytes);
+                    std::memcpy(result.rgba.data(), gen.pixels, bytes);
+                    result.isFullFrameThumb = true;
+                    finalizeContrast();
+                    return result;
+                }
+            }
+            if (applyShellBitmap(shellBmp, false)) {
+                return result;
+            }
+            result.failed = true;
+            return result;
+        }
+
+        platform::RgbaBitmap shellBmp = platform::extractFileThumbnailRgba(
+                sourcePath, MAX_THUMB_DIM, /*preferThumbnailOnly=*/!isDir);
+        if (applyShellBitmap(shellBmp, isDir)) {
             return result;
         }
         if (isDir) {
@@ -421,6 +491,13 @@ CompletedThumb ThumbCache::loadOrGenerate(
         writePngFileAtomic(thumbPath, result.rgba.data(), dstW, dstH);
     }
     return result;
+    } catch (...) {
+        result.rgba.clear();
+        result.width = 0;
+        result.height = 0;
+        result.failed = true;
+        return result;
+    }
 }
 
 void ThumbCache::workerLoop() {
@@ -445,7 +522,15 @@ void ThumbCache::workerLoop() {
             jobPath = files_[jobIndex];
         }
 
-        CompletedThumb done = loadOrGenerate(jobGen, jobToken, jobIndex, jobPath);
+        CompletedThumb done;
+        try {
+            done = loadOrGenerate(jobGen, jobToken, jobIndex, jobPath);
+        } catch (...) {
+            done = {};
+            done.folderGeneration = jobGen;
+            done.fileIndex = jobIndex;
+            done.failed = true;
+        }
 
         {
             const std::lock_guard<std::mutex> lock(mutex_);

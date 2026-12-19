@@ -252,6 +252,7 @@ void FolderIndex::startScan(
     }
 
     worker_ = std::thread([this, dir, focusFile, initialOrder]() {
+        try {
         platform::setCurrentThreadLowPriority();
         std::vector<Entry> found;
         std::vector<Entry> foundDirs;
@@ -338,6 +339,11 @@ void FolderIndex::startScan(
             ready_ = true;
         }
         readyCv_.notify_all();
+        } catch (...) {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            ready_ = true;
+            readyCv_.notify_all();
+        }
     });
 }
 
