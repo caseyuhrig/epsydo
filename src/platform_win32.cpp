@@ -2865,8 +2865,10 @@ struct WindowHost::Impl {
     }
     if (msg == WM_ACTIVATE && LOWORD(wParam) != WA_INACTIVE && HIWORD(wParam) == 0) {
         if (host != nullptr && host->shown && host->activeHwnd() != nullptr) {
-            SetForegroundWindow(host->activeHwnd());
-            SetFocus(host->activeHwnd());
+            HWND target = host->activeHwnd();
+            SetWindowPos(target, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+            SetForegroundWindow(target);
+            SetFocus(target);
         }
         return 0;
     }
@@ -2878,7 +2880,10 @@ struct WindowHost::Impl {
     }
     if (msg == WM_SIZE && wParam == SIZE_RESTORED) {
         if (host != nullptr && host->shown && host->activeHwnd() != nullptr) {
-            SetFocus(host->activeHwnd());
+            HWND target = host->activeHwnd();
+            SetWindowPos(target, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+            SetForegroundWindow(target);
+            SetFocus(target);
             if (host->cb.onNeedRender) host->cb.onNeedRender();
         }
         return 0;
@@ -3501,14 +3506,18 @@ void WindowHost::waitVBlank() const {
 void WindowHost::revealFirstWindow(const int slotIndex) {
     if (slotIndex < 0 || slotIndex >= 2) return;
     impl_->currentActiveSlot = slotIndex;
-    if (impl_->ownerHwnd != nullptr) {
-        ShowWindow(impl_->ownerHwnd, SW_SHOWNOACTIVATE);
+    if (impl_->ownerHwnd != nullptr && IsWindow(impl_->ownerHwnd)) {
+        SetWindowPos(impl_->ownerHwnd, HWND_TOP, 0, 0, 0, 0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_NOACTIVATE);
     }
     auto& slot = impl_->slots[slotIndex];
     if (slot.window != nullptr) {
         glfwShowWindow(slot.window);
     }
-    if (slot.hwnd != nullptr) {
+    if (slot.hwnd != nullptr && IsWindow(slot.hwnd)) {
+        ShowWindow(slot.hwnd, SW_SHOW);
+        SetWindowPos(slot.hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        BringWindowToTop(slot.hwnd);
         SetForegroundWindow(slot.hwnd);
         SetFocus(slot.hwnd);
         UpdateWindow(slot.hwnd);
@@ -3547,8 +3556,20 @@ void WindowHost::hideAllSlots() {
 
 void WindowHost::focusSlot(const int slotIndex) {
     if (slotIndex < 0 || slotIndex >= 2) return;
+    if (impl_->ownerHwnd != nullptr && IsWindow(impl_->ownerHwnd)) {
+        if (IsIconic(impl_->ownerHwnd)) {
+            ShowWindow(impl_->ownerHwnd, SW_RESTORE);
+        }
+        SetWindowPos(impl_->ownerHwnd, HWND_TOP, 0, 0, 0, 0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_NOACTIVATE);
+    }
     HWND hwnd = impl_->slots[slotIndex].hwnd;
     if (hwnd != nullptr && IsWindow(hwnd)) {
+        if (IsIconic(hwnd)) {
+            ShowWindow(hwnd, SW_RESTORE);
+        }
+        SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        BringWindowToTop(hwnd);
         SetForegroundWindow(hwnd);
         SetFocus(hwnd);
     }

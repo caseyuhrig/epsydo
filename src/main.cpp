@@ -1030,6 +1030,18 @@ struct PendingDock {
     bool continueDragging = false;
 };
 
+struct PendingOpenImage {
+    ViewerApp* source = nullptr;
+    std::filesystem::path imagePath;
+    MonitorBounds monitor{};
+    FolderSortOrder sortOrder = FolderSortOrder::LastModified;
+    int thumbCellSize = 216;
+    int navPaneWidthDip = 232;
+    bool chromeVisible = true;
+    bool captionsVisible = true;
+    bool galleryMode = false;
+};
+
 struct SharedRuntime {
     filament::Engine* engine = nullptr;
     filament::Material* imageMaterial = nullptr;
@@ -1057,6 +1069,7 @@ struct SharedRuntime {
     std::unique_ptr<ViewerApp> spareWindow;
     std::optional<PendingTearOff> pendingTearOff;
     std::optional<PendingDock> pendingDock;
+    std::optional<PendingOpenImage> pendingOpenImage;
 
     void initEngineAndMaterials() {
         engine = filament::Engine::Builder()
@@ -1209,6 +1222,7 @@ struct SharedRuntime {
 
 struct ViewerApp {
     SharedRuntime* shared = nullptr;
+    ViewerApp* parentWindow = nullptr;  // Non-owning pointer to Explorer window that opened this Image View
     platform::WindowHost windowHost;
     std::string currentTitle = "epsydo";
     std::filesystem::path currentFilePath;
@@ -1434,6 +1448,7 @@ struct ViewerApp {
     bool thumbFavoritesOnly = false;
     bool toggleThumbnailModeRequested = false;
     bool openSelectedThumbRequested = false;
+    bool pendingDoubleClickOpen = false;
     bool parentFolderRequested = false;
     bool cycleSortRequested = false;
     bool toggleFavoriteRequested = false;
@@ -6252,6 +6267,24 @@ struct ViewerApp {
             }
             return;
         }
+        // Double-clicking (or pressing Enter on) an image opens it in its own borderless Image View
+        // window while keeping the Explorer folder view open underneath!
+        if (!toggledByKey && shared != nullptr &&
+            thumbSelected >= thumbDirCount && thumbSelected < thumbFiles.size() &&
+            FolderIndex::isSupportedImageExtension(thumbFiles[thumbSelected])) {
+            PendingOpenImage req;
+            req.source = this;
+            req.imagePath = thumbFiles[thumbSelected];
+            req.monitor = (activeWindow() != nullptr) ? monitorForWindow(activeWindow()) : fullscreenMonitor;
+            req.sortOrder = folderIndex.sortOrder();
+            req.thumbCellSize = thumbLayout.cellSize;
+            req.navPaneWidthDip = navPaneWidthDip;
+            req.chromeVisible = explorerChromeVisible;
+            req.captionsVisible = thumbCaptionsVisible;
+            req.galleryMode = thumbGalleryMode;
+            shared->pendingOpenImage = std::move(req);
+            return;
+        }
         if (!explorerMaximized) {
             explorerSavedRect = currentWindowRect();
             hasExplorerSavedRect = (explorerSavedRect.width >= 200 && explorerSavedRect.height >= 200);
@@ -8277,6 +8310,13 @@ void onMouseButton(GLFWwindow* window, const int button, const int action, int) 
                 app->uiDirty = true;
                 app->needsRender = true;
             }
+            if (std::exchange(app->pendingDoubleClickOpen, false)) {
+                const int releaseHit = app->hitTestThumbnail(static_cast<int>(cx), static_cast<int>(cy));
+                if (releaseHit >= 0 && static_cast<size_t>(releaseHit) == app->lastClickedThumb) {
+                    app->openSelectedThumbRequested = true;
+                }
+                return;
+            }
         }
         if (app->explorerPressedHit.action != ExplorerActionId::None &&
             middleClick == app->explorerPressedMiddle) {
@@ -8452,9 +8492,7 @@ void onMouseButton(GLFWwindow* window, const int button, const int action, int) 
     app->lastClickTime = now;
     app->selectThumbnailIndex(hitIdx, false);
     app->uiDirty = true;
-    if (isDoubleClick) {
-        app->openSelectedThumbRequested = true;
-    }
+    app->pendingDoubleClickOpen = isDoubleClick;
 }
 
 void onCursorPos(GLFWwindow* window, const double xpos, const double ypos) {
@@ -9032,6 +9070,7 @@ std::unique_ptr<ViewerApp> createWindowApp(
     hostCallbacks.onFocusChanged = [&app](const bool focused) {
         app.explorerFocused = focused;
         if (!focused) {
+            app.pendingDoubleClickOpen = false;
             app.closeDropdown();
         }
         app.uiDirty = true;
@@ -9362,6 +9401,74 @@ void spawnTornOffWindow(SharedRuntime& shared, PendingTearOff&& req) {
             std::to_string(msCreate) + "ms, setup+render=" + std::to_string(msRender) +
             "ms, spare=" + std::to_string(reusedSpare ? 1 : 0) +
             ", gpuTransfer=" + std::to_string(transferredGpuThumbs ? 1 : 0) + ")");
+}
+
+void spawnImageViewerWindow(SharedRuntime& shared, PendingOpenImage&& req) {
+    const auto t0 = std::chrono::steady_clock::now();
+    LoadedImage img = decodeImageFile(req.imagePath, /*decodeAnimation=*/true);
+    if (img.pixels == nullptr || img.width <= 0 || img.height <= 0) {
+        if (req.source != nullptr) {
+            req.source->showToast("Open Failed",
+                    "Could not decode " + utf8FromPath(req.imagePath.filename()),
+                    ModalTone::Danger, 2800);
+        }
+        return;
+    }
+
+    const AppSettings saved = SettingsStore::load();
+    AppSettings s = saved;
+    s.sortOrder = (req.sortOrder == FolderSortOrder::Name) ? 1 : 0;
+    s.thumbCellSize = req.thumbCellSize;
+    s.navPaneWidthDip = req.navPaneWidthDip;
+    s.explorerChromeVisible = req.chromeVisible;
+    s.thumbCaptionsVisible = req.captionsVisible;
+    s.thumbGalleryMode = req.galleryMode;
+
+    const ViewSizeMode vMode = (saved.viewSizeMode == 1) ? ViewSizeMode::Fullscreen
+            : (saved.viewSizeMode == 2 ? ViewSizeMode::Actual : ViewSizeMode::Fit80);
+    const bool useFsBackdrop = (vMode == ViewSizeMode::Fullscreen || saved.blackBackground);
+    const MonitorBounds mon = (req.monitor.width > 0 && req.monitor.height > 0)
+            ? req.monitor
+            : MonitorBounds{0, 0, DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT};
+    const WindowRect initialRect = useFsBackdrop
+            ? WindowRect{mon.x, mon.y, mon.width, mon.height + WINDOW_ROWS_BELOW_MONITOR}
+            : windowRectForImage(img.width, img.height, mon, vMode);
+
+    // Always create a clean, lightweight Image View window at the exact target rect
+    // (never consume shared.spareWindow, which carries a 268 MB thumbnail GPU texture array).
+    std::unique_ptr<ViewerApp> winPtr = createWindowApp(shared, initialRect, s, /*launchedIntoExplorer=*/false);
+
+    ViewerApp& app = *winPtr;
+    app.parentWindow = req.source;
+    app.fullscreen = (vMode == ViewSizeMode::Fullscreen);
+    if (app.fullscreen || app.blackBackground) {
+        app.fullscreenMonitor = mon;
+    }
+    app.currentFilePath = resolveFullPath(req.imagePath);
+    app.uploadDecodedImage(img, utf8FromPath(req.imagePath), false);
+    app.setSceneMode(false);
+    if (app.fullscreen && !app.blackBackground) {
+        app.windowHost.applyClipRegion(app.activeSlot, app.fittedImageRectInMonitor(), false);
+    }
+    app.updateWindowTitle(app.currentFilePath);
+    app.folderIndex.setCurrentFile(app.currentFilePath);
+    app.folderWatcher.watch(app.currentFilePath.parent_path());
+    app.prefetcher.requestNeighbors();
+    app.updateSlotLayout(app.active(), initialRect.width, initialRect.height);
+    // Populate the swapchain before revealing so there is zero blank flash, then reveal +
+    // raise to top, then present once more directly into the visible HWND so Windows DWM
+    // unconditionally latches the live Vulkan frame immediately on top of Explorer.
+    app.renderSlot(app.active(), /*waitForPresent=*/true, /*revealIfFirst=*/false);
+    app.windowHost.revealFirstWindow(app.activeSlot);
+    app.shown = true;
+    app.renderSlot(app.active(), /*waitForPresent=*/true, /*revealIfFirst=*/false);
+    app.windowHost.focusSlot(app.activeSlot);
+    app.resetCursorIdle(false);
+    shared.windows.push_back(std::move(winPtr));
+    const auto msTotal = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - t0).count();
+    log("Opened image viewer window over Explorer in " + std::to_string(msTotal) +
+            "ms: " + utf8FromPath(req.imagePath));
 }
 
 void tickWindowApp(ViewerApp& app) {
@@ -9761,14 +9868,51 @@ void run(StartupTarget target) {
                     logError("dockWindowIntoTarget unknown exception");
                 }
             }
+            if (shared.pendingOpenImage.has_value()) {
+                try {
+                    PendingOpenImage req = std::exchange(shared.pendingOpenImage, std::nullopt).value();
+                    spawnImageViewerWindow(shared, std::move(req));
+                } catch (const std::exception& e) {
+                    logError(std::string("spawnImageViewerWindow exception: ") + e.what());
+                } catch (...) {
+                    logError("spawnImageViewerWindow unknown exception");
+                }
+            }
             double waitSeconds = 0.05;
             for (size_t i = 0; i < shared.windows.size(); ) {
                 ViewerApp& w = *shared.windows[i];
                 if (w.closeRequested ||
                     glfwWindowShouldClose(w.slots[0].window) ||
                     glfwWindowShouldClose(w.slots[1].window)) {
+                    ViewerApp* dyingPtr = &w;
+                    ViewerApp* focusAfter = w.parentWindow;
+                    for (auto& other : shared.windows) {
+                        if (other && other->parentWindow == dyingPtr) {
+                            other->parentWindow = nullptr;
+                        }
+                    }
+                    if (focusAfter == nullptr || focusAfter == dyingPtr || focusAfter->closeRequested) {
+                        focusAfter = nullptr;
+                        for (auto& other : shared.windows) {
+                            if (other && other.get() != dyingPtr && !other->closeRequested) {
+                                focusAfter = other.get();
+                                break;
+                            }
+                        }
+                    }
+                    // Bring the Explorer window underneath right back to the top BEFORE destroying
+                    // this window so Windows never drops focus to another app behind us!
+                    if (focusAfter != nullptr) {
+                        focusAfter->windowHost.focusSlot(focusAfter->activeSlot);
+                        focusAfter->explorerFocused = true;
+                        focusAfter->uiDirty = true;
+                        focusAfter->needsRender = true;
+                    }
                     w.destroy();
                     shared.windows.erase(shared.windows.begin() + static_cast<std::ptrdiff_t>(i));
+                    if (focusAfter != nullptr) {
+                        focusAfter->windowHost.focusSlot(focusAfter->activeSlot);
+                    }
                     continue;
                 }
                 try {
@@ -9808,7 +9952,7 @@ void run(StartupTarget target) {
                 i++;
             }
             if (shared.windows.empty()) break;
-            if (shared.pendingTearOff.has_value() || shared.pendingDock.has_value()) continue;
+            if (shared.pendingTearOff.has_value() || shared.pendingDock.has_value() || shared.pendingOpenImage.has_value()) continue;
 
             // Quietly pre-warm one hidden spare Explorer window whenever any window has 2+ tabs
             // and the UI is idle, so tearing off a tab opens in ~5ms with zero creation stall.
