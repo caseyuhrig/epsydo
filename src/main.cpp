@@ -2784,12 +2784,33 @@ struct ViewerApp {
                     curY += hRounded + gap;
                 };
 
-                // 1. Folders sit in clean square rows at the top so folder icons never stretch.
+                // 1. Folders flow in justified rows at the top matching the exact full-width scaling of images/videos.
                 const size_t dirEnd = std::min(thumbDirCount, n);
                 if (dirEnd > 0) {
-                    const size_t dirCols = static_cast<size_t>(m.cols);
+                    const size_t dirCols = std::max<size_t>(
+                            1u, static_cast<size_t>(std::lround((usableW + gap) / (targetH + gap))));
+                    const float availFullW = std::max(48.0f, usableW - static_cast<float>(dirCols - 1) * gap);
+                    const float fullDirRowH = std::clamp(
+                            availFullW / static_cast<float>(dirCols),
+                            targetH * 0.65f, targetH * 1.48f);
                     for (size_t s = 0; s < dirEnd; s += dirCols) {
-                        emitRow(s, std::min(dirEnd, s + dirCols), targetH, /*justifyToEdge=*/false);
+                        const size_t rowEnd = std::min(dirEnd, s + dirCols);
+                        const size_t count = rowEnd - s;
+                        if (count == dirCols) {
+                            emitRow(s, rowEnd, fullDirRowH, /*justifyToEdge=*/true);
+                        } else {
+                            const float naturalW = static_cast<float>(count) * fullDirRowH +
+                                    static_cast<float>(count - 1) * gap;
+                            if (naturalW >= usableW * 0.82f) {
+                                const float availW = std::max(48.0f, usableW - static_cast<float>(count - 1) * gap);
+                                const float exactH = std::clamp(
+                                        availW / static_cast<float>(count),
+                                        targetH * 0.72f, targetH * 1.25f);
+                                emitRow(s, rowEnd, exactH, /*justifyToEdge=*/true);
+                            } else {
+                                emitRow(s, rowEnd, fullDirRowH, /*justifyToEdge=*/false);
+                            }
+                        }
                     }
                 }
 
@@ -4176,9 +4197,10 @@ struct ViewerApp {
                             float u1 = 0.0f;
                             float v1 = 0.0f;
 
-                            // In Justified Gallery mode, full-frame images & videos match their tile's exact
-                            // aspect ratio (zero cropping!). In Uniform Grid mode, cover-crop cleanly to square.
-                            const bool isFullFrameMedia = (!isNonImage || isSlotFullFrame);
+                            // In Justified Gallery mode, full-frame images, videos, & folder collages match their
+                            // tile's exact bounds edge-to-edge. In Uniform Grid mode, cover-crop cleanly to square.
+                            const bool isDirTile = isThumbDirectory(idx);
+                            const bool isFullFrameMedia = (!isNonImage || isSlotFullFrame || isDirTile);
                             const bool useFullFrameCover =
                                     thumbLayout.scaleMode == ThumbScaleMode::Cover && isFullFrameMedia;
                             if (m.galleryMode && isFullFrameMedia) {
@@ -4221,16 +4243,18 @@ struct ViewerApp {
                                 v1 = std::clamp(cropY0 + side, 0.5f, maxV) * invAtlas;
                             } else {
                                 const bool isAudioTile =
-                                        !isThumbDirectory(idx) && isSupportedAudioExtension(thumbFiles[idx]);
-                                const float boxMaxW = (!isSlotFullFrame && !isAudioTile) ? (innerW * 0.72f) : innerW;
-                                const float boxMaxH = (!isSlotFullFrame && !isAudioTile) ? (innerH * 0.72f) : innerH;
+                                        !isDirTile && isSupportedAudioExtension(thumbFiles[idx]);
+                                const bool fillTile = isSlotFullFrame || isAudioTile;
+                                const float iconScale = fillTile ? 1.0f : 0.72f;
+                                const float boxMaxW = innerW * iconScale;
+                                const float boxMaxH = innerH * iconScale;
                                 const double scale = std::min(
                                         static_cast<double>(boxMaxW) / static_cast<double>(srcW),
                                         static_cast<double>(boxMaxH) / static_cast<double>(srcH));
                                 drawW = static_cast<float>(srcW * scale);
                                 drawH = static_cast<float>(srcH * scale);
                                 drawX = cellX + (cellW - drawW) * 0.5f;
-                                drawY = cellY + (cellH - drawH) * 0.5f - (!isSlotFullFrame ? 6.0f : 0.0f);
+                                drawY = cellY + (cellH - drawH) * 0.5f - (!fillTile ? 6.0f : 0.0f);
                                 u0 = 0.5f * invAtlas;
                                 v0 = 0.5f * invAtlas;
                                 u1 = (texW - 0.5f) * invAtlas;
@@ -5315,6 +5339,30 @@ struct ViewerApp {
         const std::filesystem::path watchedDir = activeFolderPath();
         if (watchedDir.empty()) return;
 
+        // If the currently viewed folder itself was deleted/moved externally while in Explorer View,
+        // step cleanly up to the nearest existing parent directory instead of stranding the window.
+        if (thumbnailMode) {
+            std::error_code dirEc;
+            if (!std::filesystem::is_directory(watchedDir, dirEc) || dirEc) {
+                std::filesystem::path fallback = watchedDir.parent_path();
+                while (!fallback.empty()) {
+                    std::error_code pEc;
+                    if (std::filesystem::is_directory(fallback, pEc) && !pEc) break;
+                    const std::filesystem::path nextParent = fallback.parent_path();
+                    if (nextParent == fallback) {
+                        fallback.clear();
+                        break;
+                    }
+                    fallback = nextParent;
+                }
+                if (fallback.empty()) fallback = platform::userHomeDir();
+                log("Watched folder removed externally (" + utf8FromPath(watchedDir)
+                        + "); navigating up to " + utf8FromPath(fallback));
+                navigateThumbnailDirectory(fallback, std::nullopt, /*recordHistory=*/false);
+                return;
+            }
+        }
+
         const std::filesystem::path prevItemPath = activeContextPath();
         const std::filesystem::path prevImgFocus = activeContextFilePath();
         const std::optional<std::filesystem::path> focus =
@@ -5322,13 +5370,29 @@ struct ViewerApp {
         folderIndex.refresh(focus);
         const std::vector<std::filesystem::path> latestDirs = folderIndex.allDirectories();
         const std::vector<std::filesystem::path> latest = folderIndex.allFiles();
+        const std::vector<std::filesystem::path> latestOther = folderIndex.allOtherFiles();
         favorites.reloadIfChanged();
         log("External folder change in " + utf8FromPath(watchedDir)
                 + " (images=" + std::to_string(latest.size())
-                + ", dirs=" + std::to_string(latestDirs.size()) + ")");
+                + ", dirs=" + std::to_string(latestDirs.size())
+                + ", other=" + std::to_string(latestOther.size()) + ")");
 
-        if (latest.empty() && (!thumbnailMode || latestDirs.empty())) {
-            if (!showingEmptyMessage && (latestDirs.empty() || !thumbnailMode)) {
+        // In Explorer / Thumbnail View, always stay inside Explorer View even when a folder becomes empty.
+        if (thumbnailMode) {
+            const std::optional<std::filesystem::path> thumbFocus =
+                    prevItemPath.empty() ? std::nullopt : std::optional<std::filesystem::path>(prevItemPath);
+            syncThumbFilesFromFolderIndex(thumbFocus, thumbSelected);
+            ensureSelectedThumbVisible(active().viewportWidth, active().viewportHeight);
+            thumbQueueDirty = true;
+            thumbGridDirty = true;
+            starDirty = true;
+            uiDirty = true;
+            needsRender = true;
+            return;
+        }
+
+        if (latest.empty()) {
+            if (!showingEmptyMessage) {
                 showEmptyFolderMessage();
             }
             return;
@@ -5343,21 +5407,9 @@ struct ViewerApp {
                     }
                 }
             }
-            if (!latestDirs.empty()) {
+            if (!latestDirs.empty() || !latestOther.empty()) {
                 navigateThumbnailDirectory(watchedDir);
             }
-            return;
-        }
-
-        if (thumbnailMode) {
-            const std::optional<std::filesystem::path> thumbFocus =
-                    prevItemPath.empty() ? std::nullopt : std::optional<std::filesystem::path>(prevItemPath);
-            syncThumbFilesFromFolderIndex(thumbFocus, thumbSelected);
-            ensureSelectedThumbVisible(active().viewportWidth, active().viewportHeight);
-            thumbQueueDirty = true;
-            thumbGridDirty = true;
-            starDirty = true;
-            needsRender = true;
             return;
         }
 
@@ -5744,10 +5796,17 @@ struct ViewerApp {
         }
 
         const size_t remainingCount = folderIndex.imageCount();
-        const size_t remainingDirs = folderIndex.allDirectories().size();
-        if (remainingCount == 0 && (!thumbnailMode || remainingDirs == 0)) {
+        if (thumbnailMode) {
+            syncThumbFilesFromFolderIndex(std::nullopt, thumbDirCount + folderIndex.currentIndex());
+            ensureSelectedThumbVisible(active().viewportWidth, active().viewportHeight);
+            thumbQueueDirty = true;
+            thumbGridDirty = true;
+            starDirty = true;
+            uiDirty = true;
+            needsRender = true;
+        } else if (remainingCount == 0) {
             showEmptyFolderMessage();
-        } else if (!thumbnailMode) {
+        } else {
             if (currentImageMoved) {
                 bool loadedNext = false;
                 size_t idx = folderIndex.currentIndex();
@@ -5767,13 +5826,6 @@ struct ViewerApp {
                 starDirty = true;
                 needsRender = true;
             }
-        } else {
-            syncThumbFilesFromFolderIndex(std::nullopt, thumbDirCount + folderIndex.currentIndex());
-            ensureSelectedThumbVisible(active().viewportWidth, active().viewportHeight);
-            thumbQueueDirty = true;
-            thumbGridDirty = true;
-            starDirty = true;
-            needsRender = true;
         }
 
         windowHost.focusSlot(activeSlot);

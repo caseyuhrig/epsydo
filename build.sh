@@ -99,8 +99,12 @@ fi
 "$CMAKE" "${CONFIGURE_ARGS[@]}" < /dev/null
 "$CMAKE" --build "$STAGE_WIN/build" --config Release < /dev/null
 
-cp "$STAGE/build/Release/epsydo.exe" "$HERE/epsydo.exe"
+# Write to a temp file and atomically rename so epsydo.exe gets a fresh Linux inode (9P QID);
+# otherwise Windows' WSL2 p9rdr.sys can keep executing a stale cached PE image section!
+cp "$STAGE/build/Release/epsydo.exe" "$HERE/epsydo.exe.tmp"
+mv -f "$HERE/epsydo.exe.tmp" "$HERE/epsydo.exe"
 if [[ -f "$STAGE/build/Release/epsydo.pdb" ]]; then
-    cp "$STAGE/build/Release/epsydo.pdb" "$HERE/epsydo.pdb"
+    cp "$STAGE/build/Release/epsydo.pdb" "$HERE/epsydo.pdb.tmp"
+    mv -f "$HERE/epsydo.pdb.tmp" "$HERE/epsydo.pdb"
 fi
 echo "Built: $HERE/epsydo.exe"

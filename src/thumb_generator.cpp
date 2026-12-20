@@ -183,6 +183,418 @@ uint64_t safeFileSize(const std::filesystem::path& path) {
     return ec ? 0ull : static_cast<uint64_t>(sz);
 }
 
+std::filesystem::path folderCachePathFor(const std::filesystem::path& folderPath) {
+    const std::filesystem::path full = folderPath.is_absolute()
+            ? folderPath.lexically_normal()
+            : resolveFullPath(folderPath);
+    std::filesystem::path out = platform::epsydoHomeDir() / "thumbs";
+
+    const std::filesystem::path parent = full.parent_path();
+    for (const std::filesystem::path& part : parent) {
+        std::string utf8 = utf8FromPath(part);
+        if (utf8.empty() || utf8 == "/" || utf8 == "\\" || utf8 == ".") continue;
+        std::string clean = sanitizeComponentUtf8(std::move(utf8));
+        if (!clean.empty()) {
+            out /= pathFromUtf8(clean);
+        }
+    }
+
+    std::string filename = sanitizeComponentUtf8(utf8FromPath(full.filename()));
+    if (filename.empty()) filename = "folder";
+    out /= pathFromUtf8(filename + ".folder512v4.png");
+    return out;
+}
+
+struct MiniThumb {
+    int width = 0;
+    int height = 0;
+    std::vector<uint8_t> rgba;
+};
+
+std::vector<uint8_t> coverCropResizeRgba(
+        const uint8_t* src, const int srcW, const int srcH, const int dstW, const int dstH) {
+    if (src == nullptr || srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0) return {};
+    const double srcAr = static_cast<double>(srcW) / static_cast<double>(srcH);
+    const double dstAr = static_cast<double>(dstW) / static_cast<double>(dstH);
+
+    int cropW = srcW;
+    int cropH = srcH;
+    if (srcAr > dstAr * 1.005) {
+        cropW = std::clamp(static_cast<int>(std::lround(static_cast<double>(srcH) * dstAr)), 1, srcW);
+    } else if (srcAr < dstAr * 0.995) {
+        cropH = std::clamp(static_cast<int>(std::lround(static_cast<double>(srcW) / dstAr)), 1, srcH);
+    }
+    const int cropX = (srcW - cropW) / 2;
+    const int cropY = (srcH - cropH) / 2;
+
+    if (cropW == srcW && cropH == srcH) {
+        if (srcW == dstW && srcH == dstH) {
+            return std::vector<uint8_t>(src, src + static_cast<size_t>(srcW) * static_cast<size_t>(srcH) * 4u);
+        }
+        return resizeRgbaSrgb(src, srcW, srcH, dstW, dstH);
+    }
+
+    std::vector<uint8_t> cropped(static_cast<size_t>(cropW) * static_cast<size_t>(cropH) * 4u);
+    const size_t rowBytes = static_cast<size_t>(cropW) * 4u;
+    for (int y = 0; y < cropH; y++) {
+        std::memcpy(
+                cropped.data() + static_cast<size_t>(y) * rowBytes,
+                src + (static_cast<size_t>(cropY + y) * static_cast<size_t>(srcW) + static_cast<size_t>(cropX)) * 4u,
+                rowBytes);
+    }
+    if (cropW == dstW && cropH == dstH) {
+        return cropped;
+    }
+    return resizeRgbaSrgb(cropped.data(), cropW, cropH, dstW, dstH);
+}
+
+// Renders an edge-to-edge transparent-background Win11-style folder icon with an angled
+// short tab, lighter amber tones, full-width sharp-cornered mini-thumbnails (no side amber),
+// and a golden bottom front flap sized for the folder title.
+std::vector<uint8_t> renderFolderCollageRgba(const std::vector<MiniThumb>& thumbs, const int dim) {
+    if (thumbs.empty() || dim < 64) return {};
+    std::vector<uint8_t> rgba(static_cast<size_t>(dim) * static_cast<size_t>(dim) * 4u, 0);
+
+    const float scale = static_cast<float>(dim) / 512.0f;
+
+    auto sminf = [](const float a, const float b, const float k) -> float {
+        const float h = std::max(k - std::abs(a - b), 0.0f) / k;
+        return std::min(a, b) - h * h * k * 0.25f;
+    };
+    auto smaxf = [](const float a, const float b, const float k) -> float {
+        const float h = std::max(k - std::abs(a - b), 0.0f) / k;
+        return std::max(a, b) + h * h * k * 0.25f;
+    };
+
+    auto blendOver = [&](const int x, const int y, const float sr, const float sg, const float sb, const float sa) {
+        if (x < 0 || x >= dim || y < 0 || y >= dim || sa <= 1e-4f) return;
+        const size_t idx = (static_cast<size_t>(y) * static_cast<size_t>(dim) + static_cast<size_t>(x)) * 4u;
+        const float da = static_cast<float>(rgba[idx + 3]) * (1.0f / 255.0f);
+        const float outA = sa + da * (1.0f - sa);
+        if (outA <= 1e-5f) return;
+        const float dr = static_cast<float>(rgba[idx + 0]);
+        const float dg = static_cast<float>(rgba[idx + 1]);
+        const float db = static_cast<float>(rgba[idx + 2]);
+        const float invOutA = 1.0f / outA;
+        rgba[idx + 0] = static_cast<uint8_t>(std::clamp(std::lround((sr * sa + dr * da * (1.0f - sa)) * invOutA), 0l, 255l));
+        rgba[idx + 1] = static_cast<uint8_t>(std::clamp(std::lround((sg * sa + dg * da * (1.0f - sa)) * invOutA), 0l, 255l));
+        rgba[idx + 2] = static_cast<uint8_t>(std::clamp(std::lround((sb * sa + db * da * (1.0f - sa)) * invOutA), 0l, 255l));
+        rgba[idx + 3] = static_cast<uint8_t>(std::clamp(std::lround(outA * 255.0f), 0l, 255l));
+    };
+
+    // 1. Back lighter-amber folder plate + short angled Win11-style tab (x: 2..510, y: 2..510).
+    constexpr float kThumbTop = 48.0f;
+    constexpr float kFlapTop = 424.0f;
+    for (int y = 0; y < dim; y++) {
+        const float py = (static_cast<float>(y) + 0.5f) / scale;
+        for (int x = 0; x < dim; x++) {
+            const float px = (static_cast<float>(x) + 0.5f) / scale;
+
+            // Short tab (y: 2..50) with a clean ~45-degree angled right edge from (186, 2) to (220, 36).
+            const float dTabBox = sdRoundBox(px, py, 130.0f, 30.0f, 128.0f, 28.0f, 12.0f);
+            const float dTabSlope = ((px - 186.0f) - (py - 2.0f)) * 0.70710678f;
+            const float dTab = smaxf(dTabBox, dTabSlope, 8.0f);
+            const float dBody = sdRoundBox(px, py, 256.0f, 273.0f, 254.0f, 237.0f, 12.0f);
+            const float dBack = sminf(dTab, dBody, 6.0f);
+
+            const float backMask = 1.0f - smoothstepf(-0.75f, 0.75f, dBack);
+            if (backMask > 0.0f) {
+                const float tGrad = std::clamp(py / 512.0f, 0.0f, 1.0f);
+                // Lighter Win11-matched warm amber for the tab & top lip.
+                float br = 247.0f * (1.0f - tGrad) + 230.0f * tGrad;
+                float bg = 198.0f * (1.0f - tGrad) + 172.0f * tGrad;
+                float bb = 72.0f * (1.0f - tGrad) + 46.0f * tGrad;
+                // Dark background inside the thumbnail well so 4px gutters between thumbs stay crisp.
+                if (py >= kThumbTop && py <= kFlapTop) {
+                    br = 20.0f;
+                    bg = 22.0f;
+                    bb = 28.0f;
+                } else if (dBack > -2.5f && py < 44.0f) {
+                    const float hi = (1.0f - smoothstepf(-2.5f, 0.0f, dBack)) * 0.30f;
+                    br = std::min(255.0f, br + 20.0f * hi);
+                    bg = std::min(255.0f, bg + 28.0f * hi);
+                    bb = std::min(255.0f, bb + 44.0f * hi);
+                }
+                blendOver(x, y, br, bg, bb, backMask);
+            }
+        }
+    }
+
+    // 2. Full-width sharp-cornered (no rounding, no side amber) mini-thumbnails (x: 2..510, y: 48..426).
+    struct CellRect {
+        float x0, y0, w, h;
+    };
+    const size_t count = std::min<size_t>(thumbs.size(), 4u);
+    std::vector<CellRect> cells;
+    // Content region: x = 2..510 (508px wide), y = 48..426 (378px tall), 4px clean gutters.
+    if (count == 1) {
+        cells = {{2.0f, 48.0f, 508.0f, 378.0f}};
+    } else if (count == 2) {
+        cells = {
+            {2.0f, 48.0f, 252.0f, 378.0f},
+            {258.0f, 48.0f, 252.0f, 378.0f},
+        };
+    } else if (count == 3) {
+        cells = {
+            {2.0f, 48.0f, 256.0f, 378.0f},
+            {262.0f, 48.0f, 248.0f, 187.0f},
+            {262.0f, 239.0f, 248.0f, 187.0f},
+        };
+    } else {
+        cells = {
+            {2.0f, 48.0f, 252.0f, 187.0f},
+            {258.0f, 48.0f, 252.0f, 187.0f},
+            {2.0f, 239.0f, 252.0f, 187.0f},
+            {258.0f, 239.0f, 252.0f, 187.0f},
+        };
+    }
+
+    for (size_t i = 0; i < count; i++) {
+        const CellRect& c = cells[i];
+        const int px0 = std::clamp(static_cast<int>(std::lround(c.x0 * scale)), 0, dim - 1);
+        const int py0 = std::clamp(static_cast<int>(std::lround(c.y0 * scale)), 0, dim - 1);
+        const int px1 = std::clamp(static_cast<int>(std::lround((c.x0 + c.w) * scale)), px0 + 1, dim);
+        const int py1 = std::clamp(static_cast<int>(std::lround((c.y0 + c.h) * scale)), py0 + 1, dim);
+        const int dstW = px1 - px0;
+        const int dstH = py1 - py0;
+
+        const std::vector<uint8_t> tileRgba = coverCropResizeRgba(
+                thumbs[i].rgba.data(), thumbs[i].width, thumbs[i].height, dstW, dstH);
+        if (tileRgba.empty()) continue;
+
+        for (int y = py0; y < py1; y++) {
+            const int ty = y - py0;
+            const size_t tRow = static_cast<size_t>(ty) * static_cast<size_t>(dstW) * 4u;
+            for (int x = px0; x < px1; x++) {
+                const int tx = x - px0;
+                const size_t tIdx = tRow + static_cast<size_t>(tx) * 4u;
+                const float ta = static_cast<float>(tileRgba[tIdx + 3]) * (1.0f / 255.0f);
+                const float tr = static_cast<float>(tileRgba[tIdx + 0]) * ta + 20.0f * (1.0f - ta);
+                const float tg = static_cast<float>(tileRgba[tIdx + 1]) * ta + 22.0f * (1.0f - ta);
+                const float tb = static_cast<float>(tileRgba[tIdx + 2]) * ta + 28.0f * (1.0f - ta);
+                const size_t oIdx = (static_cast<size_t>(y) * static_cast<size_t>(dim) + static_cast<size_t>(x)) * 4u;
+                rgba[oIdx + 0] = static_cast<uint8_t>(std::clamp(std::lround(tr), 0l, 255l));
+                rgba[oIdx + 1] = static_cast<uint8_t>(std::clamp(std::lround(tg), 0l, 255l));
+                rgba[oIdx + 2] = static_cast<uint8_t>(std::clamp(std::lround(tb), 0l, 255l));
+                rgba[oIdx + 3] = 255;
+            }
+        }
+    }
+
+    // 3. Lighter sunny Win11 amber bottom front folder flap sized for the folder title.
+    const int flapShadowY0 = std::max(0, static_cast<int>(std::floor((kFlapTop - 14.0f) * scale)));
+    for (int y = flapShadowY0; y < dim; y++) {
+        const float py = (static_cast<float>(y) + 0.5f) / scale;
+        for (int x = 0; x < dim; x++) {
+            const float px = (static_cast<float>(x) + 0.5f) / scale;
+
+            // Soft upward drop shadow cast by the front flap onto the bottom of the thumbnails.
+            if (py < kFlapTop && px >= 2.0f && px <= 510.0f) {
+                const float dist = kFlapTop - py;
+                if (dist < 14.0f) {
+                    const float sh = (1.0f - smoothstepf(0.0f, 14.0f, dist)) * 0.34f;
+                    blendOver(x, y, 0.0f, 0.0f, 0.0f, sh);
+                }
+                continue;
+            }
+
+            // Front bottom flap clipped cleanly to the folder's outer rounded bottom contour.
+            const float dOuter = sdRoundBox(px, py, 256.0f, 273.0f, 254.0f, 237.0f, 12.0f);
+            const float dTopLip = kFlapTop - py;
+            const float dFlap = std::max(dOuter, dTopLip);
+            const float flapMask = 1.0f - smoothstepf(-0.75f, 0.75f, dFlap);
+            if (flapMask > 0.0f) {
+                const float tGrad = std::clamp((py - kFlapTop) / (510.0f - kFlapTop), 0.0f, 1.0f);
+                // Slightly lighter sunny Win11 folder amber (#ffe074 -> #f6c445).
+                float fr = 255.0f * (1.0f - tGrad) + 246.0f * tGrad;
+                float fg = 224.0f * (1.0f - tGrad) + 196.0f * tGrad;
+                float fb = 116.0f * (1.0f - tGrad) + 69.0f * tGrad;
+
+                // Crisp bright catchlight along the top lip of the bottom flap.
+                if (py >= kFlapTop && py < kFlapTop + 3.0f) {
+                    const float hi = (1.0f - smoothstepf(0.0f, 3.0f, py - kFlapTop)) * 0.50f;
+                    fr = std::min(255.0f, fr + 12.0f * hi);
+                    fg = std::min(255.0f, fg + 24.0f * hi);
+                    fb = std::min(255.0f, fb + 60.0f * hi);
+                }
+                blendOver(x, y, fr, fg, fb, flapMask);
+            }
+        }
+    }
+
+    return rgba;
+}
+
+// Forward declaration so folder collages can include audio sine-wave previews too.
+std::vector<uint8_t> renderAudioFourierWaveformRgba(const platform::AudioPcmData& pcm, int dim);
+
+std::vector<MiniThumb> collectFolderMiniThumbs(
+        const std::filesystem::path& folderPath,
+        const std::function<bool()>& isCancelled) {
+    constexpr size_t kMaxThumbs = 4;
+    constexpr size_t kMaxTopEntries = 128;
+    constexpr size_t kMaxSubdirEntries = 48;
+    constexpr size_t kMaxSubdirsVisited = 24;
+    constexpr int kMaxDepth = 4;
+    constexpr uint64_t kMaxChildImageBytes = 25ull * 1024ull * 1024ull;
+
+    std::vector<MiniThumb> out;
+    out.reserve(kMaxThumbs);
+
+    auto cancelled = [&]() -> bool {
+        return isCancelled && isCancelled();
+    };
+
+    auto pushLoadedImage = [&](const LoadedImage& img) -> bool {
+        if (img.pixels == nullptr || img.width <= 0 || img.height <= 0) return false;
+        MiniThumb mt;
+        mt.width = img.width;
+        mt.height = img.height;
+        const size_t bytes = static_cast<size_t>(img.width) * static_cast<size_t>(img.height) * 4u;
+        mt.rgba.resize(bytes);
+        std::memcpy(mt.rgba.data(), img.pixels, bytes);
+        out.push_back(std::move(mt));
+        return true;
+    };
+
+    auto tryLoadCached = [&](const std::filesystem::path& p) -> bool {
+        const std::filesystem::path cachedPath = ThumbGenerator::cachePathFor(p);
+        if (!ThumbGenerator::isThumbCacheFresh(cachedPath, p)) return false;
+        LoadedImage img = decodeImageFile(cachedPath);
+        return pushLoadedImage(img);
+    };
+
+    std::vector<std::filesystem::path> uncachedImages;
+    std::vector<std::filesystem::path> uncachedVideos;
+    std::vector<std::filesystem::path> uncachedPdfs;
+    std::vector<std::filesystem::path> uncachedAudios;
+
+    // Bounded BFS up to depth 4 (max 24 subfolders) so nested media folders (e.g. Vixen/..., TV/Show/...)
+    // find their images/videos/PDFs/audio quickly without ever walking huge trees.
+    struct DirQueueItem {
+        std::filesystem::path path;
+        int depth = 0;
+    };
+    std::vector<DirQueueItem> dirQueue;
+    dirQueue.reserve(kMaxSubdirsVisited + 1u);
+    dirQueue.push_back({folderPath, 0});
+
+    size_t subdirsQueued = 0;
+    for (size_t qIdx = 0; qIdx < dirQueue.size() && out.size() < kMaxThumbs; qIdx++) {
+        if (cancelled()) return out;
+        const std::filesystem::path curDir = dirQueue[qIdx].path;
+        const int curDepth = dirQueue[qIdx].depth;
+        const size_t maxEntries = (curDepth == 0) ? kMaxTopEntries : kMaxSubdirEntries;
+
+        std::error_code ec;
+        std::filesystem::directory_iterator it(
+                curDir, std::filesystem::directory_options::skip_permission_denied, ec);
+        const std::filesystem::directory_iterator end;
+        size_t visited = 0;
+        while (!ec && it != end && visited < maxEntries && out.size() < kMaxThumbs) {
+            if (cancelled()) return out;
+            visited++;
+            const std::filesystem::path p = it->path();
+            std::error_code typeEc;
+            const bool isSubdir = it->is_directory(typeEc) && !typeEc;
+            if (isSubdir) {
+                if (curDepth < kMaxDepth &&
+                    subdirsQueued < kMaxSubdirsVisited &&
+                    !platform::isHiddenDirectory(p)) {
+                    dirQueue.push_back({p, curDepth + 1});
+                    subdirsQueued++;
+                }
+            } else if (!platform::isHiddenFile(p)) {
+                const bool isImg = FolderIndex::isSupportedImageExtension(p);
+                const bool isVid = !isImg && isSupportedVideoExtension(p);
+                const bool isAud = !isImg && !isVid && isSupportedAudioExtension(p);
+                const bool isPdf = !isImg && !isVid && !isAud && ThumbGenerator::isPdfExtension(p);
+                if (isImg || isVid || isAud || isPdf) {
+                    // Pass 1 (instant): prefer already-cached thumbnails first!
+                    if (tryLoadCached(p)) {
+                        it.increment(ec);
+                        continue;
+                    }
+                    if (isImg && uncachedImages.size() < kMaxThumbs * 2u) {
+                        const uint64_t sz = safeFileSize(p);
+                        if (sz > 0 && sz <= kMaxChildImageBytes) {
+                            uncachedImages.push_back(p);
+                        }
+                    } else if (isVid && uncachedVideos.size() < kMaxThumbs) {
+                        uncachedVideos.push_back(p);
+                    } else if (isPdf && uncachedPdfs.size() < kMaxThumbs) {
+                        uncachedPdfs.push_back(p);
+                    } else if (isAud && uncachedAudios.size() < kMaxThumbs) {
+                        uncachedAudios.push_back(p);
+                    }
+                }
+            }
+            it.increment(ec);
+        }
+
+        // Stop exploring deeper subfolders once we already have enough fast image candidates at shallow depth.
+        if (out.size() + uncachedImages.size() >= kMaxThumbs && curDepth >= 0) {
+            break;
+        }
+    }
+    if (cancelled() || out.size() >= kMaxThumbs) return out;
+
+    // Pass 2: decode uncached supported images.
+    for (const auto& imgPath : uncachedImages) {
+        if (cancelled() || out.size() >= kMaxThumbs) break;
+        LoadedImage decoded = decodeImageFile(imgPath);
+        pushLoadedImage(decoded);
+    }
+    if (cancelled() || out.size() >= kMaxThumbs) return out;
+
+    // Pass 3: videos (instant Shell cache check first, then ffmpeg fallback + disk cache).
+    for (const auto& vidPath : uncachedVideos) {
+        if (cancelled() || out.size() >= kMaxThumbs) break;
+        platform::ShellThumbResult sres = platform::extractFileThumbnailRgbaEx(
+                vidPath, 256, platform::ShellThumbMode::CacheOnly, 500, isCancelled);
+        if (!sres.timedOut && sres.bitmap.isThumbnail && !sres.bitmap.rgba.empty() &&
+            sres.bitmap.width > 0 && sres.bitmap.height > 0) {
+            out.push_back({sres.bitmap.width, sres.bitmap.height, std::move(sres.bitmap.rgba)});
+            continue;
+        }
+        if (cancelled()) break;
+        const std::filesystem::path vidCache = ThumbGenerator::cachePathFor(vidPath);
+        if (platform::extractVideoThumbnailPng(vidPath, vidCache, ThumbGenerator::MAX_THUMB_DIM)) {
+            LoadedImage gen = decodeImageFile(vidCache);
+            pushLoadedImage(gen);
+        }
+    }
+    if (cancelled() || out.size() >= kMaxThumbs) return out;
+
+    // Pass 4: PDFs (native page-1 render).
+    for (const auto& pdfPath : uncachedPdfs) {
+        if (cancelled() || out.size() >= kMaxThumbs) break;
+        platform::RgbaBitmap pdfBmp = platform::renderPdfFirstPageRgba(pdfPath, 256, 4000, isCancelled);
+        if (!pdfBmp.rgba.empty() && pdfBmp.width > 0 && pdfBmp.height > 0) {
+            out.push_back({pdfBmp.width, pdfBmp.height, std::move(pdfBmp.rgba)});
+        }
+    }
+    if (cancelled() || out.size() >= kMaxThumbs) return out;
+
+    // Pass 5: Audio files (2s Fourier sine-wave waveform + disk cache).
+    for (const auto& audPath : uncachedAudios) {
+        if (cancelled() || out.size() >= kMaxThumbs) break;
+        const platform::AudioPcmData pcm = platform::extractAudioPcm(
+                audPath, /*maxSeconds=*/3.0, /*targetSampleRate=*/16000, /*timeoutMs=*/4000, isCancelled);
+        if (cancelled()) break;
+        if (!pcm.samples.empty()) {
+            std::vector<uint8_t> waveRgba = renderAudioFourierWaveformRgba(pcm, ThumbGenerator::MAX_THUMB_DIM);
+            if (!waveRgba.empty()) {
+                const std::filesystem::path audCache = ThumbGenerator::cachePathFor(audPath);
+                writePngFileAtomic(audCache, waveRgba.data(), ThumbGenerator::MAX_THUMB_DIM, ThumbGenerator::MAX_THUMB_DIM);
+                out.push_back({ThumbGenerator::MAX_THUMB_DIM, ThumbGenerator::MAX_THUMB_DIM, std::move(waveRgba)});
+            }
+        }
+    }
+
+    return out;
+}
+
 // Iterative in-place radix-2 Cooley-Tukey FFT (N must be a power of 2).
 void fftRadix2(std::vector<float>& re, std::vector<float>& im) {
     const size_t n = re.size();
@@ -858,7 +1270,9 @@ bool ThumbGenerator::isHeavyJob(const std::filesystem::path& sourcePath) {
     try {
         std::error_code ec;
         if (std::filesystem::is_directory(sourcePath, ec) && !ec) {
-            return false;
+            // Cached folder collages load in <1ms on the fast lane; uncached folders build their
+            // mini-thumbnail collage on the heavy lane so app launch stays instant.
+            return !isThumbCacheFresh(folderCachePathFor(sourcePath), sourcePath);
         }
         if (isPdfExtension(sourcePath)) {
             if (isThumbCacheFresh(cachePathFor(sourcePath), sourcePath)) return false;
@@ -1122,8 +1536,49 @@ CompletedThumb ThumbGenerator::generate(
             return result;
         }
 
-        // --- 4. Directories & other non-image files ---
-        if (!isDir && safeFileSize(sourcePath) > LARGE_SHELL_FILE_THRESHOLD_BYTES) {
+        // --- 4. Directories: disk-cached mini-thumbnail collage -> Shell folder icon fallback ---
+        if (isDir) {
+            const std::filesystem::path folderThumbPath = folderCachePathFor(sourcePath);
+            if (loadCachedPng(folderThumbPath, /*fullFrame=*/false)) return result;
+            if (cancelled()) return result;
+
+            const std::vector<MiniThumb> minis = collectFolderMiniThumbs(sourcePath, isCancelled);
+            if (cancelled()) return result;
+            if (!minis.empty()) {
+                std::vector<uint8_t> collageRgba = renderFolderCollageRgba(minis, MAX_THUMB_DIM);
+                if (!collageRgba.empty()) {
+                    result.width = MAX_THUMB_DIM;
+                    result.height = MAX_THUMB_DIM;
+                    result.rgba = std::move(collageRgba);
+                    result.isFullFrameThumb = false;
+                    finalizeContrast();
+                    if (!cancelled()) {
+                        writePngFileAtomic(folderThumbPath, result.rgba.data(), result.width, result.height);
+                    }
+                    return result;
+                }
+            }
+
+            platform::ShellThumbResult shellRes = platform::extractFileThumbnailRgbaEx(
+                    sourcePath,
+                    MAX_THUMB_DIM,
+                    platform::ShellThumbMode::Default,
+                    SHELL_TIMEOUT_MS,
+                    isCancelled);
+            if (cancelled()) return result;
+            if (!shellRes.timedOut && applyRgbaBitmap(shellRes.bitmap, true)) {
+                return result;
+            }
+            result.width = MAX_THUMB_DIM;
+            result.height = MAX_THUMB_DIM;
+            result.rgba = renderFolderTileRgba(sourcePath, MAX_THUMB_DIM);
+            result.isFullFrameThumb = false;
+            finalizeContrast();
+            return result;
+        }
+
+        // --- 5. Other non-image files ---
+        if (safeFileSize(sourcePath) > LARGE_SHELL_FILE_THRESHOLD_BYTES) {
             // Try already-cached Shell thumbnail first; if absent, allow a bounded Shell call
             // (already isolated on the heavy worker lane) with fast extension-icon fallback.
             platform::ShellThumbResult cachedRes = platform::extractFileThumbnailRgbaEx(
@@ -1142,20 +1597,11 @@ CompletedThumb ThumbGenerator::generate(
         platform::ShellThumbResult shellRes = platform::extractFileThumbnailRgbaEx(
                 sourcePath,
                 MAX_THUMB_DIM,
-                isDir ? platform::ShellThumbMode::Default : platform::ShellThumbMode::PreferThumbnail,
+                platform::ShellThumbMode::PreferThumbnail,
                 SHELL_TIMEOUT_MS,
                 isCancelled);
         if (cancelled()) return result;
-        if (!shellRes.timedOut && applyRgbaBitmap(shellRes.bitmap, isDir)) {
-            return result;
-        }
-
-        if (isDir) {
-            result.width = MAX_THUMB_DIM;
-            result.height = MAX_THUMB_DIM;
-            result.rgba = renderFolderTileRgba(sourcePath, MAX_THUMB_DIM);
-            result.isFullFrameThumb = false;
-            finalizeContrast();
+        if (!shellRes.timedOut && applyRgbaBitmap(shellRes.bitmap, false)) {
             return result;
         }
 
