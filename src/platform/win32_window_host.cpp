@@ -706,16 +706,53 @@ void WindowHost::swapVisibleSlots(const int frontSlot, const int backSlot) {
     if (frontSlot < 0 || frontSlot >= 2 || backSlot < 0 || backSlot >= 2) return;
     HWND frontHwnd = impl_->slots[frontSlot].hwnd;
     HWND backHwnd = impl_->slots[backSlot].hwnd;
+    const HWND fg = GetForegroundWindow();
+    const HWND act = GetActiveWindow();
+    const bool wasForeground =
+            (frontHwnd != nullptr && (fg == frontHwnd || act == frontHwnd)) ||
+            (impl_->ownerHwnd != nullptr && (fg == impl_->ownerHwnd || act == impl_->ownerHwnd));
+
+    // Update currentActiveSlot first so any re-entrant ownerWindowProc activation targets backHwnd.
+    impl_->currentActiveSlot = backSlot;
     DwmFlush();
-    if (backHwnd != nullptr) {
-        SetWindowPos(backHwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
-        SetForegroundWindow(backHwnd);
+
+    if (backHwnd != nullptr && IsWindow(backHwnd)) {
+        if (wasForeground) {
+            if (impl_->ownerHwnd != nullptr && IsWindow(impl_->ownerHwnd)) {
+                SetWindowPos(impl_->ownerHwnd, HWND_TOP, 0, 0, 0, 0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_NOACTIVATE);
+            }
+            SetWindowPos(backHwnd, HWND_TOP, 0, 0, 0, 0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+            BringWindowToTop(backHwnd);
+            // Within the same UI thread, SetActiveWindow transfers active ownership from frontHwnd
+            // to backHwnd BEFORE hiding frontHwnd so Windows doesn't activate Explorer underneath.
+            SetActiveWindow(backHwnd);
+            SetForegroundWindow(backHwnd);
+            SetFocus(backHwnd);
+        } else {
+            HWND insertAfter = HWND_TOP;
+            if (frontHwnd != nullptr && IsWindow(frontHwnd)) {
+                HWND prev = GetWindow(frontHwnd, GW_HWNDPREV);
+                if (prev != nullptr && prev != backHwnd) {
+                    insertAfter = prev;
+                }
+            }
+            SetWindowPos(backHwnd, insertAfter, 0, 0, 0, 0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_NOACTIVATE);
+        }
+    }
+    if (frontHwnd != nullptr && IsWindow(frontHwnd)) {
+        SetWindowPos(frontHwnd, nullptr, 0, 0, 0, 0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_HIDEWINDOW);
+    }
+    if (wasForeground && backHwnd != nullptr && IsWindow(backHwnd)) {
+        // Ensure backHwnd stays on top & focused after frontHwnd is hidden.
+        SetWindowPos(backHwnd, HWND_TOP, 0, 0, 0, 0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        SetActiveWindow(backHwnd);
         SetFocus(backHwnd);
     }
-    if (frontHwnd != nullptr) {
-        ShowWindow(frontHwnd, SW_HIDE);
-    }
-    impl_->currentActiveSlot = backSlot;
 }
 
 void WindowHost::hideAllSlots() {
