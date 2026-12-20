@@ -1629,6 +1629,28 @@ struct ViewerApp {
         viewFlipV = false;
     }
 
+    void applyFolderSettings(const std::filesystem::path& dirPath) {
+        const AppSettings s = SettingsStore::loadForFolder(dirPath);
+        folderIndex.setSortOrder(s.sortOrder == 1 ? FolderSortOrder::Name : FolderSortOrder::LastModified);
+        thumbLayout.cellSize = std::clamp(s.thumbCellSize, 96, 512);
+        viewSizeMode = (s.viewSizeMode == 1) ? ViewSizeMode::Fullscreen
+                : (s.viewSizeMode == 2 ? ViewSizeMode::Actual : ViewSizeMode::Fit80);
+        blackBackground = s.blackBackground;
+        slideshowIntervalMs = std::clamp(s.slideshowIntervalMs, 500, 60000);
+        slideshowShuffle = s.slideshowShuffle;
+        hudPinned = s.hudPinned;
+        explorerChromeVisible = s.explorerChromeVisible;
+        thumbCaptionsVisible = s.thumbCaptionsVisible;
+        thumbGalleryMode = s.thumbGalleryMode;
+        navPaneWidthDip = std::clamp(s.navPaneWidthDip, 140, 520);
+        cachedGalleryValid = false;
+        thumbGridDirty = true;
+        starDirty = true;
+        navRowsCacheDirty = true;
+        uiDirty = true;
+        needsRender = true;
+    }
+
     void saveSettings() const {
         AppSettings s;
         s.sortOrder = (folderIndex.sortOrder() == FolderSortOrder::Name) ? 1 : 0;
@@ -1643,7 +1665,7 @@ struct ViewerApp {
         s.thumbCaptionsVisible = thumbCaptionsVisible;
         s.thumbGalleryMode = thumbGalleryMode;
         s.navPaneWidthDip = navPaneWidthDip;
-        SettingsStore::save(s);
+        SettingsStore::saveForFolder(activeFolderPath(), s);
     }
 
     static platform::ToastSoundKind soundKindForTone(const ModalTone tone) {
@@ -4851,6 +4873,13 @@ struct ViewerApp {
             return false;
         }
         currentFilePath = resolveFullPath(filePath);
+        if (updateFolderIndex) {
+            const std::filesystem::path nextDir = currentFilePath.parent_path();
+            if (!nextDir.empty() && !pathsEqual(folderIndex.directory(), nextDir)) {
+                applyFolderSettings(nextDir);
+                applyBackgroundClearColors();
+            }
+        }
         showingEmptyMessage = false;
         thumbnailMode = false;
         uploadDecodedImage(decoded, utf8FromPath(filePath), resizeWindow);
@@ -5879,6 +5908,7 @@ struct ViewerApp {
         stopSlideshow(false);
         clearAllFilters(/*refresh=*/false);
         closeDropdown();
+        applyFolderSettings(cleanDir);
         folderIndex.setDirectory(cleanDir);
         folderWatcher.watch(cleanDir);
 
@@ -9720,7 +9750,7 @@ void spawnImageViewerWindow(SharedRuntime& shared, PendingOpenImage&& req) {
         return;
     }
 
-    const AppSettings saved = SettingsStore::load();
+    const AppSettings saved = SettingsStore::loadForFolder(req.imagePath.parent_path());
     AppSettings s = saved;
     s.sortOrder = (req.sortOrder == FolderSortOrder::Name) ? 1 : 0;
     s.thumbCellSize = req.thumbCellSize;
@@ -10038,7 +10068,8 @@ void run(StartupTarget target) {
     SharedRuntime shared;
     try {
         shared.initEngineAndMaterials();
-        const AppSettings savedSettings = SettingsStore::load();
+        const std::filesystem::path startupDir = target.isDirectory ? target.path : target.path.parent_path();
+        const AppSettings savedSettings = SettingsStore::loadForFolder(startupDir);
         const ThumbLayout initLayout{std::clamp(savedSettings.thumbCellSize, 96, 512)};
         const ViewSizeMode initViewMode = (savedSettings.viewSizeMode == 1) ? ViewSizeMode::Fullscreen
                 : (savedSettings.viewSizeMode == 2 ? ViewSizeMode::Actual : ViewSizeMode::Fit80);
@@ -10104,6 +10135,7 @@ void run(StartupTarget target) {
             for (auto& d : target.folderDirs) app.thumbFiles.push_back(std::move(d));
             for (auto& f : target.folderFiles) app.thumbFiles.push_back(std::move(f));
             for (auto& o : target.folderOtherFiles) app.thumbFiles.push_back(std::move(o));
+            app.populateThumbAspectRatios(/*probeUncachedImages=*/app.thumbGalleryMode);
             app.thumbSelected = 0;
             app.thumbScrollY = 0.0;
             app.folderIndex.setDirectory(target.path);
@@ -10377,7 +10409,7 @@ int main(int argc, char** argv) {
     if (std::filesystem::is_directory(cleanTarget, fsEc) && !fsEc) {
         target.isDirectory = true;
         target.launchedIntoExplorer = true;
-        const AppSettings initSettings = SettingsStore::load();
+        const AppSettings initSettings = SettingsStore::loadForFolder(cleanTarget);
         FolderIndex probe;
         probe.setSortOrder(initSettings.sortOrder == 1 ? FolderSortOrder::Name : FolderSortOrder::LastModified);
         probe.setDirectory(cleanTarget);
