@@ -287,7 +287,7 @@ RgbaBitmap renderPdfFirstPageRgba(
         const std::function<bool()>& isCancelled = {});
 struct AudioPcmData {
     int sampleRate = 0;
-    int channels = 0;  // 1 (mono) or 2 (stereo)
+    int channels = 0;  // 1..16 discrete channels
     std::vector<float> samples;  // interleaved float32 samples in [-1, 1]
 };
 

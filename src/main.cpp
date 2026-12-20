@@ -1500,12 +1500,14 @@ struct ViewerApp {
     size_t lastClickedThumb = static_cast<size_t>(-1);
     std::chrono::steady_clock::time_point lastClickTime{};
 
-    // Silent hover-to-play video preview state in Explorer grid.
+    // Hover-to-play video (silent) and audio (synced waveOut + flowing FFT waveform) preview state.
     media::VideoPreviewStream videoPreviewStream;
+    media::AudioPreviewStream audioPreviewStream;
     std::vector<uint8_t> videoPreviewFrameScratch;
     bool videoPreviewPending = false;
     bool videoPreviewActive = false;
     bool videoPreviewHasFrame = false;
+    bool videoPreviewIsAudio = false;
     size_t videoPreviewFileIndex = SIZE_MAX;
     std::filesystem::path videoPreviewPath;
     std::chrono::steady_clock::time_point videoHoverStartTime{};
@@ -3829,9 +3831,11 @@ struct ViewerApp {
     void stopVideoPreview() {
         const bool wasVisual = videoPreviewActive && videoPreviewHasFrame;
         videoPreviewStream.stop();
+        audioPreviewStream.stop();
         videoPreviewPending = false;
         videoPreviewActive = false;
         videoPreviewHasFrame = false;
+        videoPreviewIsAudio = false;
         videoPreviewFileIndex = SIZE_MAX;
         videoPreviewPath.clear();
         videoPreviewW = 0;
@@ -3861,8 +3865,23 @@ struct ViewerApp {
             return;
         }
         const size_t idx = static_cast<size_t>(hitIndex);
-        if (idx >= thumbFiles.size() || isThumbDirectory(idx) ||
-            !isSupportedVideoExtension(thumbFiles[idx])) {
+        if (idx >= thumbFiles.size() || isThumbDirectory(idx)) {
+            if (videoPreviewPending || videoPreviewActive) {
+                stopVideoPreview();
+            }
+            return;
+        }
+        const bool isVid = isSupportedVideoExtension(thumbFiles[idx]);
+        const bool isAud = !isVid && isSupportedAudioExtension(thumbFiles[idx]);
+        if (!isVid && !isAud) {
+            if (videoPreviewPending || videoPreviewActive) {
+                stopVideoPreview();
+            }
+            return;
+        }
+        // Only play audible audio previews while the epsydo window is focused.
+        if (isAud && (activeWindow() == nullptr ||
+                glfwGetWindowAttrib(activeWindow(), GLFW_FOCUSED) != GLFW_TRUE)) {
             if (videoPreviewPending || videoPreviewActive) {
                 stopVideoPreview();
             }
@@ -3875,6 +3894,7 @@ struct ViewerApp {
         }
         stopVideoPreview();
         videoPreviewPending = true;
+        videoPreviewIsAudio = isAud;
         videoPreviewFileIndex = idx;
         videoPreviewPath = thumbFiles[idx];
         videoHoverStartTime = std::chrono::steady_clock::now();
@@ -3909,21 +3929,28 @@ struct ViewerApp {
         if (videoPreviewPending) {
             const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::steady_clock::now() - videoHoverStartTime).count();
-            if (elapsedMs < 180) return;
+            const int64_t dwellMs = videoPreviewIsAudio ? 220 : 180;
+            if (elapsedMs < dwellMs) return;
 
-            const int maxDim = ThumbCache::MAX_THUMB_DIM;
-            int targetW = maxDim & ~1;
-            int targetH = std::max(32, ((maxDim * 9) / 16) & ~1);
-            if (const auto slotIt = thumbFileToSlot.find(videoPreviewFileIndex); slotIt != thumbFileToSlot.end()) {
-                const ThumbGpuSlot& gs = thumbGpuSlots[slotIt->second];
-                if (gs.isFullFrameThumb && gs.width > 0 && gs.height > 0) {
-                    const double scale = std::min(1.0,
-                            static_cast<double>(maxDim) / static_cast<double>(std::max(gs.width, gs.height)));
-                    targetW = std::clamp(static_cast<int>(std::lround(gs.width * scale)) & ~1, 32, ThumbCache::MAX_THUMB_DIM);
-                    targetH = std::clamp(static_cast<int>(std::lround(gs.height * scale)) & ~1, 32, ThumbCache::MAX_THUMB_DIM);
+            bool started = false;
+            if (videoPreviewIsAudio) {
+                started = audioPreviewStream.start(videoPreviewPath, /*frameDim=*/384, /*fps=*/30);
+            } else {
+                const int maxDim = ThumbCache::MAX_THUMB_DIM;
+                int targetW = maxDim & ~1;
+                int targetH = std::max(32, ((maxDim * 9) / 16) & ~1);
+                if (const auto slotIt = thumbFileToSlot.find(videoPreviewFileIndex); slotIt != thumbFileToSlot.end()) {
+                    const ThumbGpuSlot& gs = thumbGpuSlots[slotIt->second];
+                    if (gs.isFullFrameThumb && gs.width > 0 && gs.height > 0) {
+                        const double scale = std::min(1.0,
+                                static_cast<double>(maxDim) / static_cast<double>(std::max(gs.width, gs.height)));
+                        targetW = std::clamp(static_cast<int>(std::lround(gs.width * scale)) & ~1, 32, ThumbCache::MAX_THUMB_DIM);
+                        targetH = std::clamp(static_cast<int>(std::lround(gs.height * scale)) & ~1, 32, ThumbCache::MAX_THUMB_DIM);
+                    }
                 }
+                started = videoPreviewStream.start(videoPreviewPath, targetW, targetH, 24);
             }
-            if (videoPreviewStream.start(videoPreviewPath, targetW, targetH, 24)) {
+            if (started) {
                 videoPreviewPending = false;
                 videoPreviewActive = true;
                 videoPreviewHasFrame = false;
@@ -3935,12 +3962,16 @@ struct ViewerApp {
 
         if (videoPreviewActive) {
             int fw = 0, fh = 0;
-            if (videoPreviewStream.takeLatestFrame(videoPreviewFrameScratch, fw, fh)) {
+            const bool gotFrame = videoPreviewIsAudio
+                    ? audioPreviewStream.takeLatestFrame(videoPreviewFrameScratch, fw, fh)
+                    : videoPreviewStream.takeLatestFrame(videoPreviewFrameScratch, fw, fh);
+            if (gotFrame) {
                 if (thumbArrayTexture != nullptr &&
                     fw > 0 && fh > 0 &&
                     fw <= ThumbCache::MAX_THUMB_DIM && fh <= ThumbCache::MAX_THUMB_DIM) {
                     auto mips = ThumbCache::buildMipChain(
-                            videoPreviewFrameScratch.data(), fw, fh, /*opaqueEdgeClamp=*/true);
+                            videoPreviewFrameScratch.data(), fw, fh,
+                            /*opaqueEdgeClamp=*/!videoPreviewIsAudio);
                     for (uint8_t level = 0; level < mips.size(); level++) {
                         ThumbMipLevel& m = mips[level];
                         if (m.width <= 0 || m.height <= 0 || m.rgba.empty()) continue;
@@ -3965,8 +3996,13 @@ struct ViewerApp {
                     }
                     needsRender = true;
                 }
-            } else if (!videoPreviewStream.isRunning()) {
-                stopVideoPreview();
+            } else {
+                const bool stillRunning = videoPreviewIsAudio
+                        ? audioPreviewStream.isRunning()
+                        : videoPreviewStream.isRunning();
+                if (!stillRunning) {
+                    stopVideoPreview();
+                }
             }
         }
     }
@@ -4154,7 +4190,7 @@ struct ViewerApp {
                         const uint32_t layer = useVideoPreview ? THUMB_VIDEO_PREVIEW_LAYER : slotIt->second;
                         const int srcW = useVideoPreview ? videoPreviewW : thumbGpuSlots[layer].width;
                         const int srcH = useVideoPreview ? videoPreviewH : thumbGpuSlots[layer].height;
-                        const bool isSlotFullFrame = useVideoPreview ? true : thumbGpuSlots[layer].isFullFrameThumb;
+                        const bool isSlotFullFrame = useVideoPreview ? !videoPreviewIsAudio : thumbGpuSlots[layer].isFullFrameThumb;
                         const bool slotBottomIsLight = loaded ? thumbGpuSlots[slotIt->second].bottomIsLight : false;
                         bottomLight = !explorerTheme.darkMode;
                         if (srcW > 0 && srcH > 0) {
@@ -6520,6 +6556,7 @@ struct ViewerApp {
         if (!toggledByKey && thumbSelected >= thumbDirCount && thumbSelected < thumbFiles.size() &&
             !FolderIndex::isSupportedImageExtension(thumbFiles[thumbSelected])) {
             const std::filesystem::path chosen = thumbFiles[thumbSelected];
+            stopVideoPreview();
             if (!platform::openFileWithDefaultApp(chosen)) {
                 showToast("Open Failed", "Could not open " + utf8FromPath(chosen.filename()), ModalTone::Danger, 2800);
             }

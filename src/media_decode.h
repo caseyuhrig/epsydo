@@ -48,4 +48,25 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
+// Plays an audio file in-process (Windows waveOut + libav*) while rendering real-time
+// audio-synced flowing glowing FFT sine waves (transparent RGBA, smoothly tapered ends)
+// on a background thread for hover-to-play audio thumbnails.
+class AudioPreviewStream {
+public:
+    AudioPreviewStream();
+    ~AudioPreviewStream();
+
+    AudioPreviewStream(const AudioPreviewStream&) = delete;
+    AudioPreviewStream& operator=(const AudioPreviewStream&) = delete;
+
+    bool start(const std::filesystem::path& audioPath, int frameDim = 384, int fps = 30);
+    void stop();
+    bool isRunning() const;
+    bool takeLatestFrame(std::vector<uint8_t>& outRgba, int& outWidth, int& outHeight);
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
 }  // namespace media

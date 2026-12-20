@@ -797,7 +797,7 @@ std::vector<uint8_t> renderAudioFourierWaveformRgba(const platform::AudioPcmData
         return {};
     }
 
-    const int channels = std::clamp(pcm.channels, 1, 2);
+    const int channels = std::clamp(pcm.channels, 1, 16);
     const size_t totalFrames = pcm.samples.size() / static_cast<size_t>(channels);
     if (totalFrames < 64) return {};
 
@@ -838,16 +838,25 @@ std::vector<uint8_t> renderAudioFourierWaveformRgba(const platform::AudioPcmData
     }
 
     // Define logarithmic frequency bands so we extract distinct constituent sine waves across bass -> treble.
-    // Stereo: 4 extracted sine waves per channel (8 layered waves total).
     // Mono:   6 extracted sine waves across the full spectrum.
+    // Stereo: 4 extracted sine waves per channel (8 layered waves total).
+    // 3-4ch:  2 extracted sine waves per channel.
+    // 5-16ch: 1 distinct full-range dominant sine wave per discrete surround/immersive channel.
     struct FreqBand {
         float lowHz;
         float highHz;
     };
-    const std::vector<FreqBand> bands = (channels == 2)
-            ? std::vector<FreqBand>{{40.0f, 180.0f}, {180.0f, 550.0f}, {550.0f, 1800.0f}, {1800.0f, 7000.0f}}
-            : std::vector<FreqBand>{{40.0f, 120.0f}, {120.0f, 300.0f}, {300.0f, 750.0f},
-                                    {750.0f, 1800.0f}, {1800.0f, 4000.0f}, {4000.0f, 7500.0f}};
+    std::vector<FreqBand> bands;
+    if (channels == 1) {
+        bands = {{35.0f, 120.0f}, {120.0f, 300.0f}, {300.0f, 750.0f},
+                 {750.0f, 1800.0f}, {1800.0f, 4000.0f}, {4000.0f, 7500.0f}};
+    } else if (channels == 2) {
+        bands = {{35.0f, 180.0f}, {180.0f, 550.0f}, {550.0f, 1800.0f}, {1800.0f, 7000.0f}};
+    } else if (channels <= 4) {
+        bands = {{25.0f, 450.0f}, {450.0f, 7500.0f}};
+    } else {
+        bands = {{25.0f, 7500.0f}};
+    }
     const size_t numBands = bands.size();
     const float binHz = static_cast<float>(pcm.sampleRate) / static_cast<float>(kFftSize);
 
@@ -994,24 +1003,47 @@ std::vector<uint8_t> renderAudioFourierWaveformRgba(const platform::AudioPcmData
         {0.78f, 0.34f, 1.00f},  // Violet (upper-mid)
         {1.00f, 0.28f, 0.66f},  // Magenta-Rose (treble)
     };
+    static constexpr Rgb kMultiChPalette[16] = {
+        {0.16f, 0.52f, 1.00f},  // Ch 0 (FL): Electric Blue
+        {1.00f, 0.24f, 0.64f},  // Ch 1 (FR): Neon Magenta
+        {0.12f, 0.94f, 0.88f},  // Ch 2 (FC): Luminous Aqua
+        {1.00f, 0.66f, 0.18f},  // Ch 3 (LFE): Deep Neon Amber
+        {0.48f, 0.30f, 1.00f},  // Ch 4 (BL): Electric Violet
+        {1.00f, 0.36f, 0.38f},  // Ch 5 (BR): Hot Coral
+        {0.14f, 0.82f, 1.00f},  // Ch 6 (SL): Sky Cyan
+        {0.30f, 1.00f, 0.58f},  // Ch 7 (SR): Neon Mint
+        {0.82f, 0.32f, 1.00f},  // Ch 8 (TFL): Vivid Orchid
+        {1.00f, 0.86f, 0.22f},  // Ch 9 (TFR): Electric Gold
+        {0.24f, 0.96f, 0.36f},  // Ch 10 (TBL): Laser Emerald
+        {1.00f, 0.48f, 0.78f},  // Ch 11 (TBR): Hot Pink
+        {0.46f, 0.74f, 1.00f},  // Ch 12: Ice Periwinkle
+        {0.74f, 1.00f, 0.28f},  // Ch 13: Chartreuse Lime
+        {1.00f, 0.50f, 0.22f},  // Ch 14: Solar Orange
+        {0.58f, 0.96f, 1.00f},  // Ch 15: Crisp Ice Cyan
+    };
 
-    const float logMinHz = std::log(35.0f);
+    const float logMinHz = std::log(30.0f);
     const float logMaxHz = std::log(7500.0f);
     const float invLogSpan = 1.0f / (logMaxHz - logMinHz);
 
     std::vector<float> coreBuf(static_cast<size_t>(dim) * static_cast<size_t>(dim) * 3u, 0.0f);
     std::vector<float> ys(xCount);
+    const float densityScale = std::clamp(8.0f / static_cast<float>(std::max<size_t>(8u, sines.size())), 0.52f, 1.0f);
 
     for (const ExtractedSine& s : sines) {
-        const float freqLog = std::clamp((std::log(std::max(35.0f, s.freqHz)) - logMinHz) * invLogSpan, 0.0f, 1.0f);
+        const float freqLog = std::clamp((std::log(std::max(30.0f, s.freqHz)) - logMinHz) * invLogSpan, 0.0f, 1.0f);
         // Map extracted frequency logarithmically to graceful, distinct sine cycles across the tile:
         // bass ~ 1.6-2.5 cycles, mids ~ 4-7 cycles, treble ~ 9-14 cycles.
         const float visualCycles = 1.6f + 11.5f * freqLog * (0.65f + 0.35f * freqLog);
 
         // Layer channels vertically with a gentle offset in the middle, tapering cleanly to 0 at both ends.
-        const float chOffset = (channels == 2)
-                ? ((s.channel == 0 ? -1.0f : 1.0f) * static_cast<float>(dim) * 0.022f)
-                : 0.0f;
+        float chOffset = 0.0f;
+        if (channels == 2) {
+            chOffset = (s.channel == 0 ? -1.0f : 1.0f) * static_cast<float>(dim) * 0.022f;
+        } else if (channels > 2) {
+            const float normIdx = (static_cast<float>(s.channel) / static_cast<float>(channels - 1)) * 2.0f - 1.0f;
+            chOffset = normIdx * static_cast<float>(dim) * 0.055f;
+        }
         const float bandOffset = (static_cast<float>(s.bandIdx) - 0.5f * static_cast<float>(numBands - 1)) *
                 static_cast<float>(dim) * 0.007f;
 
@@ -1031,11 +1063,21 @@ std::vector<uint8_t> renderAudioFourierWaveformRgba(const platform::AudioPcmData
             ys[i] = centerY - modAmp * std::sin(kTwoPi * visualCycles * u + s.phase);
         }
 
-        Rgb col = (channels == 2)
-                ? (s.channel == 0 ? kLeftPalette[s.bandIdx % 4u] : kRightPalette[s.bandIdx % 4u])
-                : kMonoPalette[s.bandIdx % 6u];
-        const float intensity = 0.62f + 0.38f * s.amplitude;
-        const float halfThick = (1.65f - 0.45f * freqLog) * (static_cast<float>(dim) / 512.0f);
+        Rgb col;
+        if (channels == 1) {
+            col = kMonoPalette[s.bandIdx % 6u];
+        } else if (channels == 2) {
+            col = (s.channel == 0) ? kLeftPalette[s.bandIdx % 4u] : kRightPalette[s.bandIdx % 4u];
+        } else {
+            col = kMultiChPalette[static_cast<size_t>(s.channel) % 16u];
+            if (numBands == 2u && s.bandIdx == 1u) {
+                col.r = std::min(1.0f, col.r * 0.85f + 0.22f);
+                col.g = std::min(1.0f, col.g * 0.85f + 0.22f);
+                col.b = std::min(1.0f, col.b * 0.85f + 0.22f);
+            }
+        }
+        const float intensity = (0.62f + 0.38f * s.amplitude) * (0.72f + 0.28f * densityScale);
+        const float halfThick = (1.65f - 0.45f * freqLog) * (static_cast<float>(dim) / 512.0f) * densityScale;
         drawSmoothCurveColumnWise(
                 coreBuf, dim, dim, xStart, ys, halfThick,
                 col.r * intensity, col.g * intensity, col.b * intensity);
@@ -1147,7 +1189,7 @@ std::filesystem::path ThumbGenerator::cachePathFor(const std::filesystem::path& 
 
     std::string filename = sanitizeComponentUtf8(utf8FromPath(full.filename()));
     if (filename.empty()) filename = "image";
-    const char* suffix = isSupportedAudioExtension(sourcePath) ? ".sine2sa3.png" : ".thumb512.png";
+    const char* suffix = isSupportedAudioExtension(sourcePath) ? ".sine2sa4.png" : ".thumb512.png";
     out /= pathFromUtf8(filename + suffix);
     return out;
 }
