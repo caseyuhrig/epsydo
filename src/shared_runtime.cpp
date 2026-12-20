@@ -2,6 +2,7 @@
 
 #include "filament_helpers.h"
 #include "image_io.h"
+#include "settings.h"
 #include "viewer_app.h"
 
 #include <filament/Engine.h>
@@ -49,7 +50,29 @@ ViewerApp* SharedRuntime::findWindow(const WindowId id) const {
     return nullptr;
 }
 
+void SharedRuntime::setAudioHoverVolume(const int volumePercent) {
+    const int clamped = std::clamp(volumePercent, 0, 100);
+    if (clamped == audioHoverVolume && !audioHoverVolumeDirty) return;
+    audioHoverVolume = clamped;
+    audioHoverVolumeDirty = true;
+    audioHoverVolumeChangedAt = std::chrono::steady_clock::now();
+}
+
+void SharedRuntime::flushAudioHoverVolumeIfDue(const bool force) {
+    if (!audioHoverVolumeDirty) return;
+    if (!force) {
+        const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - audioHoverVolumeChangedAt).count();
+        if (elapsedMs < 350) return;
+    }
+    audioHoverVolumeDirty = false;
+    SettingsStore::saveAudioHoverVolume(audioHoverVolume);
+}
+
 void SharedRuntime::initEngineAndMaterials() {
+    audioHoverVolume = SettingsStore::loadAudioHoverVolume();
+    audioHoverVolumeDirty = false;
+
     engine = filament::Engine::Builder()
             .backend(filament::Engine::Backend::VULKAN)
             .build();
@@ -218,6 +241,7 @@ void SharedRuntime::syncUiFontEntryTexture(DpiFontEntry& entry) {
 }
 
 void SharedRuntime::destroy() {
+    flushAudioHoverVolumeIfDue(/*force=*/true);
     pendingTearOff.reset();
     pendingDock.reset();
     pendingOpenImage.reset();

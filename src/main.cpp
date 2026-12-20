@@ -1144,6 +1144,11 @@ int main(int argc, char** argv) {
         showUserMessage("Path does not exist: " + utf8FromPath(cleanTarget), true);
         return 1;
     }
+    const platform::ShellShortcutInfo startupLnk = platform::resolveShellShortcut(cleanTarget);
+    if (startupLnk.isShortcut && !startupLnk.hasArguments && startupLnk.targetExists &&
+        (startupLnk.targetIsDirectory || FolderIndex::isSupportedImageExtension(startupLnk.targetPath))) {
+        cleanTarget = startupLnk.targetPath;
+    }
 
     StartupTarget target;
     target.path = cleanTarget;

@@ -46,6 +46,7 @@ public:
     virtual void stop() = 0;
     virtual bool isRunning() const = 0;
     virtual bool takeLatestFrame(std::vector<uint8_t>& outRgba, int& outW, int& outH) = 0;
+    virtual void setVolume(float /*volume01*/) {}
 };
 
 // Streams silent decoded RGBA video frames completely in-process on a background thread
@@ -79,10 +80,11 @@ public:
     AudioPreviewStream(const AudioPreviewStream&) = delete;
     AudioPreviewStream& operator=(const AudioPreviewStream&) = delete;
 
-    bool start(const std::filesystem::path& audioPath, int frameDim = 384, int fps = 30);
+    bool start(const std::filesystem::path& audioPath, int frameDim = 384, int fps = 30, float initialVolume01 = 0.20f);
     void stop() override;
     bool isRunning() const override;
     bool takeLatestFrame(std::vector<uint8_t>& outRgba, int& outW, int& outH) override;
+    void setVolume(float volume01) override;
 
 private:
     struct Impl;

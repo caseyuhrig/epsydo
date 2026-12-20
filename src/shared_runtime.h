@@ -2,9 +2,11 @@
 
 #include "app_types.h"
 #include "folder_index.h"
+#include "settings.h"
 #include "ui_font.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -123,6 +125,14 @@ struct SharedRuntime {
     std::optional<PendingTearOff> pendingTearOff;
     std::optional<PendingDock> pendingDock;
     std::optional<PendingOpenImage> pendingOpenImage;
+
+    // Global audio hover-preview volume (0..100), loaded from [app] in settings.ini.
+    int audioHoverVolume = SettingsConfig::kDefaultAudioHoverVolume;
+    bool audioHoverVolumeDirty = false;
+    std::chrono::steady_clock::time_point audioHoverVolumeChangedAt{};
+
+    void setAudioHoverVolume(int volumePercent);
+    void flushAudioHoverVolumeIfDue(bool force = false);
 
     WindowId allocateWindowId() { return nextWindowId++; }
     ViewerApp* findWindow(WindowId id) const;

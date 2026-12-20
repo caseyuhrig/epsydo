@@ -250,11 +250,23 @@ bool copyTextToClipboard(GLFWwindow* window, const std::string& utf8Text);
 bool copyRgbaImageToClipboard(GLFWwindow* window, const uint8_t* rgba, int width, int height);
 void revealInFileManager(const std::filesystem::path& filePath);
 bool openFileWithDefaultApp(const std::filesystem::path& filePath);
+
+struct ShellShortcutInfo {
+    bool isShortcut = false;
+    bool hasTargetPath = false;
+    bool targetExists = false;
+    bool targetIsDirectory = false;
+    bool hasArguments = false;
+    std::filesystem::path targetPath;
+};
+
+ShellShortcutInfo resolveShellShortcut(const std::filesystem::path& filePath);
 std::optional<std::filesystem::path> createNewSubfolder(const std::filesystem::path& parentDir);
 enum class ShellThumbMode {
     Default,          // SIIGBF_RESIZETOFIT -> icon fallback
     PreferThumbnail,  // SIIGBF_THUMBNAILONLY -> icon fallback
     CacheOnly,        // SIIGBF_THUMBNAILONLY | SIIGBF_INCACHEONLY (instant check; no icon fallback)
+    IconOnly,         // SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK (crisp full-size Shell icon)
 };
 
 struct ShellThumbResult {

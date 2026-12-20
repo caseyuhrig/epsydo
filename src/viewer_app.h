@@ -468,7 +468,8 @@ struct ViewerApp {
             const std::string& title,
             const std::string& message = {},
             ModalTone tone = ModalTone::Info,
-            int holdMs = 2000);
+            int holdMs = 2000,
+            bool playChime = true);
     void dismissToast();
     bool isToastAnimating() const;
     void currentToastAnim(float dpi, float& outOpacity, float& outYOffsetPx) const;

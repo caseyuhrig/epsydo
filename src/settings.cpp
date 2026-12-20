@@ -268,6 +268,9 @@ SettingsConfig loadConfigUnlocked() {
             for (const auto& [k, v] : sec.kv) {
                 if (k == "default_profile") {
                     cfg.defaultProfile = sanitizeProfileName(v);
+                } else if (k == "audio_hover_volume") {
+                    const int parsed = std::atoi(v.c_str());
+                    cfg.audioHoverVolume = std::clamp(parsed, 0, 100);
                 }
             }
         } else if (sec.kind == RawSection::Kind::LegacyRoot) {
@@ -331,7 +334,8 @@ bool saveConfigUnlocked(const SettingsConfig& inputCfg) {
     out << "# Per-folder settings live under [folder \"<path>\"].\n\n";
 
     out << "[app]\n";
-    out << "default_profile=" << cfg.defaultProfile << "\n\n";
+    out << "default_profile=" << cfg.defaultProfile << "\n";
+    out << "audio_hover_volume=" << std::clamp(cfg.audioHoverVolume, 0, 100) << "\n\n";
 
     // Always emit [defaults.normal] first for readability, then any additional named profiles.
     out << "[defaults." << SettingsConfig::kDefaultProfileNormal << "]\n";
@@ -399,5 +403,18 @@ bool SettingsStore::saveForFolder(
     entry.profile = chosenProfile;
     entry.settings = settings;
     cfg.folders[key] = std::move(entry);
+    return saveConfigUnlocked(cfg);
+}
+
+int SettingsStore::loadAudioHoverVolume() {
+    const std::lock_guard<std::mutex> lock(settingsIoMutex());
+    const SettingsConfig cfg = loadConfigUnlocked();
+    return std::clamp(cfg.audioHoverVolume, 0, 100);
+}
+
+bool SettingsStore::saveAudioHoverVolume(const int volumePercent) {
+    const std::lock_guard<std::mutex> lock(settingsIoMutex());
+    SettingsConfig cfg = loadConfigUnlocked();
+    cfg.audioHoverVolume = std::clamp(volumePercent, 0, 100);
     return saveConfigUnlocked(cfg);
 }

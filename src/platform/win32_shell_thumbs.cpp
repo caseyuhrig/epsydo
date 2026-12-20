@@ -82,21 +82,64 @@ RgbaBitmap hbitmapToRgba(HBITMAP hbm) {
     out.width = w;
     out.height = h;
     out.rgba.resize(bgra.size());
-    for (size_t i = 0; i < bgra.size(); i += 4) {
-        uint8_t b = bgra[i + 0];
-        uint8_t g = bgra[i + 1];
-        uint8_t r = bgra[i + 2];
-        uint8_t a = anyAlpha ? bgra[i + 3] : 255;
-        // Shell bitmaps are premultiplied BGRA; unpremultiply to straight RGBA for consistent blending.
-        if (anyAlpha && a > 0 && a < 255) {
-            r = static_cast<uint8_t>(std::min(255u, (static_cast<unsigned>(r) * 255u + a / 2u) / a));
-            g = static_cast<uint8_t>(std::min(255u, (static_cast<unsigned>(g) * 255u + a / 2u) / a));
-            b = static_cast<uint8_t>(std::min(255u, (static_cast<unsigned>(b) * 255u + a / 2u) / a));
+    int minX = w, minY = h, maxX = -1, maxY = -1;
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            const size_t i = (static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)) * 4u;
+            uint8_t b = bgra[i + 0];
+            uint8_t g = bgra[i + 1];
+            uint8_t r = bgra[i + 2];
+            uint8_t a = anyAlpha ? bgra[i + 3] : 255;
+            // Shell bitmaps are premultiplied BGRA; unpremultiply to straight RGBA for consistent blending.
+            if (anyAlpha && a > 0 && a < 255) {
+                r = static_cast<uint8_t>(std::min(255u, (static_cast<unsigned>(r) * 255u + a / 2u) / a));
+                g = static_cast<uint8_t>(std::min(255u, (static_cast<unsigned>(g) * 255u + a / 2u) / a));
+                b = static_cast<uint8_t>(std::min(255u, (static_cast<unsigned>(b) * 255u + a / 2u) / a));
+            }
+            out.rgba[i + 0] = r;
+            out.rgba[i + 1] = g;
+            out.rgba[i + 2] = b;
+            out.rgba[i + 3] = a;
+            if (anyAlpha && a > 8) {
+                if (x < minX) minX = x;
+                if (y < minY) minY = y;
+                if (x > maxX) maxX = x;
+                if (y > maxY) maxY = y;
+            }
         }
-        out.rgba[i + 0] = r;
-        out.rgba[i + 1] = g;
-        out.rgba[i + 2] = b;
-        out.rgba[i + 3] = a;
+    }
+
+    // Some Windows Shell thumbnailers (e.g. non-empty folders with only empty subfolders, or legacy icon
+    // handlers) embed a small centered/corner icon inside a huge 512x512 transparent canvas. Trim excess
+    // transparent padding so the icon scales consistently with regular full-size Shell icons.
+    if (anyAlpha && maxX >= minX && maxY >= minY) {
+        const int cw = maxX - minX + 1;
+        const int ch = maxY - minY + 1;
+        if (cw < (w * 3) / 4 && ch < (h * 3) / 4 && cw >= 16 && ch >= 16) {
+            const int contentSide = std::max(cw, ch);
+            const int pad = std::max(2, contentSide / 16);
+            const int side = std::min(std::max(w, h), contentSide + pad * 2);
+            const int cx = (minX + maxX + 1) / 2;
+            const int cy = (minY + maxY + 1) / 2;
+            const int x0 = cx - side / 2;
+            const int y0 = cy - side / 2;
+            std::vector<uint8_t> cropped(static_cast<size_t>(side) * static_cast<size_t>(side) * 4u, 0);
+            for (int y = 0; y < side; y++) {
+                const int sy = y0 + y;
+                if (sy < 0 || sy >= h) continue;
+                const int dstStartX = std::max(0, -x0);
+                const int dstEndX = std::min(side, w - x0);
+                if (dstEndX <= dstStartX) continue;
+                const int srcStartX = x0 + dstStartX;
+                std::memcpy(
+                        cropped.data() + (static_cast<size_t>(y) * static_cast<size_t>(side) + static_cast<size_t>(dstStartX)) * 4u,
+                        out.rgba.data() + (static_cast<size_t>(sy) * static_cast<size_t>(w) + static_cast<size_t>(srcStartX)) * 4u,
+                        static_cast<size_t>(dstEndX - dstStartX) * 4u);
+            }
+            out.width = side;
+            out.height = side;
+            out.rgba = std::move(cropped);
+        }
     }
     return out;
 }
@@ -243,6 +286,9 @@ bool extractShellHbitmapSeh(
             hr = factory->GetImage(
                     sz, SIIGBF_THUMBNAILONLY | SIIGBF_INCACHEONLY | SIIGBF_RESIZETOFIT | SIIGBF_BIGGERSIZEOK, &hbm);
             isThumb = SUCCEEDED(hr) && hbm != nullptr;
+        } else if (mode == ShellThumbMode::IconOnly) {
+            hr = factory->GetImage(sz, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK, &hbm);
+            isThumb = false;
         } else if (mode == ShellThumbMode::PreferThumbnail) {
             hr = factory->GetImage(
                     sz, SIIGBF_THUMBNAILONLY | SIIGBF_RESIZETOFIT | SIIGBF_BIGGERSIZEOK | cacheFlag, &hbm);

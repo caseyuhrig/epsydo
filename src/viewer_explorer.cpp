@@ -155,6 +155,17 @@ void ExplorerViewMode::onScroll(ViewerApp& app, double, const double yoffset) {
                 WindowCommandKind::AdjustThumbSize, (yoffset > 0.0) ? 24 : -24));
         return;
     }
+    if (app.videoPreviewActive && app.videoPreviewIsAudio && app.hoverPreviewStream && app.shared != nullptr) {
+        const int step = (yoffset > 0.0) ? 5 : -5;
+        const int nextVol = std::clamp(app.shared->audioHoverVolume + step, 0, 100);
+        app.shared->setAudioHoverVolume(nextVol);
+        app.hoverPreviewStream->setVolume(static_cast<float>(nextVol) / 100.0f);
+        const std::string volMsg = (nextVol == 0)
+                ? "Muted (0%)"
+                : (std::to_string(nextVol) + "%");
+        app.showToast("Audio Volume", volMsg, ModalTone::Info, 1100, /*playChime=*/false);
+        return;
+    }
     double cx = 0.0, cy = 0.0;
     glfwGetCursorPos(window, &cx, &cy);
     if (app.explorerChromeVisible &&
@@ -476,20 +487,24 @@ void ViewerApp::showToast(
         const std::string& title,
         const std::string& message,
         const ModalTone tone,
-        const int holdMs) {
+        const int holdMs,
+        const bool playChime) {
     if (title.empty() && message.empty()) return;
+    const bool updateInPlace = toastActive && !playChime && toastTitle == title;
     toastTitle = title;
     toastMessage = message;
     toastTone = tone;
     toastActive = true;
-    toastElapsedMs = 0;
+    toastElapsedMs = updateInPlace ? std::min(toastElapsedMs, TOAST_FADE_IN_MS) : 0;
     toastHoldMs = std::max(500, holdMs);
     toastLastTick = std::chrono::steady_clock::now();
     toastHovered = false;
     toastCloseHovered = false;
     uiDirty = true;
     needsRender = true;
-    platform::playToastSound(soundKindForTone(tone));
+    if (playChime) {
+        platform::playToastSound(soundKindForTone(tone));
+    }
 }
 
 void ViewerApp::dismissToast() {
@@ -1761,6 +1776,9 @@ bool ViewerApp::pollAndUploadCompletedThumbs() {
 }
 
 void ViewerApp::stopVideoPreview() {
+    if (shared != nullptr) {
+        shared->flushAudioHoverVolumeIfDue(/*force=*/true);
+    }
     const bool wasVisual = videoPreviewActive && videoPreviewHasFrame;
     if (hoverPreviewStream) {
         hoverPreviewStream->stop();
@@ -1835,6 +1853,9 @@ void ViewerApp::updateVideoHoverTarget(const int hitIndex) {
 }
 
 void ViewerApp::tickVideoPreview() {
+    if (shared != nullptr) {
+        shared->flushAudioHoverVolumeIfDue(/*force=*/false);
+    }
     if (!thumbnailMode || modalActive || openDropdown != ExplorerDropdownKind::None ||
         tabDragging || tearOffDragActive ||
         navSplitterDragging || navScrollbarDragging || gridScrollbarDragging) {
@@ -1869,7 +1890,10 @@ void ViewerApp::tickVideoPreview() {
         bool started = false;
         if (videoPreviewIsAudio) {
             auto stream = std::make_unique<media::AudioPreviewStream>();
-            if (stream->start(videoPreviewPath, /*frameDim=*/384, /*fps=*/30)) {
+            const float vol01 = (shared != nullptr)
+                    ? (static_cast<float>(shared->audioHoverVolume) / 100.0f)
+                    : (static_cast<float>(SettingsConfig::kDefaultAudioHoverVolume) / 100.0f);
+            if (stream->start(videoPreviewPath, /*frameDim=*/384, /*fps=*/30, vol01)) {
                 hoverPreviewStream = std::move(stream);
                 started = true;
             }
@@ -2981,24 +3005,51 @@ void ViewerApp::exitThumbnailModeAndOpenSelected(
         swapToStandby(rect, std::nullopt);
         return;
     }
-    // Non-image files open in their default Windows application when activated directly.
-    if (!toggledByKey && thumbSelected >= thumbDirCount && thumbSelected < thumbFiles.size() &&
-        !FolderIndex::isSupportedImageExtension(thumbFiles[thumbSelected])) {
+    // Non-directory files: resolve Windows .lnk shortcuts to folders/images directly inside epsydo,
+    // and open other files/apps/virtual shortcuts in their default Windows application.
+    std::filesystem::path imageToOpen;
+    if (!toggledByKey && thumbSelected >= thumbDirCount && thumbSelected < thumbFiles.size()) {
         const std::filesystem::path chosen = thumbFiles[thumbSelected];
-        stopVideoPreview();
-        if (!platform::openFileWithDefaultApp(chosen)) {
-            showToast("Open Failed", "Could not open " + utf8FromPath(chosen.filename()), ModalTone::Danger, 2800);
+        if (FolderIndex::isSupportedImageExtension(chosen)) {
+            imageToOpen = chosen;
+        } else {
+            const platform::ShellShortcutInfo lnk = platform::resolveShellShortcut(chosen);
+            if (lnk.isShortcut) {
+                if (!lnk.hasArguments && lnk.targetExists && lnk.targetIsDirectory) {
+                    navigateThumbnailDirectory(lnk.targetPath, std::nullopt, true);
+                    return;
+                }
+                if (!lnk.hasArguments && lnk.targetExists && !lnk.targetIsDirectory &&
+                    FolderIndex::isSupportedImageExtension(lnk.targetPath)) {
+                    imageToOpen = lnk.targetPath;
+                } else if (lnk.hasTargetPath && !lnk.targetExists) {
+                    showToast("Broken Shortcut", "Target not found: " + utf8FromPath(lnk.targetPath),
+                            ModalTone::Warning, 3000);
+                    return;
+                } else {
+                    stopVideoPreview();
+                    if (!platform::openFileWithDefaultApp(chosen)) {
+                        showToast("Open Failed", "Could not open " + utf8FromPath(chosen.filename()),
+                                ModalTone::Danger, 2800);
+                    }
+                    return;
+                }
+            } else {
+                stopVideoPreview();
+                if (!platform::openFileWithDefaultApp(chosen)) {
+                    showToast("Open Failed", "Could not open " + utf8FromPath(chosen.filename()),
+                            ModalTone::Danger, 2800);
+                }
+                return;
+            }
         }
-        return;
     }
     // Double-clicking (or pressing Enter on) an image opens it in its own borderless Image View
     // window while keeping the Explorer folder view open underneath!
-    if (!toggledByKey && shared != nullptr &&
-        thumbSelected >= thumbDirCount && thumbSelected < thumbFiles.size() &&
-        FolderIndex::isSupportedImageExtension(thumbFiles[thumbSelected])) {
+    if (!toggledByKey && shared != nullptr && !imageToOpen.empty()) {
         PendingOpenImage req;
         req.sourceId = windowId;
-        req.imagePath = thumbFiles[thumbSelected];
+        req.imagePath = imageToOpen;
         req.monitor = (activeWindow() != nullptr) ? monitorForWindow(activeWindow()) : fullscreenMonitor;
         req.sortOrder = folderIndex.sortOrder();
         req.thumbCellSize = thumbLayout.cellSize;

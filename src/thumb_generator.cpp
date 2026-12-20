@@ -1038,10 +1038,13 @@ public:
             }
         }
 
+        // Folders with no media collage should always use the full-size Shell folder icon (preserving
+        // custom special-folder icons) rather than Windows' SIIGBF_THUMBNAILONLY, which embeds a tiny
+        // icon inside a 512x512 transparent canvas for folders that only contain empty subfolders.
         platform::ShellThumbResult shellRes = platform::extractFileThumbnailRgbaEx(
                 ctx.sourcePath,
                 ThumbGenerator::MAX_THUMB_DIM,
-                platform::ShellThumbMode::Default,
+                platform::ShellThumbMode::IconOnly,
                 ThumbGenerator::SHELL_TIMEOUT_MS,
                 cancelCb);
         if (ctx.cancelled()) return false;

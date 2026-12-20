@@ -26,9 +26,13 @@ struct FolderSettingsEntry {
 
 struct SettingsConfig {
     static constexpr const char* kDefaultProfileNormal = "normal";
+    static constexpr int kDefaultAudioHoverVolume = 20;  // 0..100 (gentle low default)
 
     // Active default profile name used when a folder has no explicit profile/entry yet.
     std::string defaultProfile = kDefaultProfileNormal;
+
+    // Global audio hover-preview volume percentage (0..100), persisted under [app].
+    int audioHoverVolume = kDefaultAudioHoverVolume;
 
     // Named default profiles: [defaults.normal] is always present; additional profiles such as
     // [defaults.media] or [defaults.data] are preserved and selectable per folder via `profile=...`.
@@ -55,4 +59,8 @@ public:
             const std::filesystem::path& folderPath,
             const AppSettings& settings,
             const std::string& profile = {});
+
+    // Global audio hover-preview volume (0..100) stored in [app].
+    static int loadAudioHoverVolume();
+    static bool saveAudioHoverVolume(int volumePercent);
 };

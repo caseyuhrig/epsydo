@@ -1187,6 +1187,7 @@ struct AudioPreviewStream::Impl {
 
     PreviewMailbox mailbox;
     std::atomic<int> displayChannels{0};  // 1..16 discrete channels (0 until stream opened)
+    std::atomic<float> volume01{0.20f};   // 0..1 UI volume (mapped perceptually for speaker output)
 
     std::mutex ringMutex;
     std::vector<std::vector<float>> ringCh;  // [channel][ringFrame]
@@ -1284,10 +1285,16 @@ struct AudioPreviewStream::Impl {
 AudioPreviewStream::AudioPreviewStream() : impl_(std::make_unique<Impl>()) {}
 AudioPreviewStream::~AudioPreviewStream() = default;
 
-bool AudioPreviewStream::start(const std::filesystem::path& audioPath, const int frameDim, const int fps) {
+bool AudioPreviewStream::start(
+        const std::filesystem::path& audioPath,
+        const int frameDim,
+        const int fps,
+        const float initialVolume01) {
     try {
         stop();
         if (audioPath.empty()) return false;
+
+        impl_->volume01.store(std::clamp(initialVolume01, 0.0f, 1.0f), std::memory_order_release);
 
         ensureAvLogQuiet();
         const std::filesystem::path fullAudio = normalizeLocalPath(audioPath);
@@ -1393,8 +1400,8 @@ bool AudioPreviewStream::start(const std::filesystem::path& audioPath, const int
                 return;
             }
 
-            constexpr size_t kChunkFrames = 1764u;  // 40 ms @ 44100 Hz
-            constexpr size_t kNumBufs = 6u;
+            constexpr size_t kChunkFrames = 1102u;  // ~25 ms @ 44100 Hz for responsive volume adjustment
+            constexpr size_t kNumBufs = 4u;         // ~100 ms total waveOut queue headroom
             std::vector<std::vector<int16_t>> pcmBufs(kNumBufs, std::vector<int16_t>(kChunkFrames * 2u, 0));
             size_t nextBufIdx = 0;
             bool waveOpenOk = false;
@@ -1450,6 +1457,13 @@ bool AudioPreviewStream::start(const std::filesystem::path& audioPath, const int
             std::vector<int16_t> stereoScratch(kChunkFrames * 2u);
             int64_t totalSentFrames = 0;
             constexpr int64_t kFadeInFrames = 2205;  // 50 ms smooth click-free fade-in
+            auto volumeToSpeakerGain = [](const float v01) -> float {
+                const float clamped = std::clamp(v01, 0.0f, 1.0f);
+                if (clamped <= 0.0001f) return 0.0f;
+                return std::pow(clamped, 1.6f);  // perceptual loudness curve (20% -> ~-22 dB)
+            };
+            float smoothedSpeakerGain = volumeToSpeakerGain(implPtr->volume01.load(std::memory_order_acquire));
+            constexpr float kVolSmoothAlpha = 1.0f / 660.0f;  // ~15 ms ramp @ 44.1 kHz (click-free)
             const auto wallFallbackStart = std::chrono::steady_clock::now();
             {
                 const std::lock_guard<std::mutex> lock(implPtr->playbackClockMutex);
@@ -1525,24 +1539,27 @@ bool AudioPreviewStream::start(const std::filesystem::path& audioPath, const int
                     dstBuf.resize(frames * 2u);
                 }
 
-                // Apply click-free 50 ms fade-in and mirror ALL discrete channels into the visualizer ring buffer.
+                // Apply click-free 50 ms fade-in + perceptual speaker volume (without attenuating the visualizer).
+                const float targetSpeakerGain = volumeToSpeakerGain(implPtr->volume01.load(std::memory_order_acquire));
                 {
                     const std::lock_guard<std::mutex> lock(implPtr->ringMutex);
                     int64_t wPos = implPtr->ringWriteSample;
                     for (size_t i = 0; i < frames; i++) {
-                        float gain = 1.0f;
+                        float fadeGain = 1.0f;
                         const int64_t sampleIdx = totalSentFrames + static_cast<int64_t>(i);
                         if (sampleIdx < kFadeInFrames) {
                             const float t = static_cast<float>(sampleIdx) / static_cast<float>(kFadeInFrames);
-                            gain = 0.5f - 0.5f * std::cos(audio_vis::kPi * t);
+                            fadeGain = 0.5f - 0.5f * std::cos(audio_vis::kPi * t);
                         }
-                        dstBuf[i * 2u + 0] = static_cast<int16_t>(std::lround(static_cast<float>(stereoScratch[i * 2u + 0]) * gain));
-                        dstBuf[i * 2u + 1] = static_cast<int16_t>(std::lround(static_cast<float>(stereoScratch[i * 2u + 1]) * gain));
+                        smoothedSpeakerGain += (targetSpeakerGain - smoothedSpeakerGain) * kVolSmoothAlpha;
+                        const float outGain = fadeGain * smoothedSpeakerGain;
+                        dstBuf[i * 2u + 0] = static_cast<int16_t>(std::lround(static_cast<float>(stereoScratch[i * 2u + 0]) * outGain));
+                        dstBuf[i * 2u + 1] = static_cast<int16_t>(std::lround(static_cast<float>(stereoScratch[i * 2u + 1]) * outGain));
 
                         const size_t ri = static_cast<size_t>(wPos % static_cast<int64_t>(Impl::kRingFrames));
                         const float* fp = multiF32 + i * static_cast<size_t>(inCh);
                         for (int c = 0; c < visCh; c++) {
-                            implPtr->ringCh[static_cast<size_t>(c)][ri] = fp[c] * gain;
+                            implPtr->ringCh[static_cast<size_t>(c)][ri] = fp[c] * fadeGain;
                         }
                         wPos++;
                     }
@@ -1858,6 +1875,12 @@ bool AudioPreviewStream::isRunning() const {
 
 bool AudioPreviewStream::takeLatestFrame(std::vector<uint8_t>& outRgba, int& outW, int& outH) {
     return impl_ && impl_->mailbox.takeLatestFrame(outRgba, outW, outH);
+}
+
+void AudioPreviewStream::setVolume(const float volume01) {
+    if (impl_) {
+        impl_->volume01.store(std::clamp(volume01, 0.0f, 1.0f), std::memory_order_release);
+    }
 }
 
 }  // namespace media

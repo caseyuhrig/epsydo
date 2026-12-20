@@ -422,12 +422,17 @@ void ViewerApp::handleExplorerAction(const ExplorerHitResult& hit, const bool mi
 }
 
 void ViewerApp::handleDroppedPath(const std::filesystem::path& droppedPath) {
-    const std::filesystem::path clean = stripTrailingSeparators(droppedPath);
+    std::filesystem::path clean = stripTrailingSeparators(droppedPath);
     log("Dropped path: " + utf8FromPath(clean));
     std::error_code ec;
     if (!std::filesystem::exists(clean, ec) || ec) {
         showUserMessage("Path does not exist: " + utf8FromPath(droppedPath), true);
         return;
+    }
+    const platform::ShellShortcutInfo lnk = platform::resolveShellShortcut(clean);
+    if (lnk.isShortcut && !lnk.hasArguments && lnk.targetExists &&
+        (lnk.targetIsDirectory || FolderIndex::isSupportedImageExtension(lnk.targetPath))) {
+        clean = lnk.targetPath;
     }
     if (std::filesystem::is_directory(clean, ec) && !ec) {
         openDirectoryInThumbnails(clean);
@@ -1199,8 +1204,15 @@ void onMouseButton(GLFWwindow* window, const int button, const int action, const
 
     const size_t hitIdx = static_cast<size_t>(hit);
     if (middleClick) {
-        if (hitIdx < app->thumbFiles.size() && app->isThumbDirectory(hitIdx)) {
-            app->openNewExplorerTab(app->thumbFiles[hitIdx]);
+        if (hitIdx < app->thumbFiles.size()) {
+            if (app->isThumbDirectory(hitIdx)) {
+                app->openNewExplorerTab(app->thumbFiles[hitIdx]);
+            } else {
+                const platform::ShellShortcutInfo lnk = platform::resolveShellShortcut(app->thumbFiles[hitIdx]);
+                if (lnk.isShortcut && !lnk.hasArguments && lnk.targetExists && lnk.targetIsDirectory) {
+                    app->openNewExplorerTab(lnk.targetPath);
+                }
+            }
         }
         return;
     }

@@ -1,4 +1,5 @@
 #include "../platform.h"
+#include "../file_utils.h"
 #include "../image_io.h"
 
 #include <GLFW/glfw3.h>
@@ -12,6 +13,8 @@
 #include <dwmapi.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#include <shobjidl.h>
+#include <wrl/client.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -566,6 +569,83 @@ bool openFileWithDefaultApp(const std::filesystem::path& filePath) {
     sei.lpFile = full.c_str();
     sei.nShow = SW_SHOWNORMAL;
     return ShellExecuteExW(&sei) != FALSE;
+}
+
+ShellShortcutInfo resolveShellShortcut(const std::filesystem::path& filePath) {
+    ShellShortcutInfo info;
+    if (filePath.empty() || file_utils::lowerExtensionUtf8(filePath) != ".lnk") {
+        return info;
+    }
+    info.isShortcut = true;
+
+    win32_internal::ScopedComSta com;
+    if (!com.ok()) return info;
+
+    Microsoft::WRL::ComPtr<IShellLinkW> link;
+    if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&link))) || !link) {
+        return info;
+    }
+    Microsoft::WRL::ComPtr<IPersistFile> persistFile;
+    if (FAILED(link.As(&persistFile)) || !persistFile) {
+        return info;
+    }
+
+    const std::filesystem::path fullLnk = resolveFullPath(filePath);
+    if (FAILED(persistFile->Load(fullLnk.c_str(), STGM_READ))) {
+        return info;
+    }
+
+    // Check whether the shortcut passes command-line arguments (e.g. app launchers).
+    wchar_t argsBuf[2048]{};
+    if (SUCCEEDED(link->GetArguments(argsBuf, static_cast<int>(ARRAYSIZE(argsBuf))))) {
+        for (const wchar_t* p = argsBuf; *p != L'\0'; ++p) {
+            if (*p != L' ' && *p != L'\t' && *p != L'\r' && *p != L'\n') {
+                info.hasArguments = true;
+                break;
+            }
+        }
+    }
+
+    // Resolve filesystem target without invoking IShellLinkW::Resolve (never blocks on dead shares or shows UI).
+    std::wstring resolvedWide;
+    wchar_t pathBuf[32768]{};
+    if (SUCCEEDED(link->GetPath(pathBuf, static_cast<int>(ARRAYSIZE(pathBuf)), nullptr, SLGP_RAWPATH)) &&
+        pathBuf[0] != L'\0') {
+        wchar_t expanded[32768]{};
+        const DWORD n = ExpandEnvironmentStringsW(pathBuf, expanded, static_cast<DWORD>(ARRAYSIZE(expanded)));
+        if (n > 0 && n < ARRAYSIZE(expanded)) {
+            resolvedWide.assign(expanded);
+        } else {
+            resolvedWide.assign(pathBuf);
+        }
+    }
+
+    // Known Folder shortcuts (such as "3D Objects - Shortcut.lnk") often store a PIDL instead of a raw path.
+    if (resolvedWide.empty()) {
+        win32_internal::UniquePidl pidl;
+        if (SUCCEEDED(link->GetIDList(pidl.put())) && pidl) {
+            win32_internal::UniqueCoTaskMem<PWSTR> fsName;
+            if (SUCCEEDED(SHGetNameFromIDList(pidl.get(), SIGDN_FILESYSPATH, fsName.put())) &&
+                fsName && fsName.get()[0] != L'\0') {
+                resolvedWide.assign(fsName.get());
+            }
+        }
+    }
+
+    if (!resolvedWide.empty()) {
+        while (resolvedWide.size() > 3 && (resolvedWide.back() == L'\\' || resolvedWide.back() == L'/')) {
+            resolvedWide.pop_back();
+        }
+        info.hasTargetPath = true;
+        info.targetPath = resolveFullPath(std::filesystem::path(resolvedWide));
+        std::error_code ec;
+        info.targetExists = std::filesystem::exists(info.targetPath, ec) && !ec;
+        if (info.targetExists) {
+            ec.clear();
+            info.targetIsDirectory = std::filesystem::is_directory(info.targetPath, ec) && !ec;
+        }
+    }
+    return info;
 }
 
 }  // namespace platform
