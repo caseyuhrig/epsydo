@@ -1,0 +1,98 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1254" height="1254" viewBox="0 0 627 627" role="img" aria-labelledby="title desc">
+  <title id="title">File manager</title>
+  <desc id="desc">An open steel-blue folder in a three-quarter view, with a photograph, folded-corner document and integrated gear and a front-facing widescreen monitor.</desc>
+  <defs>
+    <linearGradient id="outline" x1="0" y1="0" x2="1" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#263d4c"/><stop offset="1" stop-color="#253746"/>
+    </linearGradient>
+    <linearGradient id="back" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#7796ad"/><stop offset="1" stop-color="#65839b"/>
+    </linearGradient>
+    <linearGradient id="front" x1="0" y1="0" x2="0.86" y2="1">
+      <stop stop-color="#a1b9cc"/><stop offset="0.65" stop-color="#9db8cb"/><stop offset="1" stop-color="#9bb5c9"/>
+    </linearGradient>
+    <linearGradient id="side" x1="0" y1="0" x2="0.9" y2="1">
+      <stop stop-color="#607f95"/><stop offset="1" stop-color="#4e6c82"/>
+    </linearGradient>
+    <linearGradient id="paper" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#f5f5f5"/><stop offset="1" stop-color="#eef0f1"/>
+    </linearGradient>
+    <linearGradient id="photo" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#d4dfe8"/><stop offset="1" stop-color="#cbd9e5"/>
+    </linearGradient>
+    <linearGradient id="mountain" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#7490a8"/><stop offset="1" stop-color="#6b89a1"/>
+    </linearGradient>
+    <clipPath id="photo-crop"><path d="M222 140 335 177 311 285 199 246Z"/></clipPath>
+  </defs>
+  <!-- Unified outer contour, hand-traced from the original reference. -->
+  <path id="silhouette" fill="url(#outline)" d="M154 125 Q161 119 169 122 L194 130 198 117 Q200 110 207 107 Q212 103 218 105 L364 150 Q373 153 371 162 L365 186 381 190 388 168 Q391 159 399 161 L484 186 513 233 534 239 Q549 244 546 260 L496 478 Q494 485 488 491 L455 527 Q450 534 441 531 L115 421 Q105 418 105 408 L91 232 Q90 224 97 220 L139 201 145 140 Q146 131 154 125Z"/>
+  <!-- Back wall and interior opening. -->
+  <g id="folder-back">
+    <path fill="#344c5f" d="M102 225 139 207 516 300 525 316 483 355Z"/>
+    <path fill="url(#back)" d="M144 231 153 143 Q154 130 164 132 L194 141 171 241Z"/>
+    <path fill="#a1b7ca" d="M153 143 Q154 130 164 132 L194 141 193 146 164 137 Q157 134 153 143Z"/>
+    <path fill="url(#back)" d="M342 296 362 196 379 201 355 300Z"/>
+    <path fill="#aec4d5" d="M362 196 379 201 378 206 361 201Z"/>
+    <path fill="url(#back)" d="M500 307 517 245 531 250 Q539 252 537 260 L525 316Z"/>
+    <path fill="#a5bacb" d="M517 245 531 250 Q539 252 537 259 L532 255 516 250Z"/>
+    <path fill="#344b5e" d="M500 307 525 316 484 353 494 321Z"/>
+  </g>
+  <!-- Photo print. -->
+  <g id="photograph">
+    <path fill="url(#outline)" d="M169 241 198 117 Q200 110 207 107 Q212 103 218 105 L364 150 Q373 153 371 162 L336 301Z"/>
+    <path fill="url(#paper)" d="M178 241 205 122 Q207 114 215 116 L356 159 Q362 160 360 166 L334 294Z"/>
+    <path fill="#293f50" d="M194 249 217 133 343 172 313 291Z"/>
+    <path fill="url(#photo)" d="M222 140 335 177 311 285 199 246Z"/>
+    <g clip-path="url(#photo-crop)">
+      <path fill="url(#mountain)" d="M192 231 248 190 270 234 293 218 320 269 313 292 194 252Z"/>
+      <circle cx="302.4" cy="189.8" r="12.65" fill="#6c8aa1"/>
+    </g>
+  </g>
+  <!-- Folded-corner document. -->
+  <g id="document">
+    <path fill="url(#outline)" d="M354 304 388 168 Q391 159 399 161 L484 186 515 240 487 356Z"/>
+    <path fill="url(#paper)" d="M363 304 395 169 478 194 466 236 508 249 483 345Z"/>
+    <path fill="#cbd9e4" d="M484 197 511 242 475 232Z"/>
+    <g fill="none" stroke="#6b879e" stroke-width="9.5" stroke-linecap="round">
+      <path d="M398 243 478 269"/>
+      <path d="M392 267 472 294"/>
+      <path d="M387 292 442 310"/>
+    </g>
+  </g>
+  <!-- Front flap, side wall and top lip. -->
+  <g id="folder-front">
+    <path fill="url(#outline)" d="M91 232 Q90 224 97 220 L102 220 483 348 526 314 533 317 496 478 Q494 485 488 491 L455 527 Q450 534 441 531 L115 421 Q105 418 105 408Z"/>
+    <path fill="url(#side)" d="M482 361 526 320 490 476 Q489 481 485 485 L452 520 454 504Z"/>
+    <path fill="url(#front)" d="M100 232 Q100 228 104 225 L482 355 452 516 Q451 525 444 522 L116 412 Q113 411 113 407Z"/>
+    <path fill="#b5cadc" d="M104 225 Q106 222 110 224 L481 353 526 316 524 323 483 363 100 232 Q100 228 104 225Z"/>
+  </g>
+  <!-- Gear, traced from the source silhouette; center is a real cutout. -->
+  <path id="gear" fill="url(#outline)" fill-rule="evenodd" d="M392.5 359.8 409.6 364.8 408.5 377.5 415.5 383.5 428.3 378.4 437.5 394.5 428.3 404 429.4 414 439.6 418.5 434.8 436.5 421.8 436 415.1 444 419.2 456.8 403.1 465.7 393.8 456.2 385.5 457.6 379 468.5 361.8 463.2 362.1 451.5 353.7 444.7 342.5 449.2 333.8 433 343.6 423.2 342.8 414.7 331.8 408.8 337 390.5 349.2 391.2 356.2 383.6 351.5 372.3 368.4 362.9 377.2 372.3 387.1 370.7Z M405.8 415.2 A20.65 21.3 12 1 0 364.5 415.2 A20.65 21.3 12 1 0 405.8 415.2Z"/>
+
+  <!-- Large, unrotated monitor in the foreground. All elements remain vector. -->
+  <g id="monitor" transform="translate(60 515) scale(1.08) translate(-73 -523)">
+    <defs>
+      <linearGradient id="monitor-glass" x1="0" y1="0" x2="1" y2="1">
+        <stop stop-color="#8da9bf"/><stop offset="1" stop-color="#526f85"/>
+      </linearGradient>
+      <clipPath id="monitor-glass-clip"><rect x="82" y="300" width="280" height="157.5" rx="2"/></clipPath>
+    </defs>
+    <!-- Pedestal. The flat base anchors the foreground composition. -->
+    <path fill="#263b4b" d="M205 469H239V504L274 510Q278 511 278 516V519Q278 523 274 523H170Q166 523 166 519V516Q166 511 170 510L205 504Z"/>
+    <path fill="#8ea9bc" d="M213 469H231V510L263 516H181L213 510Z"/>
+    <!-- Bezel and glass. -->
+    <rect x="73" y="291" width="298" height="184" rx="7" fill="#263b4b"/>
+    <rect x="82" y="300" width="280" height="157.5" rx="2" fill="url(#monitor-glass)"/>
+    <g clip-path="url(#monitor-glass-clip)">
+      <path d="M82 300H362L218 457.5H82Z" fill="#d3e2ed" opacity=".13"/>
+      <path d="M82 300H362V303H82Z" fill="#c2d5e3" opacity=".4"/>
+    </g>
+    <!-- Terminal prompt and underscore cursor, drawn as vector geometry. -->
+    <g id="terminal-cursor" fill="none" stroke="#f0f5f8" stroke-width="5.5" stroke-linecap="square" stroke-linejoin="miter">
+      <path d="M108 324 L122 336 L108 348"/>
+      <path d="M132 348 H153"/>
+    </g>
+    <circle cx="222" cy="466" r="2.4" fill="#9db8cb"/>
+  </g>
+</svg>

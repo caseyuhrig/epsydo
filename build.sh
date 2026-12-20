@@ -78,6 +78,11 @@ rsync -rt --delete \
     --exclude epsydo_stderr.log \
     "$HERE/" "$STAGE/source/"
 
+# MSBuild ignores CMake OBJECT_DEPENDS on .rc files; bump staged epsydo.rc mtime when epsydo.ico is newer.
+if [[ "$STAGE/source/assets/epsydo.ico" -nt "$STAGE/source/assets/epsydo.rc" ]]; then
+    touch "$STAGE/source/assets/epsydo.rc"
+fi
+
 CONFIGURE_ARGS=(
     -S "$STAGE_WIN/source"
     -B "$STAGE_WIN/build"
