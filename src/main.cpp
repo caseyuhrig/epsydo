@@ -1959,13 +1959,102 @@ struct ViewerApp {
         if (thumbnailMode || showingEmptyMessage || !hasLoadedImage || activeWindow() == nullptr) return;
         const int fbW = active().viewportWidth;
         const int fbH = active().viewportHeight;
-        if (fbW <= 0 || fbH <= 0) return;
+        if (fbW <= 0 || fbH <= 0 || factor <= 0.0 || std::abs(factor - 1.0) < 1e-4) return;
+
+        // In floating borderless Image View (neither Fullscreen nor Black Background),
+        // mouse-wheel scaling resizes the borderless window itself (aspect-locked, anchored under cursor)
+        // between MIN_WINDOW_SIZE and the monitor work area. Once the window reaches max monitor size,
+        // further scroll-up smoothly zooms into the image; scrolling back down unzooms to 1.0 first,
+        // then shrinks the window cleanly with zero empty borders.
+        if (!useMonitorBackdropWindow() && shown) {
+            const int effW = effectiveImageWidth();
+            const int effH = effectiveImageHeight();
+            if (effW > 0 && effH > 0) {
+                const WindowRect cur = currentWindowRect();
+                const platform::Rect work = platform::monitorWorkAreaAtPoint(
+                        cur.x + cur.width / 2, cur.y + cur.height / 2);
+                const int monW = std::max(MIN_WINDOW_SIZE, work.width > 0 ? work.width : 1920);
+                const int monH = std::max(MIN_WINDOW_SIZE, work.height > 0 ? work.height : 1080);
+
+                const double maxScale = std::min(
+                        static_cast<double>(monW) / static_cast<double>(effW),
+                        static_cast<double>(monH) / static_cast<double>(effH));
+                const int maxWinW = std::clamp(static_cast<int>(std::lround(effW * maxScale)), MIN_WINDOW_SIZE, monW);
+                const int maxWinH = std::clamp(static_cast<int>(std::lround(effH * maxScale)), MIN_WINDOW_SIZE, monH);
+
+                const double minScale = std::max(
+                        static_cast<double>(MIN_WINDOW_SIZE) / static_cast<double>(effW),
+                        static_cast<double>(MIN_WINDOW_SIZE) / static_cast<double>(effH));
+
+                double remainingFactor = factor;
+
+                // If currently zoomed inside the window (> 1.0), scrolling down unzooms to 1.0 first.
+                if (zoomLevel > 1.001 && remainingFactor < 1.0) {
+                    const double targetZoom = zoomLevel * remainingFactor;
+                    if (targetZoom > 1.02) {
+                        const double oldZoom = zoomLevel;
+                        const double cursorRelX = clientX - static_cast<double>(fbW) * 0.5;
+                        const double cursorRelY = clientY - static_cast<double>(fbH) * 0.5;
+                        const double ratio = targetZoom / oldZoom;
+                        panPxX = cursorRelX - (cursorRelX - panPxX) * ratio;
+                        panPxY = cursorRelY - (cursorRelY - panPxY) * ratio;
+                        zoomLevel = targetZoom;
+                        updateSlotLayout(active(), fbW, fbH);
+                        needsRender = true;
+                        return;
+                    }
+                    remainingFactor = targetZoom;
+                    zoomLevel = 1.0;
+                    panPxX = 0.0;
+                    panPxY = 0.0;
+                    panningImage = false;
+                    if (remainingFactor >= 0.98) {
+                        updateSlotLayout(active(), fbW, fbH);
+                        needsRender = true;
+                        return;
+                    }
+                }
+
+                const bool atMaxWin = (cur.width >= maxWinW - 1 && cur.height >= maxWinH - 1);
+                if (zoomLevel <= 1.001 && (remainingFactor < 1.0 || !atMaxWin)) {
+                    const double curScale = std::min(
+                            static_cast<double>(std::max(1, cur.width)) / static_cast<double>(effW),
+                            static_cast<double>(std::max(1, cur.height)) / static_cast<double>(effH));
+                    const double newScale = std::clamp(curScale * remainingFactor, minScale, maxScale);
+                    const int newW = std::clamp(static_cast<int>(std::lround(effW * newScale)), MIN_WINDOW_SIZE, maxWinW);
+                    const int newH = std::clamp(static_cast<int>(std::lround(effH * newScale)), MIN_WINDOW_SIZE, maxWinH);
+
+                    if (newW != cur.width || newH != cur.height) {
+                        const double fracX = std::clamp(clientX / static_cast<double>(std::max(1, cur.width)), 0.0, 1.0);
+                        const double fracY = std::clamp(clientY / static_cast<double>(std::max(1, cur.height)), 0.0, 1.0);
+                        const double screenCursorX = static_cast<double>(cur.x) + clientX;
+                        const double screenCursorY = static_cast<double>(cur.y) + clientY;
+                        int newX = static_cast<int>(std::lround(screenCursorX - fracX * static_cast<double>(newW)));
+                        int newY = static_cast<int>(std::lround(screenCursorY - fracY * static_cast<double>(newH)));
+                        if (work.width > 0 && work.height > 0) {
+                            newX = std::clamp(newX, work.x, std::max(work.x, work.x + work.width - newW));
+                            newY = std::clamp(newY, work.y, std::max(work.y, work.y + work.height - newH));
+                        }
+                        zoomLevel = 1.0;
+                        panPxX = 0.0;
+                        panPxY = 0.0;
+                        panningImage = false;
+                        swapToStandby({newX, newY, newW, newH}, std::nullopt);
+                        return;
+                    }
+                    if (remainingFactor < 1.0) {
+                        return;
+                    }
+                }
+            }
+        }
 
         int vpLeft = 0, vpTop = 0, vpW = fbW, vpH = fbH;
         activeImageViewportSize(fbW, fbH, vpLeft, vpTop, vpW, vpH);
 
+        const double minZoom = (useMonitorBackdropWindow() && blackBackground) ? 0.25 : 1.0;
         const double oldZoom = zoomLevel;
-        double newZoom = std::clamp(oldZoom * factor, 0.25, 16.0);
+        double newZoom = std::clamp(oldZoom * factor, minZoom, 16.0);
         if (std::abs(newZoom - 1.0) < 0.04 && ((oldZoom < 1.0 && factor > 1.0) || (oldZoom > 1.0 && factor < 1.0))) {
             newZoom = 1.0;
         }
@@ -1992,6 +2081,18 @@ struct ViewerApp {
         panPxX = 0.0;
         panPxY = 0.0;
         panningImage = false;
+        if (!useMonitorBackdropWindow() && shown && activeWindow() != nullptr) {
+            const MonitorBounds monitor = monitorForWindow(activeWindow());
+            const ViewSizeMode nonFsMode = (viewSizeMode == ViewSizeMode::Actual)
+                    ? ViewSizeMode::Actual
+                    : ViewSizeMode::Fit80;
+            const WindowRect rect = windowRectForImage(effectiveImageWidth(), effectiveImageHeight(), monitor, nonFsMode);
+            const WindowRect cur = currentWindowRect();
+            if (cur.width != rect.width || cur.height != rect.height) {
+                swapToStandby(rect, std::nullopt);
+                return;
+            }
+        }
         updateSlotLayout(active(), active().viewportWidth, active().viewportHeight);
         needsRender = true;
     }
