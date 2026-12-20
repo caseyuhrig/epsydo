@@ -1382,10 +1382,15 @@ bool ViewerApp::swapToStandby(const WindowRect& targetRect, const std::optional<
     if (!thumbnailMode && (toastActive || modalActive)) {
         uiDirty = true;
     }
-    const bool flushed = renderSlot(back, /*waitForPresent=*/true, /*revealIfFirst=*/false);
+    bool flushed = renderSlot(back, /*waitForPresent=*/true, /*revealIfFirst=*/false);
 
     windowHost.swapVisibleSlots(front.index, back.index);
     activeSlot = 1 - activeSlot;
+    // Present once more directly into the now-visible HWND so Windows DWM unconditionally
+    // latches the Vulkan swapchain surface (presents while WS_VISIBLE==0 can be ignored by DWM).
+    if (renderSlot(back, /*waitForPresent=*/true, /*revealIfFirst=*/false)) {
+        flushed = true;
+    }
     return flushed;
 }
 

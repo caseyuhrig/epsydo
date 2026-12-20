@@ -722,6 +722,7 @@ void WindowHost::swapVisibleSlots(const int frontSlot, const int backSlot) {
                 SetWindowPos(impl_->ownerHwnd, HWND_TOP, 0, 0, 0, 0,
                         SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_NOACTIVATE);
             }
+            ShowWindow(backHwnd, SW_SHOW);
             SetWindowPos(backHwnd, HWND_TOP, 0, 0, 0, 0,
                     SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
             BringWindowToTop(backHwnd);
@@ -730,6 +731,7 @@ void WindowHost::swapVisibleSlots(const int frontSlot, const int backSlot) {
             SetActiveWindow(backHwnd);
             SetForegroundWindow(backHwnd);
             SetFocus(backHwnd);
+            UpdateWindow(backHwnd);
         } else {
             HWND insertAfter = HWND_TOP;
             if (frontHwnd != nullptr && IsWindow(frontHwnd)) {
@@ -738,8 +740,10 @@ void WindowHost::swapVisibleSlots(const int frontSlot, const int backSlot) {
                     insertAfter = prev;
                 }
             }
+            ShowWindow(backHwnd, SW_SHOWNOACTIVATE);
             SetWindowPos(backHwnd, insertAfter, 0, 0, 0, 0,
                     SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_NOACTIVATE);
+            UpdateWindow(backHwnd);
         }
     }
     if (frontHwnd != nullptr && IsWindow(frontHwnd)) {
@@ -750,7 +754,9 @@ void WindowHost::swapVisibleSlots(const int frontSlot, const int backSlot) {
         // Ensure backHwnd stays on top & focused after frontHwnd is hidden.
         SetWindowPos(backHwnd, HWND_TOP, 0, 0, 0, 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        BringWindowToTop(backHwnd);
         SetActiveWindow(backHwnd);
+        SetForegroundWindow(backHwnd);
         SetFocus(backHwnd);
     }
 }
