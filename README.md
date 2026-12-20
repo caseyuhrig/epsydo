@@ -5,37 +5,35 @@
 <h1 align="center">epsydo</h1>
 
 <p align="center">
-  A fast, borderless C++20 Vulkan media explorer and image viewer for Windows built on <a href="https://github.com/google/filament">Google Filament</a>, <a href="https://www.glfw.org/">GLFW</a>, <a href="https://github.com/chfoo/cobbletext">Cobbletext</a>, and static in-process <a href="https://ffmpeg.org/">FFmpeg</a>.
+  <strong>A fast, handy Windows 11 file explorer, file utility, and image/media viewer.</strong><br />
+  <sub>Built in C++20 on Vulkan (<a href="https://github.com/google/filament">Google Filament</a>), <a href="https://www.glfw.org/">GLFW</a>, <a href="https://github.com/chfoo/cobbletext">Cobbletext</a>, and static in-process <a href="https://ffmpeg.org/">FFmpeg</a> — shipped as a single standalone executable.</sub>
 </p>
 
 ---
 
 ## Features
 
-### Multi-Tab Vulkan Explorer View
+### Windows 11 File Explorer
 - **Borderless multi-tab Explorer** — Windows 11-styled Vulkan UI with automatic light/dark system theme tracking, FreeType + HarfBuzz + ICU text shaping (via Cobbletext), drag-to-reorder tabs, **drag tear-off** into new windows, and **cross-window tab docking** with zero-copy GPU thumbnail handoff. Press `N` / `F9` for Minimal mode.
 - **Native Shell navigation & live browsing** — resizable Windows Shell navigation tree sidebar (Quick Access, drives, lazy-loaded folders), clickable breadcrumbs (middle-click opens in a new tab), Back/Forward history (`Alt+Left` / `Alt+Right` or mouse buttons), live folder watching (`ReadDirectoryChangesW`), and instant filename search (`Ctrl+F` or `/`).
 - **Grid & Justified Gallery layouts** — toggle between Uniform Grid and aspect-ratio-preserving **Justified Gallery** (`G`), resize tiles smoothly from `96px` to `512px` (`Ctrl+Wheel`, `+` / `-`, or View presets), toggle filename captions (`C`), and sort by **Last Modified** (newest first) or **Name** (natural order).
 - **Rich filtering** — filter by **media type** (All, Images, Videos, Animated, Folders), **orientation** (Landscape, Portrait, Square), **dominant color** (9 color swatches), or **Favorites Only** (`F`).
 - **Per-folder settings persistence** — saves view layout, tile size, sort order, captions, chrome visibility, and sidebar width independently per folder in `~/.epsydo/settings.ini` with named multi-profile defaults (`[defaults.normal]`, etc.).
 
-### Borderless Vulkan Image View
+### Image & Media Viewer
 - **Separate lightweight Image View windows** — opening an image from Explorer spawns an independent borderless Image View window on top while keeping Explorer open underneath; opening a file directly launches straight into Image View.
 - **Hardware-accelerated Vulkan rendering** — Filament rendering with mipmaps, accurate linear-to-sRGB output (no tone-mapping distortion), double-buffered window swaps, and DWM VBlank sync for flicker-free resizing.
 - **Floating window scaling & pixel zoom** — in windowed mode, scrolling the mouse wheel smoothly scales the floating borderless window up to monitor bounds before transitioning into cursor-anchored inner pixel zoom (`100%`–`1600%`, or `25%`–`1600%` on a solid black backdrop), with drag-to-pan and `0` / middle-click reset.
 - **View modes, transforms & animation** — cycle **80% Fit → Fullscreen → Actual Size (1:1)** via `F11` / `Alt+Enter`, toggle **Black Background** (`B`) vs. transparent Fullscreen'ish margins, rotate (`R` / `Shift+R`), flip (`H` / `V`), automatic **EXIF orientation**, background neighbor pre-decoding, and **animated GIF / WebP** playback with play/pause (`K`) and single-frame stepping (`,` / `.`).
 - **Slideshow, HUD & 5-tone Vulkan toasts** — press `P` for Slideshow (configurable 2s/4s/6s/10s interval + shuffle), `Tab` to pin/unpin the status pill, auto-hiding cursor after 3 s of stillness, and animated **5-tone Vulkan toast notifications** (Info, Positive, Warning, Danger, Custom) with distinct chimes.
+- **Multi-threaded 512px sRGB-mipmapped thumbnails** — single-draw-call Vulkan `SAMPLER_2D_ARRAY` grid (512 GPU slots with 4-level edge-padded sRGB mipmaps) backed by fast + dedicated heavy-file worker lanes and disk caching under `~/.epsydo/thumbs/`, with native **WinRT PDF page-1 rendering**, in-process **`libav*` video frame thumbnails**, **2-second FFT neon audio waveform thumbnails** (up to 16 discrete channels), **folder collage thumbnails**, and **STA/SEH-isolated Windows Shell thumbnails/icons**.
+- **In-process video & audio hover previews** — hover over any video tile for silent 24 fps in-process playback, or hover over any audio tile for live audio playback (`waveOut`) synced with flowing 30 fps neon FFT waveforms (up to 16 discrete channels) — powered by statically linked FFmpeg (`libav*`) with zero child processes.
 
-### Thumbnails & In-Process Hover Previews
-- **Multi-threaded 512px sRGB-mipmapped thumbnail cache** — single-draw-call Vulkan `SAMPLER_2D_ARRAY` grid (1,024 GPU slots with 4-level edge-padded sRGB mipmaps) backed by fast + dedicated heavy-file worker lanes and disk caching under `~/.epsydo/thumbs/`.
-- **Dedicated per-type thumbnail providers** — native **WinRT PDF page-1 rendering** (`Windows.Data.Pdf`) for large PDFs and Shell fallbacks, in-process **`libav*` video frame thumbnails** (honoring display-matrix rotation & SAR), **2-second FFT glowing neon audio waveform thumbnails** (up to 16 discrete channels), **folder collage thumbnails**, and **STA/SEH-isolated Windows Shell thumbnails/icons** with timeout recovery.
-- **Silent video & audio-synced hover previews** — hover over any video tile for silent 24 fps in-process playback, or hover over any audio tile for live audio playback (`waveOut`) synced with flowing 30 fps neon FFT waveforms (up to 16 discrete channels) — all powered by statically linked FFmpeg (`libav*`) with zero child processes.
-
-### Organization, Deduplication & Utilities
+### Handy File Utilities
 - **Visual Similarity & lower-res cleanup** — `Tools → Find visually similar` clusters resized copies, format duplicates, and near-identical images using multi-threaded 128-bit perceptual dHash into a grouped review view with one-click Recycle Bin cleanup of lower-resolution copies.
 - **Exact Duplicate finder** — multi-core size-grouped SHA-256 checksum scan with batched Recycle Bin cleanup (keeping the oldest copy).
 - **Favorites & batch Move** — press `Space` to favorite (`~/.epsydo/favorites.txt`), `[` / `]` to jump between favorites, and `M` to move the current folder's favorites in insertion order while preserving original timestamps.
-- **Inline Vulkan modal dialogs & Image Info** — themed Rename (`F2`), Delete (`D` / `Del`), and Confirm dialogs rendered directly in Vulkan, plus a dark-mode-aware **Image Info / Metadata viewer (`I`)** displaying file details, PNG text/AI chunks (`tEXt`, `zTXt`, `iTXt`, `eXIf`), JPEG/WebP EXIF/GPS/XMP/`UserComment`, GIF comments, and BMP headers, updating live as you browse.
+- **Inline file actions & live Metadata viewer** — themed Vulkan modals for Rename (`F2`), Delete to Recycle Bin (`D` / `Del`), and New Folder, plus a dark-mode-aware **Image Info / Metadata viewer (`I`)** displaying file details, PNG text/AI chunks (`tEXt`, `zTXt`, `iTXt`, `eXIf`), JPEG/WebP EXIF/GPS/XMP/`UserComment`, GIF comments, and BMP headers, updating live as you browse.
 - **Single standalone executable** — built-in `install` and `uninstall` commands with PATH and Windows Explorer integration.
 
 ---
