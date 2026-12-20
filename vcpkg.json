@@ -9,6 +9,18 @@
     "harfbuzz",
     "icu",
     "ms-gsl",
-    "boost-container-hash"
+    "boost-container-hash",
+    {
+      "name": "ffmpeg",
+      "default-features": false,
+      "features": [
+        "avcodec",
+        "avformat",
+        "swscale",
+        "swresample",
+        "dav1d",
+        "zlib"
+      ]
+    }
   ]
 }

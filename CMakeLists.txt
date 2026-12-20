@@ -35,6 +35,7 @@ find_package(Freetype REQUIRED)
 find_package(harfbuzz CONFIG REQUIRED)
 find_package(ICU REQUIRED COMPONENTS uc data)
 find_package(Microsoft.GSL CONFIG REQUIRED)
+find_package(FFMPEG REQUIRED COMPONENTS avcodec avformat avutil swscale swresample)
 find_path(STB_INCLUDE stb_image.h REQUIRED)
 find_path(BOOST_INCLUDE boost/container_hash/hash.hpp REQUIRED)
 find_program(MATC matc HINTS "${FILAMENT_ROOT}/bin" REQUIRED)
@@ -159,6 +160,7 @@ add_executable(epsydo
     src/folder_watcher.cpp
     src/image_io.cpp
     src/install.cpp
+    src/media_decode.cpp
     src/metadata.cpp
     src/modal_dialog.cpp
     src/settings.cpp
@@ -170,12 +172,13 @@ add_executable(epsydo
 )
 target_compile_features(epsydo PRIVATE cxx_std_20)
 target_include_directories(epsydo PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
-target_include_directories(epsydo SYSTEM PRIVATE "${FILAMENT_ROOT}/include" "${STB_INCLUDE}")
+target_include_directories(epsydo SYSTEM PRIVATE "${FILAMENT_ROOT}/include" "${STB_INCLUDE}" ${FFMPEG_INCLUDE_DIRS})
 target_link_libraries(epsydo PRIVATE
     glfw
     WebP::webp
     WebP::webpdemux
     cobbletext
+    ${FFMPEG_LIBRARIES}
     filament
     backend
     filabridge
@@ -206,6 +209,12 @@ if(WIN32)
         advapi32
         dwmapi
         winmm
+        secur32
+        mfplat
+        mfuuid
+        strmiids
+        psapi
+        ws2_32
     )
     target_link_options(epsydo PRIVATE /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup)
     if(MSVC)

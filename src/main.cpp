@@ -32,6 +32,7 @@
 #include "folder_watcher.h"
 #include "image_io.h"
 #include "install.h"
+#include "media_decode.h"
 #include "metadata.h"
 #include "modal_dialog.h"
 #include "platform.h"
@@ -1500,7 +1501,7 @@ struct ViewerApp {
     std::chrono::steady_clock::time_point lastClickTime{};
 
     // Silent hover-to-play video preview state in Explorer grid.
-    platform::VideoPreviewStream videoPreviewStream;
+    media::VideoPreviewStream videoPreviewStream;
     std::vector<uint8_t> videoPreviewFrameScratch;
     bool videoPreviewPending = false;
     bool videoPreviewActive = false;
@@ -2784,40 +2785,11 @@ struct ViewerApp {
                     curY += hRounded + gap;
                 };
 
-                // 1. Folders flow in justified rows at the top matching the exact full-width scaling of images/videos.
-                const size_t dirEnd = std::min(thumbDirCount, n);
-                if (dirEnd > 0) {
-                    const size_t dirCols = std::max<size_t>(
-                            1u, static_cast<size_t>(std::lround((usableW + gap) / (targetH + gap))));
-                    const float availFullW = std::max(48.0f, usableW - static_cast<float>(dirCols - 1) * gap);
-                    const float fullDirRowH = std::clamp(
-                            availFullW / static_cast<float>(dirCols),
-                            targetH * 0.65f, targetH * 1.48f);
-                    for (size_t s = 0; s < dirEnd; s += dirCols) {
-                        const size_t rowEnd = std::min(dirEnd, s + dirCols);
-                        const size_t count = rowEnd - s;
-                        if (count == dirCols) {
-                            emitRow(s, rowEnd, fullDirRowH, /*justifyToEdge=*/true);
-                        } else {
-                            const float naturalW = static_cast<float>(count) * fullDirRowH +
-                                    static_cast<float>(count - 1) * gap;
-                            if (naturalW >= usableW * 0.82f) {
-                                const float availW = std::max(48.0f, usableW - static_cast<float>(count - 1) * gap);
-                                const float exactH = std::clamp(
-                                        availW / static_cast<float>(count),
-                                        targetH * 0.72f, targetH * 1.25f);
-                                emitRow(s, rowEnd, exactH, /*justifyToEdge=*/true);
-                            } else {
-                                emitRow(s, rowEnd, fullDirRowH, /*justifyToEdge=*/false);
-                            }
-                        }
-                    }
-                }
-
-                // 2. Files flow into Google Photos-style justified rows preserving exact aspect ratios.
-                size_t rowStart = dirEnd;
+                // Folders and files flow together continuously in Google Photos-style justified rows
+                // (folders first at 1:1 aspect ratio, followed immediately by files with no blank gap).
+                size_t rowStart = 0;
                 float sumAr = 0.0f;
-                for (size_t i = dirEnd; i < n; i++) {
+                for (size_t i = 0; i < n; i++) {
                     const float ar = (i < thumbAspectRatios.size()) ? thumbAspectRatios[i] : 1.0f;
                     sumAr += ar;
                     const size_t count = i - rowStart + 1;

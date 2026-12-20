@@ -291,34 +291,6 @@ struct AudioPcmData {
     std::vector<float> samples;  // interleaved float32 samples in [-1, 1]
 };
 
-bool extractVideoThumbnailPng(
-        const std::filesystem::path& videoPath, const std::filesystem::path& outPngPath, int maxDim);
-AudioPcmData extractAudioPcm(
-        const std::filesystem::path& audioPath,
-        double maxSeconds = 8.0,
-        int targetSampleRate = 22050,
-        int timeoutMs = 5000,
-        const std::function<bool()>& isCancelled = {});
-
-// Streams silent decoded RGBA video frames from an external decoder (ffmpeg) on a background
-// thread for hover-to-play video thumbnails.
-class VideoPreviewStream {
-public:
-    VideoPreviewStream();
-    ~VideoPreviewStream();
-
-    VideoPreviewStream(const VideoPreviewStream&) = delete;
-    VideoPreviewStream& operator=(const VideoPreviewStream&) = delete;
-
-    bool start(const std::filesystem::path& videoPath, int frameWidth, int frameHeight, int fps = 24);
-    void stop();
-    bool isRunning() const;
-    bool takeLatestFrame(std::vector<uint8_t>& outRgba, int& outWidth, int& outHeight);
-
-private:
-    struct Impl;
-    std::unique_ptr<Impl> impl_;
-};
 std::vector<NavNode> loadRootNavNodes();
 std::vector<NavNode> loadChildNavNodes(const NavNode& parent);
 bool activateVirtualNavNode(const NavNode& node);

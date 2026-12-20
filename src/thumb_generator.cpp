@@ -2,6 +2,7 @@
 
 #include "folder_index.h"
 #include "image_io.h"
+#include "media_decode.h"
 #include "platform.h"
 
 #include <algorithm>
@@ -547,7 +548,7 @@ std::vector<MiniThumb> collectFolderMiniThumbs(
     }
     if (cancelled() || out.size() >= kMaxThumbs) return out;
 
-    // Pass 3: videos (instant Shell cache check first, then ffmpeg fallback + disk cache).
+    // Pass 3: videos (instant Shell cache check first, then in-process libav fallback + disk cache).
     for (const auto& vidPath : uncachedVideos) {
         if (cancelled() || out.size() >= kMaxThumbs) break;
         platform::ShellThumbResult sres = platform::extractFileThumbnailRgbaEx(
@@ -558,10 +559,12 @@ std::vector<MiniThumb> collectFolderMiniThumbs(
             continue;
         }
         if (cancelled()) break;
-        const std::filesystem::path vidCache = ThumbGenerator::cachePathFor(vidPath);
-        if (platform::extractVideoThumbnailPng(vidPath, vidCache, ThumbGenerator::MAX_THUMB_DIM)) {
-            LoadedImage gen = decodeImageFile(vidCache);
-            pushLoadedImage(gen);
+        platform::RgbaBitmap vidBmp = media::extractVideoThumbnailRgba(
+                vidPath, ThumbGenerator::MAX_THUMB_DIM, /*timeoutMs=*/5000, isCancelled);
+        if (!cancelled() && !vidBmp.rgba.empty() && vidBmp.width > 0 && vidBmp.height > 0) {
+            const std::filesystem::path vidCache = ThumbGenerator::cachePathFor(vidPath);
+            writePngFileAtomic(vidCache, vidBmp.rgba.data(), vidBmp.width, vidBmp.height);
+            out.push_back({vidBmp.width, vidBmp.height, std::move(vidBmp.rgba)});
         }
     }
     if (cancelled() || out.size() >= kMaxThumbs) return out;
@@ -579,7 +582,7 @@ std::vector<MiniThumb> collectFolderMiniThumbs(
     // Pass 5: Audio files (2s Fourier sine-wave waveform + disk cache).
     for (const auto& audPath : uncachedAudios) {
         if (cancelled() || out.size() >= kMaxThumbs) break;
-        const platform::AudioPcmData pcm = platform::extractAudioPcm(
+        const platform::AudioPcmData pcm = media::extractAudioPcm(
                 audPath, /*maxSeconds=*/3.0, /*targetSampleRate=*/16000, /*timeoutMs=*/4000, isCancelled);
         if (cancelled()) break;
         if (!pcm.samples.empty()) {
@@ -1469,7 +1472,7 @@ CompletedThumb ThumbGenerator::generate(
             return result;
         }
 
-        // --- 3. Videos: disk cache -> instant Shell cache check -> parallel ffmpeg -> icon fallback ---
+        // --- 3. Videos: disk cache -> instant Shell cache check -> in-process libav -> icon fallback ---
         if (isVideo) {
             const std::filesystem::path videoThumbPath = cachePathFor(sourcePath);
             if (loadCachedPng(videoThumbPath)) return result;
@@ -1488,9 +1491,13 @@ CompletedThumb ThumbGenerator::generate(
                 return result;
             }
 
-            if (!cancelled() &&
-                platform::extractVideoThumbnailPng(sourcePath, videoThumbPath, MAX_THUMB_DIM)) {
-                if (loadCachedPng(videoThumbPath)) return result;
+            if (!cancelled()) {
+                platform::RgbaBitmap vidBmp = media::extractVideoThumbnailRgba(
+                        sourcePath, MAX_THUMB_DIM, /*timeoutMs=*/6000, isCancelled);
+                if (!cancelled() && applyRgbaBitmap(vidBmp, true)) {
+                    writePngFileAtomic(videoThumbPath, result.rgba.data(), result.width, result.height);
+                    return result;
+                }
             }
 
             if (cancelled()) return result;
@@ -1508,7 +1515,7 @@ CompletedThumb ThumbGenerator::generate(
             if (loadCachedPng(audioThumbPath, /*fullFrame=*/false)) return result;
             if (cancelled()) return result;
 
-            const platform::AudioPcmData pcm = platform::extractAudioPcm(
+            const platform::AudioPcmData pcm = media::extractAudioPcm(
                     sourcePath, /*maxSeconds=*/3.0, /*targetSampleRate=*/16000, /*timeoutMs=*/5000, isCancelled);
             if (cancelled()) return result;
 
