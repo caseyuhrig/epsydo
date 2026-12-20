@@ -23,7 +23,6 @@ public:
 
     std::vector<std::filesystem::path> entries() const { return ordered_; }
     bool empty() const { return ordered_.empty(); }
-    size_t size() const { return ordered_.size(); }
 
 private:
     std::vector<std::filesystem::path> ordered_;

@@ -1,0 +1,44 @@
+#pragma once
+
+#include "ui_font.h"
+
+#include <cstddef>
+#include <string>
+
+// Steps backward/forward by one UTF-8 codepoint boundary in s.
+size_t prevUtf8Char(const std::string& s, size_t idx);
+size_t nextUtf8Char(const std::string& s, size_t idx);
+
+// Reusable single-line UTF-8 text input state (caret, selection, editing, horizontal scroll, hit-testing).
+struct UiTextInput {
+    std::string text;
+    size_t caretByte = 0;       // Byte index in text (UTF-8 boundary)
+    size_t selAnchorByte = 0;   // Byte index of selection anchor
+
+    bool hasSelection() const { return selAnchorByte != caretByte; }
+    size_t selMin() const { return selAnchorByte < caretByte ? selAnchorByte : caretByte; }
+    size_t selMax() const { return selAnchorByte > caretByte ? selAnchorByte : caretByte; }
+    std::string selectedText() const;
+
+    void selectAll();
+    void clearSelectionTo(size_t bytePos);
+    bool deleteSelection();
+    bool insertUtf8(const std::string& utf8);
+    bool backspace();
+    bool deleteForward();
+    void moveCaretLeft(bool shift);
+    void moveCaretRight(bool shift);
+    void moveCaretHome(bool shift);
+    void moveCaretEnd(bool shift);
+
+    // Computes horizontal scroll offset so the caret stays visible within contentWidthPx.
+    float computeScrollX(
+            UiFontAtlas& font, UiFontSize fontSize,
+            float contentWidthPx, float caretMarginPx) const;
+
+    // Maps an X pixel coordinate relative to textStartX to the nearest UTF-8 byte boundary.
+    size_t byteIndexForX(
+            UiFontAtlas& font, UiFontSize fontSize,
+            float textStartX, float contentWidthPx,
+            float caretMarginPx, float clientX) const;
+};

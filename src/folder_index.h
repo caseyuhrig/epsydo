@@ -90,7 +90,7 @@ public:
     // Wakes any waiters and stops background scanning cleanly before shutdown.
     void stop();
 
-    // Checks whether the filename has a supported stb_image extension.
+    // Checks whether the filename has a supported image extension (forwards to file_utils::isImagePath).
     static bool isSupportedImageExtension(const std::filesystem::path& filePath);
 
 private:

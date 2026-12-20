@@ -1,6 +1,10 @@
 #include "media_decode.h"
 
+#include "audio_waveform.h"
+#include "file_utils.h"
+
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -48,11 +52,6 @@ void ensureAvLogQuiet() {
     });
 }
 
-std::string utf8FromPath(const std::filesystem::path& path) {
-    const std::u8string u8 = path.u8string();
-    return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
-}
-
 std::filesystem::path normalizeLocalPath(const std::filesystem::path& path) {
     if (path.empty()) return {};
     if (path.is_absolute()) return path.lexically_normal();
@@ -83,18 +82,18 @@ bool isReadableLocalFile(const std::filesystem::path& fullPath) {
 }
 
 std::string makeFileProtocolUrl(const std::filesystem::path& fullPath) {
-    return "file:" + utf8FromPath(fullPath);
+    return "file:" + file_utils::utf8FromPath(fullPath);
 }
 
 struct InterruptState {
     std::chrono::steady_clock::time_point deadline{};
     bool hasDeadline = false;
-    const std::function<bool()>* isCancelled = nullptr;
+    std::function<bool()> isCancelled;
     const std::atomic<bool>* stopFlag = nullptr;
 
     bool shouldAbort() const {
         if (stopFlag != nullptr && stopFlag->load(std::memory_order_acquire)) return true;
-        if (isCancelled != nullptr && *isCancelled && (*isCancelled)()) return true;
+        if (isCancelled && isCancelled()) return true;
         if (hasDeadline && std::chrono::steady_clock::now() >= deadline) return true;
         return false;
     }
@@ -107,6 +106,9 @@ int avInterruptCallback(void* opaque) {
 
 struct FormatGuard {
     AVFormatContext* ctx = nullptr;
+    FormatGuard() = default;
+    FormatGuard(const FormatGuard&) = delete;
+    FormatGuard& operator=(const FormatGuard&) = delete;
     ~FormatGuard() {
         if (ctx != nullptr) {
             avformat_close_input(&ctx);
@@ -116,6 +118,9 @@ struct FormatGuard {
 
 struct CodecGuard {
     AVCodecContext* ctx = nullptr;
+    CodecGuard() = default;
+    CodecGuard(const CodecGuard&) = delete;
+    CodecGuard& operator=(const CodecGuard&) = delete;
     ~CodecGuard() {
         if (ctx != nullptr) {
             avcodec_free_context(&ctx);
@@ -126,6 +131,8 @@ struct CodecGuard {
 struct FrameGuard {
     AVFrame* frame = nullptr;
     FrameGuard() : frame(av_frame_alloc()) {}
+    FrameGuard(const FrameGuard&) = delete;
+    FrameGuard& operator=(const FrameGuard&) = delete;
     ~FrameGuard() {
         if (frame != nullptr) {
             av_frame_free(&frame);
@@ -136,6 +143,8 @@ struct FrameGuard {
 struct PacketGuard {
     AVPacket* pkt = nullptr;
     PacketGuard() : pkt(av_packet_alloc()) {}
+    PacketGuard(const PacketGuard&) = delete;
+    PacketGuard& operator=(const PacketGuard&) = delete;
     ~PacketGuard() {
         if (pkt != nullptr) {
             av_packet_free(&pkt);
@@ -145,6 +154,9 @@ struct PacketGuard {
 
 struct SwsGuard {
     SwsContext* ctx = nullptr;
+    SwsGuard() = default;
+    SwsGuard(const SwsGuard&) = delete;
+    SwsGuard& operator=(const SwsGuard&) = delete;
     ~SwsGuard() {
         if (ctx != nullptr) {
             sws_freeContext(ctx);
@@ -154,12 +166,64 @@ struct SwsGuard {
 
 struct SwrGuard {
     SwrContext* ctx = nullptr;
+    SwrGuard() = default;
+    SwrGuard(const SwrGuard&) = delete;
+    SwrGuard& operator=(const SwrGuard&) = delete;
     ~SwrGuard() {
         if (ctx != nullptr) {
             swr_free(&ctx);
         }
     }
 };
+
+struct ChannelLayoutGuard {
+    AVChannelLayout layout{};
+    ChannelLayoutGuard() = default;
+    ChannelLayoutGuard(const ChannelLayoutGuard&) = delete;
+    ChannelLayoutGuard& operator=(const ChannelLayoutGuard&) = delete;
+    ~ChannelLayoutGuard() {
+        av_channel_layout_uninit(&layout);
+    }
+};
+
+#ifdef _WIN32
+struct UniqueWinHandle {
+    HANDLE handle = nullptr;
+
+    UniqueWinHandle() = default;
+    explicit UniqueWinHandle(HANDLE h) noexcept : handle(h) {}
+    UniqueWinHandle(const UniqueWinHandle&) = delete;
+    UniqueWinHandle& operator=(const UniqueWinHandle&) = delete;
+    UniqueWinHandle(UniqueWinHandle&& other) noexcept : handle(other.release()) {}
+    UniqueWinHandle& operator=(UniqueWinHandle&& other) noexcept {
+        if (this != &other) {
+            reset(other.release());
+        }
+        return *this;
+    }
+    ~UniqueWinHandle() {
+        reset();
+    }
+
+    HANDLE get() const noexcept { return handle; }
+    explicit operator bool() const noexcept {
+        return handle != nullptr && handle != INVALID_HANDLE_VALUE;
+    }
+
+    HANDLE release() noexcept {
+        HANDLE h = handle;
+        handle = nullptr;
+        return h;
+    }
+
+    void reset(HANDLE h = nullptr) noexcept {
+        if (handle != nullptr && handle != INVALID_HANDLE_VALUE) {
+            CloseHandle(handle);
+        }
+        handle = h;
+    }
+};
+#endif
 
 // Finds the best real video stream, avoiding embedded cover-art streams when a real video stream exists.
 int findBestVideoStreamIndex(AVFormatContext* fmtCtx) {
@@ -383,6 +447,207 @@ bool openInputWithInterrupt(
     return !interrupt.shouldAbort();
 }
 
+// Non-copyable RAII helper consolidating FFmpeg input open, stream selection, decoder open,
+// and discarding of non-selected streams.
+struct AvDecoderSession {
+    // Declared before fmt so interrupt_callback.opaque remains valid until after avformat_close_input.
+    InterruptState interrupt;
+    FormatGuard fmt;
+    CodecGuard codec;
+    AVStream* stream = nullptr;
+    int streamIndex = -1;
+
+    AvDecoderSession() = default;
+    AvDecoderSession(const AvDecoderSession&) = delete;
+    AvDecoderSession& operator=(const AvDecoderSession&) = delete;
+    AvDecoderSession(AvDecoderSession&&) = delete;
+    AvDecoderSession& operator=(AvDecoderSession&&) = delete;
+
+    bool open(
+            const std::filesystem::path& path,
+            const AVMediaType mediaType,
+            const int timeoutMs = 0,
+            const std::function<bool()>& isCancelled = {},
+            const int threadCount = 1,
+            const std::atomic<bool>* stopFlag = nullptr) {
+        close();
+
+        interrupt = InterruptState{};
+        if (timeoutMs > 0) {
+            interrupt.hasDeadline = true;
+            interrupt.deadline = std::chrono::steady_clock::now() +
+                    std::chrono::milliseconds(std::clamp(timeoutMs, 500, 30000));
+        }
+        interrupt.isCancelled = isCancelled;
+        interrupt.stopFlag = stopFlag;
+
+        if (interrupt.shouldAbort()) {
+            return false;
+        }
+
+        const int64_t probeSizeBytes = (mediaType == AVMEDIA_TYPE_VIDEO)
+                ? (2 * 1024 * 1024)
+                : (1024 * 1024);
+        if (!openInputWithInterrupt(fmt, makeFileProtocolUrl(path), interrupt, 2 * AV_TIME_BASE, probeSizeBytes)) {
+            close();
+            return false;
+        }
+
+        const int idx = (mediaType == AVMEDIA_TYPE_VIDEO)
+                ? findBestVideoStreamIndex(fmt.ctx)
+                : av_find_best_stream(fmt.ctx, mediaType, -1, -1, nullptr, 0);
+        if (idx < 0) {
+            close();
+            return false;
+        }
+
+        AVStream* st = fmt.ctx->streams[idx];
+        if (st == nullptr || st->codecpar == nullptr) {
+            close();
+            return false;
+        }
+
+        const AVCodec* decoder = avcodec_find_decoder(st->codecpar->codec_id);
+        if (decoder == nullptr) {
+            const char* kindLabel = (mediaType == AVMEDIA_TYPE_VIDEO) ? "video" : "audio";
+            std::fprintf(stderr, "epsydo: unsupported %s codec '%s' in %s\n",
+                    kindLabel,
+                    avcodec_get_name(st->codecpar->codec_id),
+                    file_utils::utf8FromPath(path).c_str());
+            close();
+            return false;
+        }
+
+        codec.ctx = avcodec_alloc_context3(decoder);
+        if (codec.ctx == nullptr ||
+            avcodec_parameters_to_context(codec.ctx, st->codecpar) < 0) {
+            close();
+            return false;
+        }
+        codec.ctx->thread_count = std::max(1, threadCount);
+        if (mediaType == AVMEDIA_TYPE_VIDEO) {
+            codec.ctx->flags2 |= AV_CODEC_FLAG2_FAST;
+        }
+        if (avcodec_open2(codec.ctx, decoder, nullptr) < 0) {
+            close();
+            return false;
+        }
+
+        // Disable non-selected streams so av_read_frame skips unnecessary demuxing.
+        for (unsigned int i = 0; i < fmt.ctx->nb_streams; i++) {
+            if (static_cast<int>(i) != idx && fmt.ctx->streams[i] != nullptr) {
+                fmt.ctx->streams[i]->discard = AVDISCARD_ALL;
+            }
+        }
+
+        stream = st;
+        streamIndex = idx;
+        return true;
+    }
+
+    void close() {
+        stream = nullptr;
+        streamIndex = -1;
+        if (codec.ctx != nullptr) {
+            avcodec_free_context(&codec.ctx);
+        }
+        if (fmt.ctx != nullptr) {
+            avformat_close_input(&fmt.ctx);
+        }
+    }
+
+    bool shouldAbort() const {
+        return interrupt.shouldAbort();
+    }
+};
+
+// Shared synchronization, pacing, and single-slot RGBA frame mailbox for preview streams.
+struct PreviewMailbox {
+    std::mutex paceMutex;
+    std::condition_variable paceCv;
+    std::atomic<bool> stopRequested{false};
+    std::atomic<bool> running{false};
+
+    std::mutex frameMutex;
+    std::vector<uint8_t> latestFrame;
+    int frameW = 0;
+    int frameH = 0;
+    bool hasNewFrame = false;
+
+    void resetForStart() {
+        stopRequested.store(false, std::memory_order_release);
+        running.store(true, std::memory_order_release);
+    }
+
+    void markStopped() {
+        running.store(false, std::memory_order_release);
+    }
+
+    bool isStopRequested() const {
+        return stopRequested.load(std::memory_order_acquire);
+    }
+
+    bool isRunning() const {
+        return running.load(std::memory_order_acquire);
+    }
+
+    void requestStop() {
+        {
+            const std::lock_guard<std::mutex> lock(paceMutex);
+            stopRequested.store(true, std::memory_order_release);
+        }
+        paceCv.notify_all();
+    }
+
+    void clearFrame() {
+        const std::lock_guard<std::mutex> lock(frameMutex);
+        latestFrame.clear();
+        latestFrame.shrink_to_fit();
+        frameW = 0;
+        frameH = 0;
+        hasNewFrame = false;
+    }
+
+    void publishFrame(const uint8_t* rgba, const size_t bytes, const int width, const int height) {
+        const std::lock_guard<std::mutex> lock(frameMutex);
+        if (latestFrame.size() != bytes) {
+            latestFrame.resize(bytes);
+        }
+        if (bytes > 0) {
+            std::memcpy(latestFrame.data(), rgba, bytes);
+        }
+        frameW = width;
+        frameH = height;
+        hasNewFrame = true;
+    }
+
+    bool takeLatestFrame(std::vector<uint8_t>& outRgba, int& outW, int& outH) {
+        const std::lock_guard<std::mutex> lock(frameMutex);
+        if (!hasNewFrame || latestFrame.empty() || frameW <= 0 || frameH <= 0) {
+            return false;
+        }
+        outRgba.swap(latestFrame);
+        outW = frameW;
+        outH = frameH;
+        hasNewFrame = false;
+        return true;
+    }
+
+    bool waitPacedUntil(const std::chrono::steady_clock::time_point target) {
+        if (std::chrono::steady_clock::now() < target) {
+            std::unique_lock<std::mutex> lk(paceMutex);
+            paceCv.wait_until(lk, target, [this]() {
+                return stopRequested.load(std::memory_order_acquire);
+            });
+        }
+        return !stopRequested.load(std::memory_order_acquire);
+    }
+
+    bool waitPacedFor(const std::chrono::steady_clock::duration dur) {
+        return waitPacedUntil(std::chrono::steady_clock::now() + dur);
+    }
+};
+
 }  // namespace
 
 platform::RgbaBitmap extractVideoThumbnailRgba(
@@ -400,41 +665,14 @@ platform::RgbaBitmap extractVideoThumbnailRgba(
         if (!isReadableLocalFile(fullVideo)) return out;
 
         const int clampedDim = std::clamp(maxDim, 64, 1024);
-        InterruptState interrupt;
-        interrupt.hasDeadline = true;
-        interrupt.deadline = std::chrono::steady_clock::now() +
-                std::chrono::milliseconds(std::clamp(timeoutMs, 500, 30000));
-        interrupt.isCancelled = &isCancelled;
-
-        FormatGuard fmt;
-        if (!openInputWithInterrupt(fmt, makeFileProtocolUrl(fullVideo), interrupt, 2 * AV_TIME_BASE, 2 * 1024 * 1024)) {
+        AvDecoderSession session;
+        if (!session.open(
+                fullVideo,
+                AVMEDIA_TYPE_VIDEO,
+                std::clamp(timeoutMs, 500, 30000),
+                isCancelled,
+                /*threadCount=*/2)) {
             return out;
-        }
-
-        const int videoIdx = findBestVideoStreamIndex(fmt.ctx);
-        if (videoIdx < 0) return out;
-
-        AVStream* stream = fmt.ctx->streams[videoIdx];
-        const AVCodec* decoder = avcodec_find_decoder(stream->codecpar->codec_id);
-        if (decoder == nullptr) {
-            std::fprintf(stderr, "epsydo: unsupported video codec '%s' in %s\n",
-                    avcodec_get_name(stream->codecpar->codec_id), utf8FromPath(fullVideo).c_str());
-            return out;
-        }
-
-        CodecGuard codec;
-        codec.ctx = avcodec_alloc_context3(decoder);
-        if (codec.ctx == nullptr) return out;
-        if (avcodec_parameters_to_context(codec.ctx, stream->codecpar) < 0) return out;
-        codec.ctx->thread_count = 2;
-        codec.ctx->flags2 |= AV_CODEC_FLAG2_FAST;
-        if (avcodec_open2(codec.ctx, decoder, nullptr) < 0) return out;
-
-        // Disable non-video streams so av_read_frame skips unnecessary demuxing.
-        for (unsigned int i = 0; i < fmt.ctx->nb_streams; i++) {
-            if (static_cast<int>(i) != videoIdx && fmt.ctx->streams[i] != nullptr) {
-                fmt.ctx->streams[i]->discard = AVDISCARD_ALL;
-            }
         }
 
         PacketGuard pkt;
@@ -443,56 +681,56 @@ platform::RgbaBitmap extractVideoThumbnailRgba(
 
         auto decodeOneFrame = [&](const int maxPackets) -> bool {
             int packetsRead = 0;
-            while (packetsRead < maxPackets && !interrupt.shouldAbort()) {
-                const int r = av_read_frame(fmt.ctx, pkt.pkt);
+            while (packetsRead < maxPackets && !session.shouldAbort()) {
+                const int r = av_read_frame(session.fmt.ctx, pkt.pkt);
                 if (r < 0) break;
-                if (pkt.pkt->stream_index != videoIdx) {
+                if (pkt.pkt->stream_index != session.streamIndex) {
                     av_packet_unref(pkt.pkt);
                     continue;
                 }
                 packetsRead++;
-                const int sendRes = avcodec_send_packet(codec.ctx, pkt.pkt);
+                const int sendRes = avcodec_send_packet(session.codec.ctx, pkt.pkt);
                 av_packet_unref(pkt.pkt);
                 if (sendRes < 0 && sendRes != AVERROR(EAGAIN)) {
                     continue;
                 }
-                const int recvRes = avcodec_receive_frame(codec.ctx, frame.frame);
+                const int recvRes = avcodec_receive_frame(session.codec.ctx, frame.frame);
                 if (recvRes == 0 && frame.frame->width > 0 && frame.frame->height > 0) {
                     return true;
                 }
             }
-            if (interrupt.shouldAbort()) return false;
+            if (session.shouldAbort()) return false;
             // Flush decoder in case a short clip buffered its only frame.
-            avcodec_send_packet(codec.ctx, nullptr);
-            return avcodec_receive_frame(codec.ctx, frame.frame) == 0 &&
+            avcodec_send_packet(session.codec.ctx, nullptr);
+            return avcodec_receive_frame(session.codec.ctx, frame.frame) == 0 &&
                    frame.frame->width > 0 && frame.frame->height > 0;
         };
 
         bool gotFrame = false;
         // Seek to ~1.0s (or 25% into very short clips) so thumbnails skip initial black fade-ins.
         int64_t seekTargetUs = AV_TIME_BASE;
-        if (fmt.ctx->duration > 0 && fmt.ctx->duration < 4 * AV_TIME_BASE) {
-            seekTargetUs = fmt.ctx->duration / 4;
+        if (session.fmt.ctx->duration > 0 && session.fmt.ctx->duration < 4 * AV_TIME_BASE) {
+            seekTargetUs = session.fmt.ctx->duration / 4;
         }
         if (seekTargetUs > 0) {
-            const int64_t startTs = (fmt.ctx->start_time != AV_NOPTS_VALUE) ? fmt.ctx->start_time : 0;
-            if (av_seek_frame(fmt.ctx, -1, startTs + seekTargetUs, AVSEEK_FLAG_BACKWARD) >= 0) {
-                avcodec_flush_buffers(codec.ctx);
+            const int64_t startTs = (session.fmt.ctx->start_time != AV_NOPTS_VALUE) ? session.fmt.ctx->start_time : 0;
+            if (av_seek_frame(session.fmt.ctx, -1, startTs + seekTargetUs, AVSEEK_FLAG_BACKWARD) >= 0) {
+                avcodec_flush_buffers(session.codec.ctx);
                 gotFrame = decodeOneFrame(120);
             }
         }
-        if (!gotFrame && !interrupt.shouldAbort()) {
-            const int64_t startTs = (fmt.ctx->start_time != AV_NOPTS_VALUE) ? fmt.ctx->start_time : 0;
-            av_seek_frame(fmt.ctx, -1, startTs, AVSEEK_FLAG_BACKWARD);
-            avcodec_flush_buffers(codec.ctx);
+        if (!gotFrame && !session.shouldAbort()) {
+            const int64_t startTs = (session.fmt.ctx->start_time != AV_NOPTS_VALUE) ? session.fmt.ctx->start_time : 0;
+            av_seek_frame(session.fmt.ctx, -1, startTs, AVSEEK_FLAG_BACKWARD);
+            avcodec_flush_buffers(session.codec.ctx);
             gotFrame = decodeOneFrame(120);
         }
-        if (!gotFrame || interrupt.shouldAbort()) return out;
+        if (!gotFrame || session.shouldAbort()) return out;
 
-        const int cwDeg = getClockwiseRotationDegrees(stream, frame.frame);
+        const int cwDeg = getClockwiseRotationDegrees(session.stream, frame.frame);
         const AVRational sar = (frame.frame->sample_aspect_ratio.num > 0 && frame.frame->sample_aspect_ratio.den > 0)
                 ? frame.frame->sample_aspect_ratio
-                : stream->sample_aspect_ratio;
+                : session.stream->sample_aspect_ratio;
         int scaledW = 0, scaledH = 0;
         computeFitDims(frame.frame->width, frame.frame->height, sar, clampedDim, clampedDim, false, scaledW, scaledH);
 
@@ -523,13 +761,13 @@ platform::RgbaBitmap extractVideoThumbnailRgba(
     }
 }
 
-platform::AudioPcmData extractAudioPcm(
+AudioPcmData extractAudioPcm(
         const std::filesystem::path& audioPath,
         const double maxSeconds,
         const int targetSampleRate,
         const int timeoutMs,
         const std::function<bool()>& isCancelled) {
-    platform::AudioPcmData out;
+    AudioPcmData out;
     try {
         if (audioPath.empty() || maxSeconds <= 0.0 || targetSampleRate < 8000) return out;
         if (isCancelled && isCancelled()) return out;
@@ -542,61 +780,35 @@ platform::AudioPcmData extractAudioPcm(
         const double clampedSec = std::clamp(maxSeconds, 1.0, 20.0);
         const size_t maxFrames = static_cast<size_t>(std::ceil(clampedSec * static_cast<double>(sr)));
 
-        InterruptState interrupt;
-        interrupt.hasDeadline = true;
-        interrupt.deadline = std::chrono::steady_clock::now() +
-                std::chrono::milliseconds(std::clamp(timeoutMs, 500, 30000));
-        interrupt.isCancelled = &isCancelled;
-
-        FormatGuard fmt;
-        if (!openInputWithInterrupt(fmt, makeFileProtocolUrl(fullAudio), interrupt, 2 * AV_TIME_BASE, 1024 * 1024)) {
+        AvDecoderSession session;
+        if (!session.open(
+                fullAudio,
+                AVMEDIA_TYPE_AUDIO,
+                std::clamp(timeoutMs, 500, 30000),
+                isCancelled,
+                /*threadCount=*/1)) {
             return out;
-        }
-
-        const int audioIdx = av_find_best_stream(fmt.ctx, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
-        if (audioIdx < 0) return out;
-
-        AVStream* stream = fmt.ctx->streams[audioIdx];
-        const AVCodec* decoder = avcodec_find_decoder(stream->codecpar->codec_id);
-        if (decoder == nullptr) {
-            std::fprintf(stderr, "epsydo: unsupported audio codec '%s' in %s\n",
-                    avcodec_get_name(stream->codecpar->codec_id), utf8FromPath(fullAudio).c_str());
-            return out;
-        }
-
-        CodecGuard codec;
-        codec.ctx = avcodec_alloc_context3(decoder);
-        if (codec.ctx == nullptr) return out;
-        if (avcodec_parameters_to_context(codec.ctx, stream->codecpar) < 0) return out;
-        codec.ctx->thread_count = 1;
-        if (avcodec_open2(codec.ctx, decoder, nullptr) < 0) return out;
-
-        for (unsigned int i = 0; i < fmt.ctx->nb_streams; i++) {
-            if (static_cast<int>(i) != audioIdx && fmt.ctx->streams[i] != nullptr) {
-                fmt.ctx->streams[i]->discard = AVDISCARD_ALL;
-            }
         }
 
         constexpr int kMaxExtractChannels = 16;
-        const int inRate = (codec.ctx->sample_rate > 0) ? codec.ctx->sample_rate : sr;
-        const int inCh = std::max(1, codec.ctx->ch_layout.nb_channels);
+        const int inRate = (session.codec.ctx->sample_rate > 0) ? session.codec.ctx->sample_rate : sr;
+        const int inCh = std::max(1, session.codec.ctx->ch_layout.nb_channels);
         const int outCh = std::min(inCh, kMaxExtractChannels);
 
-        AVChannelLayout inLayout{};
-        if (av_channel_layout_check(&codec.ctx->ch_layout) && codec.ctx->ch_layout.nb_channels > 0) {
-            av_channel_layout_copy(&inLayout, &codec.ctx->ch_layout);
+        ChannelLayoutGuard inLayout;
+        if (av_channel_layout_check(&session.codec.ctx->ch_layout) && session.codec.ctx->ch_layout.nb_channels > 0) {
+            av_channel_layout_copy(&inLayout.layout, &session.codec.ctx->ch_layout);
         } else {
-            av_channel_layout_default(&inLayout, inCh);
+            av_channel_layout_default(&inLayout.layout, inCh);
         }
 
         // Resample 1-to-1 preserving every discrete channel without downmixing (handles 5.1, 7.1, 7.1.4, etc.).
         SwrGuard swr;
         const int swrAllocRes = swr_alloc_set_opts2(
                 &swr.ctx,
-                &inLayout, AV_SAMPLE_FMT_FLT, sr,
-                &inLayout, codec.ctx->sample_fmt, inRate,
+                &inLayout.layout, AV_SAMPLE_FMT_FLT, sr,
+                &inLayout.layout, session.codec.ctx->sample_fmt, inRate,
                 0, nullptr);
-        av_channel_layout_uninit(&inLayout);
         if (swrAllocRes < 0 || swr.ctx == nullptr || swr_init(swr.ctx) < 0) {
             return out;
         }
@@ -639,33 +851,33 @@ platform::AudioPcmData extractAudioPcm(
             collectedFrames += take;
         };
 
-        while (collectedFrames < maxFrames && !interrupt.shouldAbort()) {
-            const int r = av_read_frame(fmt.ctx, pkt.pkt);
+        while (collectedFrames < maxFrames && !session.shouldAbort()) {
+            const int r = av_read_frame(session.fmt.ctx, pkt.pkt);
             if (r < 0) break;
-            if (pkt.pkt->stream_index != audioIdx) {
+            if (pkt.pkt->stream_index != session.streamIndex) {
                 av_packet_unref(pkt.pkt);
                 continue;
             }
-            const int sendRes = avcodec_send_packet(codec.ctx, pkt.pkt);
+            const int sendRes = avcodec_send_packet(session.codec.ctx, pkt.pkt);
             av_packet_unref(pkt.pkt);
             if (sendRes < 0 && sendRes != AVERROR(EAGAIN)) continue;
 
-            while (collectedFrames < maxFrames && !interrupt.shouldAbort()) {
-                const int recvRes = avcodec_receive_frame(codec.ctx, frame.frame);
+            while (collectedFrames < maxFrames && !session.shouldAbort()) {
+                const int recvRes = avcodec_receive_frame(session.codec.ctx, frame.frame);
                 if (recvRes != 0) break;
                 appendResampled(const_cast<const uint8_t**>(frame.frame->extended_data), frame.frame->nb_samples);
             }
         }
 
-        if (!interrupt.shouldAbort() && collectedFrames < maxFrames) {
-            avcodec_send_packet(codec.ctx, nullptr);
-            while (collectedFrames < maxFrames && avcodec_receive_frame(codec.ctx, frame.frame) == 0) {
+        if (!session.shouldAbort() && collectedFrames < maxFrames) {
+            avcodec_send_packet(session.codec.ctx, nullptr);
+            while (collectedFrames < maxFrames && avcodec_receive_frame(session.codec.ctx, frame.frame) == 0) {
                 appendResampled(const_cast<const uint8_t**>(frame.frame->extended_data), frame.frame->nb_samples);
             }
             appendResampled(nullptr, 0);
         }
 
-        if (interrupt.shouldAbort() || collectedFrames < 64u) {
+        if (session.shouldAbort() || collectedFrames < 64u) {
             return out;
         }
 
@@ -704,35 +916,19 @@ platform::AudioPcmData extractAudioPcm(
     }
 }
 
+MediaPreviewStream::~MediaPreviewStream() = default;
+
 struct VideoPreviewStream::Impl {
-    std::mutex paceMutex;
-    std::condition_variable paceCv;
-    std::atomic<bool> stopRequested{false};
-    std::atomic<bool> running{false};
-
-    std::mutex frameMutex;
-    std::vector<uint8_t> latestFrame;
-    int frameW = 0;
-    int frameH = 0;
-    bool hasNewFrame = false;
-
+    PreviewMailbox mailbox;
     std::thread worker;
 
     void stop() {
-        stopRequested.store(true, std::memory_order_release);
-        paceCv.notify_all();
+        mailbox.requestStop();
         if (worker.joinable()) {
             worker.join();
         }
-        {
-            const std::lock_guard<std::mutex> lock(frameMutex);
-            latestFrame.clear();
-            latestFrame.shrink_to_fit();
-            frameW = 0;
-            frameH = 0;
-            hasNewFrame = false;
-        }
-        running.store(false, std::memory_order_release);
+        mailbox.clearFrame();
+        mailbox.markStopped();
     }
 
     ~Impl() {
@@ -757,63 +953,30 @@ bool VideoPreviewStream::start(
         const int canvasH = std::clamp(frameHeight & ~1, 16, 512);
         const int targetFps = std::clamp(fps, 5, 30);
 
-        impl_->stopRequested.store(false, std::memory_order_release);
-        impl_->running.store(true, std::memory_order_release);
+        impl_->mailbox.resetForStart();
 
         Impl* implPtr = impl_.get();
-        const std::string url = makeFileProtocolUrl(fullVideo);
 
-        impl_->worker = std::thread([implPtr, url, canvasW, canvasH, targetFps]() {
+        impl_->worker = std::thread([implPtr, fullVideo, canvasW, canvasH, targetFps]() {
 #ifdef _WIN32
             SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
 #endif
             auto finish = [&]() {
-                implPtr->running.store(false, std::memory_order_release);
+                implPtr->mailbox.markStopped();
             };
 
-            InterruptState interrupt;
-            interrupt.stopFlag = &implPtr->stopRequested;
-
-            FormatGuard fmt;
-            if (!openInputWithInterrupt(fmt, url, interrupt, 2 * AV_TIME_BASE, 2 * 1024 * 1024)) {
-                finish();
-                return;
-            }
-
-            const int videoIdx = findBestVideoStreamIndex(fmt.ctx);
-            if (videoIdx < 0) {
-                finish();
-                return;
-            }
-
-            AVStream* stream = fmt.ctx->streams[videoIdx];
-            const AVCodec* decoder = avcodec_find_decoder(stream->codecpar->codec_id);
-            if (decoder == nullptr) {
-                std::fprintf(stderr, "epsydo: unsupported preview video codec '%s' in %s\n",
-                        avcodec_get_name(stream->codecpar->codec_id), url.c_str());
-                finish();
-                return;
-            }
-
-            CodecGuard codec;
-            codec.ctx = avcodec_alloc_context3(decoder);
-            if (codec.ctx == nullptr ||
-                avcodec_parameters_to_context(codec.ctx, stream->codecpar) < 0) {
-                finish();
-                return;
-            }
             const unsigned int hwThreads = std::max(1u, std::thread::hardware_concurrency());
-            codec.ctx->thread_count = static_cast<int>(std::min<unsigned int>(4u, hwThreads));
-            codec.ctx->flags2 |= AV_CODEC_FLAG2_FAST;
-            if (avcodec_open2(codec.ctx, decoder, nullptr) < 0) {
+            const int decodeThreads = static_cast<int>(std::min<unsigned int>(4u, hwThreads));
+            AvDecoderSession session;
+            if (!session.open(
+                    fullVideo,
+                    AVMEDIA_TYPE_VIDEO,
+                    /*timeoutMs=*/0,
+                    /*isCancelled=*/{},
+                    decodeThreads,
+                    &implPtr->mailbox.stopRequested)) {
                 finish();
                 return;
-            }
-
-            for (unsigned int i = 0; i < fmt.ctx->nb_streams; i++) {
-                if (static_cast<int>(i) != videoIdx && fmt.ctx->streams[i] != nullptr) {
-                    fmt.ctx->streams[i]->discard = AVDISCARD_ALL;
-                }
             }
 
             PacketGuard pkt;
@@ -832,9 +995,9 @@ bool VideoPreviewStream::start(
             std::vector<uint8_t> rotBuf;
             std::vector<uint8_t> canvasBuf(canvasBytes);
 
-            const double tb = (stream->time_base.den > 0) ? av_q2d(stream->time_base) : (1.0 / 1000.0);
+            const double tb = (session.stream->time_base.den > 0) ? av_q2d(session.stream->time_base) : (1.0 / 1000.0);
             double defaultFrameStep = 1.0 / static_cast<double>(targetFps);
-            const AVRational avgRate = av_guess_frame_rate(fmt.ctx, stream, nullptr);
+            const AVRational avgRate = av_guess_frame_rate(session.fmt.ctx, session.stream, nullptr);
             if (avgRate.num > 0 && avgRate.den > 0) {
                 const double r = av_q2d(avgRate);
                 if (r >= 1.0 && r <= 240.0) {
@@ -881,11 +1044,11 @@ bool VideoPreviewStream::start(
                     return true;
                 }
 
-                const int cwDeg = getClockwiseRotationDegrees(stream, f);
+                const int cwDeg = getClockwiseRotationDegrees(session.stream, f);
                 const bool swapDims = (cwDeg == 90 || cwDeg == 270);
                 const AVRational sar = (f->sample_aspect_ratio.num > 0 && f->sample_aspect_ratio.den > 0)
                         ? f->sample_aspect_ratio
-                        : stream->sample_aspect_ratio;
+                        : session.stream->sample_aspect_ratio;
                 int fitW = 0, fitH = 0;
                 computeFitDims(
                         f->width, f->height, sar,
@@ -935,51 +1098,38 @@ bool VideoPreviewStream::start(
                                     std::chrono::duration<double>(relSec));
                     const auto now = std::chrono::steady_clock::now();
                     if (now < targetTime) {
-                        std::unique_lock<std::mutex> lk(implPtr->paceMutex);
-                        implPtr->paceCv.wait_until(lk, targetTime, [implPtr]() {
-                            return implPtr->stopRequested.load(std::memory_order_acquire);
-                        });
-                        if (implPtr->stopRequested.load(std::memory_order_acquire)) return false;
+                        if (!implPtr->mailbox.waitPacedUntil(targetTime)) return false;
                     } else if (now > targetTime + std::chrono::milliseconds(300)) {
                         loopWallStart = now - std::chrono::duration_cast<std::chrono::steady_clock::duration>(
                                 std::chrono::duration<double>(relSec));
                     }
                 }
 
-                {
-                    const std::lock_guard<std::mutex> lock(implPtr->frameMutex);
-                    if (implPtr->latestFrame.size() != canvasBytes) {
-                        implPtr->latestFrame.resize(canvasBytes);
-                    }
-                    std::memcpy(implPtr->latestFrame.data(), canvasBuf.data(), canvasBytes);
-                    implPtr->frameW = canvasW;
-                    implPtr->frameH = canvasH;
-                    implPtr->hasNewFrame = true;
-                }
+                implPtr->mailbox.publishFrame(canvasBuf.data(), canvasBytes, canvasW, canvasH);
 
                 framesInLoop++;
                 nextEmitRelSec = relSec + targetStepSec;
                 return true;
             };
 
-            while (!implPtr->stopRequested.load(std::memory_order_acquire)) {
-                const int r = av_read_frame(fmt.ctx, pkt.pkt);
+            while (!implPtr->mailbox.isStopRequested()) {
+                const int r = av_read_frame(session.fmt.ctx, pkt.pkt);
                 if (r == AVERROR_EOF) {
                     // Drain any buffered frames before looping back to start.
-                    avcodec_send_packet(codec.ctx, nullptr);
-                    while (!implPtr->stopRequested.load(std::memory_order_acquire) &&
-                           avcodec_receive_frame(codec.ctx, frame.frame) == 0) {
+                    avcodec_send_packet(session.codec.ctx, nullptr);
+                    while (!implPtr->mailbox.isStopRequested() &&
+                           avcodec_receive_frame(session.codec.ctx, frame.frame) == 0) {
                         if (!publishFrame(frame.frame)) break;
                     }
-                    if (implPtr->stopRequested.load(std::memory_order_acquire) || framesInLoop == 0) {
+                    if (implPtr->mailbox.isStopRequested() || framesInLoop == 0) {
                         break;
                     }
                     // Loop seamlessly back to start.
-                    const int64_t startTs = (fmt.ctx->start_time != AV_NOPTS_VALUE) ? fmt.ctx->start_time : 0;
-                    if (av_seek_frame(fmt.ctx, -1, startTs, AVSEEK_FLAG_BACKWARD) < 0) {
+                    const int64_t startTs = (session.fmt.ctx->start_time != AV_NOPTS_VALUE) ? session.fmt.ctx->start_time : 0;
+                    if (av_seek_frame(session.fmt.ctx, -1, startTs, AVSEEK_FLAG_BACKWARD) < 0) {
                         break;
                     }
-                    avcodec_flush_buffers(codec.ctx);
+                    avcodec_flush_buffers(session.codec.ctx);
                     firstPtsValid = false;
                     framesInLoop = 0;
                     continue;
@@ -987,16 +1137,16 @@ bool VideoPreviewStream::start(
                 if (r < 0) {
                     break;
                 }
-                if (pkt.pkt->stream_index != videoIdx) {
+                if (pkt.pkt->stream_index != session.streamIndex) {
                     av_packet_unref(pkt.pkt);
                     continue;
                 }
-                const int sendRes = avcodec_send_packet(codec.ctx, pkt.pkt);
+                const int sendRes = avcodec_send_packet(session.codec.ctx, pkt.pkt);
                 av_packet_unref(pkt.pkt);
                 if (sendRes < 0 && sendRes != AVERROR(EAGAIN)) continue;
 
-                while (!implPtr->stopRequested.load(std::memory_order_acquire)) {
-                    const int recvRes = avcodec_receive_frame(codec.ctx, frame.frame);
+                while (!implPtr->mailbox.isStopRequested()) {
+                    const int recvRes = avcodec_receive_frame(session.codec.ctx, frame.frame);
                     if (recvRes != 0) break;
                     if (!publishFrame(frame.frame)) break;
                 }
@@ -1018,20 +1168,11 @@ void VideoPreviewStream::stop() {
 }
 
 bool VideoPreviewStream::isRunning() const {
-    return impl_ && impl_->running.load(std::memory_order_acquire);
+    return impl_ && impl_->mailbox.isRunning();
 }
 
-bool VideoPreviewStream::takeLatestFrame(std::vector<uint8_t>& outRgba, int& outWidth, int& outHeight) {
-    if (!impl_) return false;
-    const std::lock_guard<std::mutex> lock(impl_->frameMutex);
-    if (!impl_->hasNewFrame || impl_->latestFrame.empty() || impl_->frameW <= 0 || impl_->frameH <= 0) {
-        return false;
-    }
-    outRgba.swap(impl_->latestFrame);
-    outWidth = impl_->frameW;
-    outHeight = impl_->frameH;
-    impl_->hasNewFrame = false;
-    return true;
+bool VideoPreviewStream::takeLatestFrame(std::vector<uint8_t>& outRgba, int& outW, int& outH) {
+    return impl_ && impl_->mailbox.takeLatestFrame(outRgba, outW, outH);
 }
 
 // ============================================================================
@@ -1039,252 +1180,41 @@ bool VideoPreviewStream::takeLatestFrame(std::vector<uint8_t>& outRgba, int& out
 // flowing glowing FFT sine waves (transparent RGBA, non-linear tapered ends).
 // ============================================================================
 
-namespace {
-
-constexpr float kAudioTwoPi = 6.28318530718f;
-constexpr float kAudioPi = 3.14159265359f;
-
-void audioFftRadix2(std::vector<float>& re, std::vector<float>& im) {
-    const size_t n = re.size();
-    for (size_t i = 1, j = 0; i < n; i++) {
-        size_t bit = n >> 1;
-        for (; j & bit; bit >>= 1) j ^= bit;
-        j ^= bit;
-        if (i < j) {
-            std::swap(re[i], re[j]);
-            std::swap(im[i], im[j]);
-        }
-    }
-    for (size_t len = 2; len <= n; len <<= 1) {
-        const float ang = -kAudioTwoPi / static_cast<float>(len);
-        const float wLenRe = std::cos(ang);
-        const float wLenIm = std::sin(ang);
-        for (size_t i = 0; i < n; i += len) {
-            float wRe = 1.0f;
-            float wIm = 0.0f;
-            const size_t half = len >> 1;
-            for (size_t j = 0; j < half; j++) {
-                const size_t uIdx = i + j;
-                const size_t vIdx = i + j + half;
-                const float uRe = re[uIdx];
-                const float uIm = im[uIdx];
-                const float vRe = re[vIdx] * wRe - im[vIdx] * wIm;
-                const float vIm = re[vIdx] * wIm + im[vIdx] * wRe;
-                re[uIdx] = uRe + vRe;
-                im[uIdx] = uIm + vIm;
-                re[vIdx] = uRe - vRe;
-                im[vIdx] = uIm - vIm;
-                const float nextWRe = wRe * wLenRe - wIm * wLenIm;
-                wIm = wRe * wLenIm + wIm * wLenRe;
-                wRe = nextWRe;
-            }
-        }
-    }
-}
-
-float audioCatmullRom(const std::vector<float>& v, const float t) {
-    if (v.empty()) return 0.0f;
-    if (v.size() == 1) return v[0];
-    const float clamped = std::clamp(t, 0.0f, static_cast<float>(v.size() - 1));
-    const int i1 = static_cast<int>(std::floor(clamped));
-    const int n = static_cast<int>(v.size());
-    const int i0 = std::max(0, i1 - 1);
-    const int i2 = std::min(n - 1, i1 + 1);
-    const int i3 = std::min(n - 1, i1 + 2);
-    const float f = clamped - static_cast<float>(i1);
-    const float p0 = v[i0], p1 = v[i1], p2 = v[i2], p3 = v[i3];
-    const float f2 = f * f;
-    const float f3 = f2 * f;
-    return 0.5f * ((2.0f * p1) +
-            (-p0 + p2) * f +
-            (2.0f * p0 - 5.0f * p1 + 4.0f * p2 - p3) * f2 +
-            (-p0 + 3.0f * p1 - 3.0f * p2 + p3) * f3);
-}
-
-void drawAudioCurveColumnWise(
-        std::vector<float>& rgbBuf,
-        const int w,
-        const int h,
-        const int xStart,
-        const std::vector<float>& ys,
-        const float halfThickness,
-        const float r,
-        const float g,
-        const float b) {
-    if (ys.size() < 2) return;
-    const float pad = halfThickness + 1.5f;
-    for (size_t i = 0; i < ys.size(); i++) {
-        const int x = xStart + static_cast<int>(i);
-        if (x < 0 || x >= w) continue;
-        const float yc = ys[i];
-        const float yPrev = (i > 0) ? ys[i - 1] : yc;
-        const float yNext = (i + 1 < ys.size()) ? ys[i + 1] : yc;
-        const float slope = 0.5f * (yNext - yPrev);
-        const float invNorm = 1.0f / std::sqrt(1.0f + slope * slope);
-        const float ySpan = pad * std::sqrt(1.0f + slope * slope);
-
-        const int y0 = std::max(0, static_cast<int>(std::floor(yc - ySpan)));
-        const int y1 = std::min(h - 1, static_cast<int>(std::ceil(yc + ySpan)));
-        for (int y = y0; y <= y1; y++) {
-            const float dist = std::abs((static_cast<float>(y) + 0.5f) - yc) * invNorm;
-            const float cov = std::clamp(halfThickness + 0.75f - dist, 0.0f, 1.0f);
-            if (cov <= 0.0f) continue;
-            const size_t idx = (static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)) * 3u;
-            rgbBuf[idx + 0] += r * cov;
-            rgbBuf[idx + 1] += g * cov;
-            rgbBuf[idx + 2] += b * cov;
-        }
-    }
-}
-
-void downsample2xRgbReuse(
-        const std::vector<float>& src, const int w, const int h,
-        std::vector<float>& dst, int& outW, int& outH) {
-    outW = std::max(1, w / 2);
-    outH = std::max(1, h / 2);
-    dst.resize(static_cast<size_t>(outW) * static_cast<size_t>(outH) * 3u);
-    for (int y = 0; y < outH; y++) {
-        const int sy0 = std::min(h - 1, y * 2);
-        const int sy1 = std::min(h - 1, sy0 + 1);
-        for (int x = 0; x < outW; x++) {
-            const int sx0 = std::min(w - 1, x * 2);
-            const int sx1 = std::min(w - 1, sx0 + 1);
-            const size_t i00 = (static_cast<size_t>(sy0) * static_cast<size_t>(w) + static_cast<size_t>(sx0)) * 3u;
-            const size_t i10 = (static_cast<size_t>(sy0) * static_cast<size_t>(w) + static_cast<size_t>(sx1)) * 3u;
-            const size_t i01 = (static_cast<size_t>(sy1) * static_cast<size_t>(w) + static_cast<size_t>(sx0)) * 3u;
-            const size_t i11 = (static_cast<size_t>(sy1) * static_cast<size_t>(w) + static_cast<size_t>(sx1)) * 3u;
-            const size_t di = (static_cast<size_t>(y) * static_cast<size_t>(outW) + static_cast<size_t>(x)) * 3u;
-            dst[di + 0] = 0.25f * (src[i00 + 0] + src[i10 + 0] + src[i01 + 0] + src[i11 + 0]);
-            dst[di + 1] = 0.25f * (src[i00 + 1] + src[i10 + 1] + src[i01 + 1] + src[i11 + 1]);
-            dst[di + 2] = 0.25f * (src[i00 + 2] + src[i10 + 2] + src[i01 + 2] + src[i11 + 2]);
-        }
-    }
-}
-
-void gaussianBlurRgbReuse(
-        const std::vector<float>& src, const int w, const int h, const int radius,
-        std::vector<float>& tmp, std::vector<float>& dst) {
-    const size_t n = static_cast<size_t>(w) * static_cast<size_t>(h) * 3u;
-    if (radius <= 0 || w <= 0 || h <= 0) {
-        dst = src;
-        return;
-    }
-    const float sigma = std::max(0.8f, static_cast<float>(radius) * 0.48f);
-    std::vector<float> k(static_cast<size_t>(radius) * 2u + 1u);
-    float sum = 0.0f;
-    for (int i = -radius; i <= radius; i++) {
-        const float v = std::exp(-0.5f * static_cast<float>(i * i) / (sigma * sigma));
-        k[static_cast<size_t>(i + radius)] = v;
-        sum += v;
-    }
-    for (float& v : k) v /= sum;
-
-    tmp.assign(n, 0.0f);
-    for (int y = 0; y < h; y++) {
-        const size_t rowBase = static_cast<size_t>(y) * static_cast<size_t>(w) * 3u;
-        for (int x = 0; x < w; x++) {
-            float sr = 0.0f, sg = 0.0f, sb = 0.0f;
-            for (int dx = -radius; dx <= radius; dx++) {
-                const int sx = std::clamp(x + dx, 0, w - 1);
-                const float wt = k[static_cast<size_t>(dx + radius)];
-                const size_t si = rowBase + static_cast<size_t>(sx) * 3u;
-                sr += src[si + 0] * wt;
-                sg += src[si + 1] * wt;
-                sb += src[si + 2] * wt;
-            }
-            const size_t di = rowBase + static_cast<size_t>(x) * 3u;
-            tmp[di + 0] = sr;
-            tmp[di + 1] = sg;
-            tmp[di + 2] = sb;
-        }
-    }
-
-    dst.assign(n, 0.0f);
-    for (int y = 0; y < h; y++) {
-        for (int x = 0; x < w; x++) {
-            float sr = 0.0f, sg = 0.0f, sb = 0.0f;
-            for (int dy = -radius; dy <= radius; dy++) {
-                const int sy = std::clamp(y + dy, 0, h - 1);
-                const float wt = k[static_cast<size_t>(dy + radius)];
-                const size_t si = (static_cast<size_t>(sy) * static_cast<size_t>(w) + static_cast<size_t>(x)) * 3u;
-                sr += tmp[si + 0] * wt;
-                sg += tmp[si + 1] * wt;
-                sb += tmp[si + 2] * wt;
-            }
-            const size_t di = (static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)) * 3u;
-            dst[di + 0] = sr;
-            dst[di + 1] = sg;
-            dst[di + 2] = sb;
-        }
-    }
-}
-
-const std::vector<uint8_t>& audioLinearToSrgbLut() {
-    static const std::vector<uint8_t> lut = []() {
-        constexpr size_t kN = 4096;
-        std::vector<uint8_t> t(kN + 1u);
-        for (size_t i = 0; i <= kN; i++) {
-            const float lin = static_cast<float>(i) / static_cast<float>(kN);
-            const float s = (lin <= 0.0031308f)
-                    ? (12.92f * lin)
-                    : (1.055f * std::pow(lin, 1.0f / 2.4f) - 0.055f);
-            t[i] = static_cast<uint8_t>(std::clamp(std::lround(s * 255.0f), 0l, 255l));
-        }
-        return t;
-    }();
-    return lut;
-}
-
-inline uint8_t audioLinearToSrgbByte(const float lin, const std::vector<uint8_t>& lut) {
-    if (lin <= 0.0f) return 0;
-    if (lin >= 1.0f) return 255;
-    return lut[static_cast<size_t>(lin * 4096.0f + 0.5f)];
-}
-
-}  // namespace
-
 struct AudioPreviewStream::Impl {
     static constexpr int kPlaybackRate = 44100;
     static constexpr size_t kRingFrames = 44100u * 4u;  // 4 seconds per discrete channel
-    static constexpr int kMaxVisChannels = 16;
+    static constexpr int kMaxVisChannels = audio_vis::kMaxChannels;
 
-    std::atomic<bool> stopRequested{false};
-    std::atomic<bool> running{false};
+    PreviewMailbox mailbox;
     std::atomic<int> displayChannels{0};  // 1..16 discrete channels (0 until stream opened)
-
-    std::mutex paceMutex;
-    std::condition_variable paceCv;
 
     std::mutex ringMutex;
     std::vector<std::vector<float>> ringCh;  // [channel][ringFrame]
     int64_t ringWriteSample = 0;  // total monotonic frames pushed so far
 
+    std::mutex playbackClockMutex;
+    bool playbackStarted = false;
+    std::chrono::steady_clock::time_point playbackStartWall{};
+
 #ifdef _WIN32
     std::mutex waveOutMutex;
     HWAVEOUT hWaveOut = nullptr;
-    HANDLE waveEvent = nullptr;
+    UniqueWinHandle waveEvent;
 #endif
-
-    std::mutex frameMutex;
-    std::vector<uint8_t> latestFrame;
-    int frameW = 0;
-    int frameH = 0;
-    bool hasNewFrame = false;
 
     std::thread audioThread;
     std::thread renderThread;
 
     void stop() {
-        stopRequested.store(true, std::memory_order_release);
-        paceCv.notify_all();
+        mailbox.requestStop();
 #ifdef _WIN32
         {
             const std::lock_guard<std::mutex> lock(waveOutMutex);
             if (hWaveOut != nullptr) {
                 waveOutReset(hWaveOut);
             }
-            if (waveEvent != nullptr) {
-                SetEvent(waveEvent);
+            if (waveEvent) {
+                SetEvent(waveEvent.get());
             }
         }
 #endif
@@ -1297,10 +1227,7 @@ struct AudioPreviewStream::Impl {
 #ifdef _WIN32
         {
             const std::lock_guard<std::mutex> lock(waveOutMutex);
-            if (waveEvent != nullptr) {
-                CloseHandle(waveEvent);
-                waveEvent = nullptr;
-            }
+            waveEvent.reset();
         }
 #endif
         {
@@ -1309,17 +1236,15 @@ struct AudioPreviewStream::Impl {
             ringWriteSample = 0;
         }
         {
-            const std::lock_guard<std::mutex> lock(frameMutex);
-            latestFrame.clear();
-            latestFrame.shrink_to_fit();
-            frameW = 0;
-            frameH = 0;
-            hasNewFrame = false;
+            const std::lock_guard<std::mutex> lock(playbackClockMutex);
+            playbackStarted = false;
+            playbackStartWall = {};
         }
-        running.store(false, std::memory_order_release);
+        mailbox.clearFrame();
+        mailbox.markStopped();
     }
 
-    int64_t queryAudibleSample(const std::chrono::steady_clock::time_point& startWall, const bool usingWaveOut) {
+    int64_t queryAudibleSample(const bool usingWaveOut) {
 #ifdef _WIN32
         if (usingWaveOut) {
             const std::lock_guard<std::mutex> lock(waveOutMutex);
@@ -1336,7 +1261,17 @@ struct AudioPreviewStream::Impl {
                 }
             }
         }
+#else
+        (void)usingWaveOut;
 #endif
+        std::chrono::steady_clock::time_point startWall{};
+        {
+            const std::lock_guard<std::mutex> lock(playbackClockMutex);
+            if (!playbackStarted) {
+                return 0;
+            }
+            startWall = playbackStartWall;
+        }
         const double elapsedSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - startWall).count();
         return static_cast<int64_t>(std::max(0.0, elapsedSec * static_cast<double>(kPlaybackRate)));
     }
@@ -1366,72 +1301,42 @@ bool AudioPreviewStream::start(const std::filesystem::path& audioPath, const int
             impl_->ringCh.clear();
             impl_->ringWriteSample = 0;
         }
+        {
+            const std::lock_guard<std::mutex> lock(impl_->playbackClockMutex);
+            impl_->playbackStarted = false;
+            impl_->playbackStartWall = {};
+        }
 
-        impl_->stopRequested.store(false, std::memory_order_release);
-        impl_->running.store(true, std::memory_order_release);
+        impl_->mailbox.resetForStart();
         impl_->displayChannels.store(0, std::memory_order_release);
 
         Impl* implPtr = impl_.get();
-        const std::string url = makeFileProtocolUrl(fullAudio);
-        const auto startWall = std::chrono::steady_clock::now();
         auto waveOutReady = std::make_shared<std::atomic<bool>>(false);
 
         // Thread 1: Decode audio in-process via libav*, preserving ALL discrete channels (up to 16)
         // in the visualizer ring buffer while playing stereo downmix (with LFE mixed in) via waveOut.
-        impl_->audioThread = std::thread([implPtr, url, waveOutReady]() {
+        impl_->audioThread = std::thread([implPtr, fullAudio, waveOutReady]() {
 #ifdef _WIN32
             SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
 #endif
             auto finishAudio = [&]() {
-                implPtr->stopRequested.store(true, std::memory_order_release);
-                implPtr->paceCv.notify_all();
+                implPtr->mailbox.requestStop();
             };
 
-            InterruptState interrupt;
-            interrupt.stopFlag = &implPtr->stopRequested;
-
-            FormatGuard fmt;
-            if (!openInputWithInterrupt(fmt, url, interrupt, 2 * AV_TIME_BASE, 1024 * 1024)) {
+            AvDecoderSession session;
+            if (!session.open(
+                    fullAudio,
+                    AVMEDIA_TYPE_AUDIO,
+                    /*timeoutMs=*/0,
+                    /*isCancelled=*/{},
+                    /*threadCount=*/1,
+                    &implPtr->mailbox.stopRequested)) {
                 finishAudio();
                 return;
             }
 
-            const int audioIdx = av_find_best_stream(fmt.ctx, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
-            if (audioIdx < 0) {
-                finishAudio();
-                return;
-            }
-
-            AVStream* stream = fmt.ctx->streams[audioIdx];
-            const AVCodec* decoder = avcodec_find_decoder(stream->codecpar->codec_id);
-            if (decoder == nullptr) {
-                std::fprintf(stderr, "epsydo: unsupported preview audio codec '%s' in %s\n",
-                        avcodec_get_name(stream->codecpar->codec_id), url.c_str());
-                finishAudio();
-                return;
-            }
-
-            CodecGuard codec;
-            codec.ctx = avcodec_alloc_context3(decoder);
-            if (codec.ctx == nullptr ||
-                avcodec_parameters_to_context(codec.ctx, stream->codecpar) < 0) {
-                finishAudio();
-                return;
-            }
-            codec.ctx->thread_count = 1;
-            if (avcodec_open2(codec.ctx, decoder, nullptr) < 0) {
-                finishAudio();
-                return;
-            }
-
-            for (unsigned int i = 0; i < fmt.ctx->nb_streams; i++) {
-                if (static_cast<int>(i) != audioIdx && fmt.ctx->streams[i] != nullptr) {
-                    fmt.ctx->streams[i]->discard = AVDISCARD_ALL;
-                }
-            }
-
-            const int inRate = (codec.ctx->sample_rate > 0) ? codec.ctx->sample_rate : Impl::kPlaybackRate;
-            const int inCh = std::max(1, codec.ctx->ch_layout.nb_channels);
+            const int inRate = (session.codec.ctx->sample_rate > 0) ? session.codec.ctx->sample_rate : Impl::kPlaybackRate;
+            const int inCh = std::max(1, session.codec.ctx->ch_layout.nb_channels);
             const int visCh = std::min(inCh, Impl::kMaxVisChannels);
 
             {
@@ -1441,22 +1346,21 @@ bool AudioPreviewStream::start(const std::filesystem::path& audioPath, const int
             }
             implPtr->displayChannels.store(visCh, std::memory_order_release);
 
-            AVChannelLayout inLayout{};
-            if (av_channel_layout_check(&codec.ctx->ch_layout) && codec.ctx->ch_layout.nb_channels > 0) {
-                av_channel_layout_copy(&inLayout, &codec.ctx->ch_layout);
+            ChannelLayoutGuard inLayout;
+            if (av_channel_layout_check(&session.codec.ctx->ch_layout) && session.codec.ctx->ch_layout.nb_channels > 0) {
+                av_channel_layout_copy(&inLayout.layout, &session.codec.ctx->ch_layout);
             } else {
-                av_channel_layout_default(&inLayout, inCh);
+                av_channel_layout_default(&inLayout.layout, inCh);
             }
 
             // Stage 1 resampler: inRate -> 44100 Hz float32 preserving ALL discrete channels 1-to-1.
             SwrGuard swrVis;
             const int swrVisRes = swr_alloc_set_opts2(
                     &swrVis.ctx,
-                    &inLayout, AV_SAMPLE_FMT_FLT, Impl::kPlaybackRate,
-                    &inLayout, codec.ctx->sample_fmt, inRate,
+                    &inLayout.layout, AV_SAMPLE_FMT_FLT, Impl::kPlaybackRate,
+                    &inLayout.layout, session.codec.ctx->sample_fmt, inRate,
                     0, nullptr);
             if (swrVisRes < 0 || swrVis.ctx == nullptr || swr_init(swrVis.ctx) < 0) {
-                av_channel_layout_uninit(&inLayout);
                 finishAudio();
                 return;
             }
@@ -1466,12 +1370,12 @@ bool AudioPreviewStream::start(const std::filesystem::path& audioPath, const int
             SwrGuard swrDownmix;
             bool useSwrDownmix = false;
             if (inCh > 2) {
-                AVChannelLayout stereoLayout{};
-                av_channel_layout_default(&stereoLayout, 2);
+                ChannelLayoutGuard stereoLayout;
+                av_channel_layout_default(&stereoLayout.layout, 2);
                 if (swr_alloc_set_opts2(
                         &swrDownmix.ctx,
-                        &stereoLayout, AV_SAMPLE_FMT_S16, Impl::kPlaybackRate,
-                        &inLayout, AV_SAMPLE_FMT_FLT, Impl::kPlaybackRate,
+                        &stereoLayout.layout, AV_SAMPLE_FMT_S16, Impl::kPlaybackRate,
+                        &inLayout.layout, AV_SAMPLE_FMT_FLT, Impl::kPlaybackRate,
                         0, nullptr) >= 0 && swrDownmix.ctx != nullptr) {
                     av_opt_set_double(swrDownmix.ctx, "lfe_mix_level", 0.65, 0);
                     if (swr_init(swrDownmix.ctx) >= 0) {
@@ -1480,9 +1384,7 @@ bool AudioPreviewStream::start(const std::filesystem::path& audioPath, const int
                         swr_free(&swrDownmix.ctx);
                     }
                 }
-                av_channel_layout_uninit(&stereoLayout);
             }
-            av_channel_layout_uninit(&inLayout);
 
             PacketGuard pkt;
             FrameGuard frame;
@@ -1499,9 +1401,10 @@ bool AudioPreviewStream::start(const std::filesystem::path& audioPath, const int
 
 #ifdef _WIN32
             WAVEHDR hdrs[kNumBufs]{};
-            HANDLE doneEvt = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+            UniqueWinHandle localEvent(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+            HANDLE waitEvent = nullptr;
             HWAVEOUT localOut = nullptr;
-            if (doneEvt != nullptr) {
+            if (localEvent) {
                 WAVEFORMATEX wfx{};
                 wfx.wFormatTag = WAVE_FORMAT_PCM;
                 wfx.nChannels = 2;
@@ -1510,21 +1413,33 @@ bool AudioPreviewStream::start(const std::filesystem::path& audioPath, const int
                 wfx.nBlockAlign = 4;
                 wfx.nAvgBytesPerSec = Impl::kPlaybackRate * 4;
                 if (waveOutOpen(&localOut, WAVE_MAPPER, &wfx,
-                        reinterpret_cast<DWORD_PTR>(doneEvt), 0, CALLBACK_EVENT) == MMSYSERR_NOERROR) {
-                    const std::lock_guard<std::mutex> lock(implPtr->waveOutMutex);
-                    implPtr->hWaveOut = localOut;
-                    implPtr->waveEvent = doneEvt;
-                    waveOpenOk = true;
-                    waveOutReady->store(true, std::memory_order_release);
-                    for (size_t i = 0; i < kNumBufs; i++) {
-                        hdrs[i].lpData = reinterpret_cast<LPSTR>(pcmBufs[i].data());
-                        hdrs[i].dwBufferLength = static_cast<DWORD>(kChunkFrames * 2u * sizeof(int16_t));
-                        waveOutPrepareHeader(localOut, &hdrs[i], sizeof(WAVEHDR));
-                        hdrs[i].dwFlags |= WHDR_DONE;
+                        reinterpret_cast<DWORD_PTR>(localEvent.get()), 0, CALLBACK_EVENT) == MMSYSERR_NOERROR) {
+                    bool shouldCloseImmediately = false;
+                    {
+                        const std::lock_guard<std::mutex> lock(implPtr->waveOutMutex);
+                        if (implPtr->mailbox.isStopRequested()) {
+                            shouldCloseImmediately = true;
+                        } else {
+                            implPtr->hWaveOut = localOut;
+                            implPtr->waveEvent = std::move(localEvent);
+                            waitEvent = implPtr->waveEvent.get();
+                            waveOpenOk = true;
+                            for (size_t i = 0; i < kNumBufs; i++) {
+                                hdrs[i].lpData = reinterpret_cast<LPSTR>(pcmBufs[i].data());
+                                hdrs[i].dwBufferLength = static_cast<DWORD>(kChunkFrames * 2u * sizeof(int16_t));
+                                waveOutPrepareHeader(localOut, &hdrs[i], sizeof(WAVEHDR));
+                                hdrs[i].dwFlags |= WHDR_DONE;
+                            }
+                            waveOutReady->store(true, std::memory_order_release);
+                        }
+                    }
+                    if (shouldCloseImmediately) {
+                        waveOutClose(localOut);
+                        localOut = nullptr;
+                        localEvent.reset();
                     }
                 } else {
-                    CloseHandle(doneEvt);
-                    doneEvt = nullptr;
+                    localEvent.reset();
                 }
             }
 #endif
@@ -1536,6 +1451,11 @@ bool AudioPreviewStream::start(const std::filesystem::path& audioPath, const int
             int64_t totalSentFrames = 0;
             constexpr int64_t kFadeInFrames = 2205;  // 50 ms smooth click-free fade-in
             const auto wallFallbackStart = std::chrono::steady_clock::now();
+            {
+                const std::lock_guard<std::mutex> lock(implPtr->playbackClockMutex);
+                implPtr->playbackStartWall = wallFallbackStart;
+                implPtr->playbackStarted = true;
+            }
 
             auto floatToS16 = [](const float x) -> int16_t {
                 const float c = std::clamp(x, -1.0f, 1.0f);
@@ -1543,28 +1463,22 @@ bool AudioPreviewStream::start(const std::filesystem::path& audioPath, const int
             };
 
             auto submitMultiChunk = [&](const float* multiF32, const size_t frames) -> bool {
-                if (frames == 0 || implPtr->stopRequested.load(std::memory_order_acquire)) return false;
+                if (frames == 0 || implPtr->mailbox.isStopRequested()) return false;
 
                 // Wait for the next waveOut buffer slot to be free (or pace in silent fallback mode).
 #ifdef _WIN32
                 if (waveOpenOk) {
-                    while (!implPtr->stopRequested.load(std::memory_order_acquire) &&
+                    while (!implPtr->mailbox.isStopRequested() &&
                            (hdrs[nextBufIdx].dwFlags & WHDR_DONE) == 0) {
-                        WaitForSingleObject(doneEvt, 15);
+                        WaitForSingleObject(waitEvent, 15);
                     }
-                    if (implPtr->stopRequested.load(std::memory_order_acquire)) return false;
+                    if (implPtr->mailbox.isStopRequested()) return false;
                 } else
 #endif
                 {
                     const auto target = wallFallbackStart +
                             std::chrono::microseconds((totalSentFrames * 1000000LL) / Impl::kPlaybackRate);
-                    if (std::chrono::steady_clock::now() < target) {
-                        std::unique_lock<std::mutex> lk(implPtr->paceMutex);
-                        implPtr->paceCv.wait_until(lk, target, [implPtr]() {
-                            return implPtr->stopRequested.load(std::memory_order_acquire);
-                        });
-                    }
-                    if (implPtr->stopRequested.load(std::memory_order_acquire)) return false;
+                    if (!implPtr->mailbox.waitPacedUntil(target)) return false;
                 }
 
                 // Produce stereo S16 for waveOut playback from the discrete multi-channel float chunk.
@@ -1620,7 +1534,7 @@ bool AudioPreviewStream::start(const std::filesystem::path& audioPath, const int
                         const int64_t sampleIdx = totalSentFrames + static_cast<int64_t>(i);
                         if (sampleIdx < kFadeInFrames) {
                             const float t = static_cast<float>(sampleIdx) / static_cast<float>(kFadeInFrames);
-                            gain = 0.5f - 0.5f * std::cos(kAudioPi * t);
+                            gain = 0.5f - 0.5f * std::cos(audio_vis::kPi * t);
                         }
                         dstBuf[i * 2u + 0] = static_cast<int16_t>(std::lround(static_cast<float>(stereoScratch[i * 2u + 0]) * gain));
                         dstBuf[i * 2u + 1] = static_cast<int16_t>(std::lround(static_cast<float>(stereoScratch[i * 2u + 1]) * gain));
@@ -1638,9 +1552,13 @@ bool AudioPreviewStream::start(const std::filesystem::path& audioPath, const int
 
 #ifdef _WIN32
                 if (waveOpenOk) {
+                    const std::lock_guard<std::mutex> lock(implPtr->waveOutMutex);
+                    if (implPtr->hWaveOut == nullptr || implPtr->mailbox.isStopRequested()) {
+                        return false;
+                    }
                     hdrs[nextBufIdx].dwBufferLength = static_cast<DWORD>(frames * 2u * sizeof(int16_t));
                     hdrs[nextBufIdx].dwFlags &= ~WHDR_DONE;
-                    waveOutWrite(localOut, &hdrs[nextBufIdx], sizeof(WAVEHDR));
+                    waveOutWrite(implPtr->hWaveOut, &hdrs[nextBufIdx], sizeof(WAVEHDR));
                 }
 #endif
                 nextBufIdx = (nextBufIdx + 1u) % kNumBufs;
@@ -1676,40 +1594,40 @@ bool AudioPreviewStream::start(const std::filesystem::path& audioPath, const int
             };
 
             uint64_t decodedPacketsThisLoop = 0;
-            while (!implPtr->stopRequested.load(std::memory_order_acquire)) {
-                const int r = av_read_frame(fmt.ctx, pkt.pkt);
+            while (!implPtr->mailbox.isStopRequested()) {
+                const int r = av_read_frame(session.fmt.ctx, pkt.pkt);
                 if (r == AVERROR_EOF) {
-                    avcodec_send_packet(codec.ctx, nullptr);
-                    while (!implPtr->stopRequested.load(std::memory_order_acquire) &&
-                           avcodec_receive_frame(codec.ctx, frame.frame) == 0) {
+                    avcodec_send_packet(session.codec.ctx, nullptr);
+                    while (!implPtr->mailbox.isStopRequested() &&
+                           avcodec_receive_frame(session.codec.ctx, frame.frame) == 0) {
                         if (!pushResampled(const_cast<const uint8_t**>(frame.frame->extended_data), frame.frame->nb_samples)) {
                             break;
                         }
                     }
                     pushResampled(nullptr, 0);
-                    if (implPtr->stopRequested.load(std::memory_order_acquire) || decodedPacketsThisLoop == 0) {
+                    if (implPtr->mailbox.isStopRequested() || decodedPacketsThisLoop == 0) {
                         break;
                     }
-                    const int64_t startTs = (fmt.ctx->start_time != AV_NOPTS_VALUE) ? fmt.ctx->start_time : 0;
-                    if (av_seek_frame(fmt.ctx, -1, startTs, AVSEEK_FLAG_BACKWARD) < 0) {
+                    const int64_t startTs = (session.fmt.ctx->start_time != AV_NOPTS_VALUE) ? session.fmt.ctx->start_time : 0;
+                    if (av_seek_frame(session.fmt.ctx, -1, startTs, AVSEEK_FLAG_BACKWARD) < 0) {
                         break;
                     }
-                    avcodec_flush_buffers(codec.ctx);
+                    avcodec_flush_buffers(session.codec.ctx);
                     decodedPacketsThisLoop = 0;
                     continue;
                 }
                 if (r < 0) break;
-                if (pkt.pkt->stream_index != audioIdx) {
+                if (pkt.pkt->stream_index != session.streamIndex) {
                     av_packet_unref(pkt.pkt);
                     continue;
                 }
                 decodedPacketsThisLoop++;
-                const int sendRes = avcodec_send_packet(codec.ctx, pkt.pkt);
+                const int sendRes = avcodec_send_packet(session.codec.ctx, pkt.pkt);
                 av_packet_unref(pkt.pkt);
                 if (sendRes < 0 && sendRes != AVERROR(EAGAIN)) continue;
 
-                while (!implPtr->stopRequested.load(std::memory_order_acquire)) {
-                    const int recvRes = avcodec_receive_frame(codec.ctx, frame.frame);
+                while (!implPtr->mailbox.isStopRequested()) {
+                    const int recvRes = avcodec_receive_frame(session.codec.ctx, frame.frame);
                     if (recvRes != 0) break;
                     if (!pushResampled(const_cast<const uint8_t**>(frame.frame->extended_data), frame.frame->nb_samples)) {
                         break;
@@ -1724,12 +1642,14 @@ bool AudioPreviewStream::start(const std::filesystem::path& audioPath, const int
                     const std::lock_guard<std::mutex> lock(implPtr->waveOutMutex);
                     toClose = implPtr->hWaveOut;
                     implPtr->hWaveOut = nullptr;
+                    if (toClose != nullptr) {
+                        waveOutReset(toClose);
+                        for (size_t i = 0; i < kNumBufs; i++) {
+                            waveOutUnprepareHeader(toClose, &hdrs[i], sizeof(WAVEHDR));
+                        }
+                    }
                 }
                 if (toClose != nullptr) {
-                    waveOutReset(toClose);
-                    for (size_t i = 0; i < kNumBufs; i++) {
-                        waveOutUnprepareHeader(toClose, &hdrs[i], sizeof(WAVEHDR));
-                    }
                     waveOutClose(toClose);
                 }
             }
@@ -1739,136 +1659,33 @@ bool AudioPreviewStream::start(const std::filesystem::path& audioPath, const int
 
         // Thread 2: Real-time 30fps flowing FFT sine-wave visualizer synced to exact audible sample position.
         // Supports ANY channel layout (mono, stereo, 5.1, 7.1, 7.1.4 Atmos, up to 16 discrete channels).
-        impl_->renderThread = std::thread([implPtr, dim, targetFps, startWall, waveOutReady]() {
+        impl_->renderThread = std::thread([implPtr, dim, targetFps, waveOutReady]() {
 #ifdef _WIN32
             SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
 #endif
-            constexpr size_t kFftSize = 2048u;
-            constexpr size_t kHalfFft = kFftSize / 2u;
-            constexpr size_t kHistSlices = 24u;
-            const float binHz = static_cast<float>(Impl::kPlaybackRate) / static_cast<float>(kFftSize);
-
-            std::vector<float> hann(kFftSize);
-            for (size_t i = 0; i < kFftSize; i++) {
-                hann[i] = 0.5f * (1.0f - std::cos(kAudioTwoPi * static_cast<float>(i) / static_cast<float>(kFftSize - 1u)));
-            }
-
-            struct FreqBand { float lowHz; float highHz; };
-            static constexpr FreqBand kStereoBands[4] = {
-                {30.0f, 160.0f},
-                {160.0f, 600.0f},
-                {600.0f, 2200.0f},
-                {2200.0f, 7500.0f},
-            };
-            static constexpr FreqBand kMonoBands[6] = {
-                {30.0f, 110.0f},
-                {110.0f, 280.0f},
-                {280.0f, 700.0f},
-                {700.0f, 1600.0f},
-                {1600.0f, 3600.0f},
-                {3600.0f, 7500.0f},
-            };
-            static constexpr FreqBand kQuadBands[2] = {
-                {25.0f, 450.0f},
-                {450.0f, 7500.0f},
-            };
-            static constexpr FreqBand kFullRangeBand[1] = {
-                {25.0f, 7500.0f},
-            };
-
-            struct Rgb { float r, g, b; };
-            static constexpr Rgb kLeftPalette[4] = {
-                {0.18f, 0.44f, 1.00f},
-                {0.08f, 0.74f, 1.00f},
-                {0.14f, 0.96f, 0.90f},
-                {0.58f, 0.96f, 1.00f},
-            };
-            static constexpr Rgb kRightPalette[4] = {
-                {0.64f, 0.26f, 1.00f},  // Electric Violet (bass)
-                {1.00f, 0.20f, 0.66f},  // Neon Magenta (low-mid)
-                {1.00f, 0.38f, 0.48f},  // Hot Coral Rose (mid)
-                {1.00f, 0.68f, 0.30f},  // Warm Neon Amber (treble)
-            };
-            static constexpr Rgb kMonoPalette[6] = {
-                {0.34f, 0.26f, 1.00f},
-                {0.14f, 0.56f, 1.00f},
-                {0.08f, 0.86f, 1.00f},
-                {0.20f, 0.98f, 0.78f},
-                {0.78f, 0.34f, 1.00f},
-                {1.00f, 0.28f, 0.66f},
-            };
-            // Curated 16-channel vivid neon palette (distinct per-speaker hues for 5.1, 7.1, 7.1.4, 16ch).
-            static constexpr Rgb kMultiChPalette[16] = {
-                {0.16f, 0.52f, 1.00f},  // Ch 0 (FL): Electric Blue
-                {1.00f, 0.24f, 0.64f},  // Ch 1 (FR): Neon Magenta
-                {0.12f, 0.94f, 0.88f},  // Ch 2 (FC): Luminous Aqua
-                {1.00f, 0.66f, 0.18f},  // Ch 3 (LFE): Deep Neon Amber
-                {0.48f, 0.30f, 1.00f},  // Ch 4 (BL): Electric Violet
-                {1.00f, 0.36f, 0.38f},  // Ch 5 (BR): Hot Coral
-                {0.14f, 0.82f, 1.00f},  // Ch 6 (SL): Sky Cyan
-                {0.30f, 1.00f, 0.58f},  // Ch 7 (SR): Neon Mint
-                {0.82f, 0.32f, 1.00f},  // Ch 8 (TFL): Vivid Orchid
-                {1.00f, 0.86f, 0.22f},  // Ch 9 (TFR): Electric Gold
-                {0.24f, 0.96f, 0.36f},  // Ch 10 (TBL): Laser Emerald
-                {1.00f, 0.48f, 0.78f},  // Ch 11 (TBR): Hot Pink
-                {0.46f, 0.74f, 1.00f},  // Ch 12: Ice Periwinkle
-                {0.74f, 1.00f, 0.28f},  // Ch 13: Chartreuse Lime
-                {1.00f, 0.50f, 0.22f},  // Ch 14: Solar Orange
-                {0.58f, 0.96f, 1.00f},  // Ch 15: Crisp Ice Cyan
-            };
+            constexpr size_t kFftSize = audio_vis::kFftSize;
+            constexpr size_t kHistSlices = audio_vis::kEnvSlices;
 
             struct BandAnimState {
                 float smoothAmp = 0.06f;
                 float smoothFreqHz = 220.0f;
                 float phase = 0.0f;
-                std::vector<float> history;
+                std::array<float, kHistSlices> history{};
             };
 
             // Up to 16 channels x up to 6 bands (only active channels/bands are evaluated each frame).
-            std::vector<std::vector<BandAnimState>> states(
-                    static_cast<size_t>(Impl::kMaxVisChannels), std::vector<BandAnimState>(6u));
+            std::array<std::array<BandAnimState, audio_vis::kMaxBands>, Impl::kMaxVisChannels> states{};
             for (int c = 0; c < Impl::kMaxVisChannels; c++) {
-                for (int b = 0; b < 6; b++) {
-                    auto& st = states[static_cast<size_t>(c)][static_cast<size_t>(b)];
+                for (size_t b = 0; b < audio_vis::kMaxBands; b++) {
+                    auto& st = states[static_cast<size_t>(c)][b];
                     st.phase = static_cast<float>(c) * 1.13f + static_cast<float>(b) * 0.87f;
-                    st.history.assign(kHistSlices, 0.06f);
+                    st.history.fill(0.06f);
                 }
             }
 
-            std::vector<float> re(kFftSize);
-            std::vector<float> im(kFftSize);
+            // Preallocate all DSP, curve, blur, and RGBA buffers once so frames do zero heap allocations.
+            audio_vis::AudioWaveformRenderer renderer(dim);
             std::vector<std::vector<float>> chWins;
-
-            const float baseCenterY = static_cast<float>(dim) * 0.48f;
-            const float marginX = static_cast<float>(dim) * 0.02f;
-            const float spanW = static_cast<float>(dim) - 2.0f * marginX;
-            const int xStart = std::max(0, static_cast<int>(std::floor(marginX)));
-            const int xEnd = std::min(dim - 1, static_cast<int>(std::ceil(marginX + spanW)));
-            const size_t xCount = static_cast<size_t>(std::max(0, xEnd - xStart + 1));
-            const float maxVisualAmp = static_cast<float>(dim) * 0.36f;
-
-            // Precompute non-linear bell taper to 0 at both ends once per stream!
-            std::vector<float> uTable(xCount);
-            std::vector<float> taperTable(xCount);
-            for (size_t i = 0; i < xCount; i++) {
-                const float x = static_cast<float>(xStart + static_cast<int>(i)) + 0.5f;
-                const float u = std::clamp((x - marginX) / std::max(1.0f, spanW), 0.0f, 1.0f);
-                uTable[i] = u;
-                const float sinPiU = std::sin(kAudioPi * u);
-                taperTable[i] = std::pow(std::max(0.0f, sinPiU), 1.65f);
-            }
-
-            const float logMinHz = std::log(30.0f);
-            const float logMaxHz = std::log(7500.0f);
-            const float invLogSpan = 1.0f / (logMaxHz - logMinHz);
-            const auto& toSrgb = audioLinearToSrgbLut();
-
-            std::vector<float> coreBuf(static_cast<size_t>(dim) * static_cast<size_t>(dim) * 3u, 0.0f);
-            std::vector<float> halfCore;
-            std::vector<float> blurTmp;
-            std::vector<float> tightGlow;
-            std::vector<float> wideGlow;
-            std::vector<float> ys(xCount);
             std::vector<uint8_t> rgba(static_cast<size_t>(dim) * static_cast<size_t>(dim) * 4u, 0);
 
             const auto frameInterval = std::chrono::microseconds(1000000LL / targetFps);
@@ -1877,7 +1694,7 @@ bool AudioPreviewStream::start(const std::filesystem::path& audioPath, const int
             float agcPeak = 0.85f;
             int64_t lastSamplePos = -1;
 
-            while (!implPtr->stopRequested.load(std::memory_order_acquire)) {
+            while (!implPtr->mailbox.isStopRequested()) {
                 const int channels = implPtr->displayChannels.load(std::memory_order_acquire);
                 int64_t written = 0;
                 {
@@ -1885,10 +1702,7 @@ bool AudioPreviewStream::start(const std::filesystem::path& audioPath, const int
                     written = implPtr->ringWriteSample;
                 }
                 if (channels <= 0 || written < static_cast<int64_t>(kFftSize)) {
-                    std::unique_lock<std::mutex> lk(implPtr->paceMutex);
-                    implPtr->paceCv.wait_for(lk, std::chrono::milliseconds(12), [implPtr]() {
-                        return implPtr->stopRequested.load(std::memory_order_acquire);
-                    });
+                    implPtr->mailbox.waitPacedFor(std::chrono::milliseconds(12));
                     nextTick = std::chrono::steady_clock::now();
                     continue;
                 }
@@ -1899,7 +1713,7 @@ bool AudioPreviewStream::start(const std::filesystem::path& audioPath, const int
 
                 // Read the exact 2048-sample audio window centered at the audible playback cursor for ALL channels.
                 const bool useWo = waveOutReady->load(std::memory_order_acquire);
-                int64_t playPos = implPtr->queryAudibleSample(startWall, useWo);
+                int64_t playPos = implPtr->queryAudibleSample(useWo);
                 if (playPos < lastSamplePos && useWo) {
                     playPos = lastSamplePos;
                 }
@@ -1927,53 +1741,25 @@ bool AudioPreviewStream::start(const std::filesystem::path& audioPath, const int
                     }
                 }
 
-                const FreqBand* bands = kFullRangeBand;
-                size_t numBands = 1u;
-                if (channels == 1) {
-                    bands = kMonoBands;
-                    numBands = 6u;
-                } else if (channels == 2) {
-                    bands = kStereoBands;
-                    numBands = 4u;
-                } else if (channels <= 4) {
-                    bands = kQuadBands;
-                    numBands = 2u;
-                }
+                const auto bands = audio_vis::frequencyBandsForChannels(channels, /*liveProfile=*/true);
+                const size_t numBands = bands.size();
 
                 float frameMaxEnergy = 0.0f;
-                float instEnergy[Impl::kMaxVisChannels][6]{};
-                float instFreq[Impl::kMaxVisChannels][6]{};
+                float instEnergy[Impl::kMaxVisChannels][audio_vis::kMaxBands]{};
+                float instFreq[Impl::kMaxVisChannels][audio_vis::kMaxBands]{};
 
                 for (int ch = 0; ch < channels; ch++) {
-                    const std::vector<float>& srcWin = chWins[static_cast<size_t>(ch)];
-                    for (size_t i = 0; i < kFftSize; i++) {
-                        re[i] = srcWin[i] * hann[i];
-                        im[i] = 0.0f;
-                    }
-                    audioFftRadix2(re, im);
-
-                    const float invScale = 1.0f / static_cast<float>(kHalfFft);
+                    renderer.analyzeChannelBands(
+                            chWins[static_cast<size_t>(ch)].data(),
+                            kFftSize,
+                            static_cast<float>(Impl::kPlaybackRate),
+                            bands,
+                            instEnergy[ch],
+                            instFreq[ch]);
                     for (size_t b = 0; b < numBands; b++) {
-                        const size_t k0 = std::clamp<size_t>(
-                                static_cast<size_t>(std::floor(bands[b].lowHz / binHz)), 1u, kHalfFft - 1u);
-                        const size_t k1 = std::clamp<size_t>(
-                                static_cast<size_t>(std::ceil(bands[b].highHz / binHz)), k0, kHalfFft - 1u);
-                        size_t peakBin = k0;
-                        float peakM = 0.0f;
-                        float sumSq = 0.0f;
-                        for (size_t k = k0; k <= k1; k++) {
-                            const float m = std::hypot(re[k], im[k]) * invScale;
-                            sumSq += m * m;
-                            if (m > peakM) {
-                                peakM = m;
-                                peakBin = k;
-                            }
+                        if (instEnergy[ch][b] > frameMaxEnergy) {
+                            frameMaxEnergy = instEnergy[ch][b];
                         }
-                        const float rmsM = std::sqrt(sumSq / static_cast<float>(k1 - k0 + 1u));
-                        const float e = std::log1p((0.65f * peakM + 0.35f * rmsM) * 58.0f);
-                        instEnergy[ch][b] = e;
-                        instFreq[ch][b] = std::max(30.0f, static_cast<float>(peakBin) * binHz);
-                        if (e > frameMaxEnergy) frameMaxEnergy = e;
                     }
                 }
 
@@ -1984,7 +1770,7 @@ bool AudioPreviewStream::start(const std::filesystem::path& audioPath, const int
                     agcPeak = std::max(0.45f, agcPeak * 0.985f + frameMaxEnergy * 0.015f);
                 }
 
-                std::fill(coreBuf.begin(), coreBuf.end(), 0.0f);
+                renderer.beginFrame(dim);
 
                 const size_t totalWaves = static_cast<size_t>(channels) * numBands;
                 const float densityScale = std::clamp(8.0f / static_cast<float>(std::max<size_t>(8u, totalWaves)), 0.52f, 1.0f);
@@ -2009,158 +1795,49 @@ bool AudioPreviewStream::start(const std::filesystem::path& audioPath, const int
                         }
                         st.history[kHistSlices - 1] = st.smoothAmp;
 
-                        const float freqLog = std::clamp((std::log(std::max(30.0f, st.smoothFreqHz)) - logMinHz) * invLogSpan, 0.0f, 1.0f);
-                        const float visualCycles = 1.6f + 11.0f * freqLog * (0.65f + 0.35f * freqLog);
+                        const float freqLog = audio_vis::normalizedFreqLog(st.smoothFreqHz);
                         const float phaseSpeed = (2.6f + 6.4f * freqLog) * (0.55f + 0.85f * st.smoothAmp);
                         st.phase += dt * phaseSpeed;
-                        if (st.phase > kAudioTwoPi * 64.0f) {
-                            st.phase -= kAudioTwoPi * 64.0f;
+                        if (st.phase > audio_vis::kTwoPi * 64.0f) {
+                            st.phase -= audio_vis::kTwoPi * 64.0f;
                         }
 
-                        float chOffset = 0.0f;
-                        float bandOffset = 0.0f;
-                        if (channels == 2) {
-                            chOffset = (ch == 0 ? -1.0f : 1.0f) * static_cast<float>(dim) * 0.022f;
-                            bandOffset = (static_cast<float>(b) - 0.5f * static_cast<float>(numBands - 1)) *
-                                    static_cast<float>(dim) * 0.007f;
-                        } else if (channels > 2) {
-                            const float normIdx = (static_cast<float>(ch) / static_cast<float>(channels - 1)) * 2.0f - 1.0f;
-                            chOffset = normIdx * static_cast<float>(dim) * 0.055f;
-                            bandOffset = (static_cast<float>(b) - 0.5f * static_cast<float>(numBands - 1)) *
-                                    static_cast<float>(dim) * 0.006f;
-                        } else {
-                            bandOffset = (static_cast<float>(b) - 0.5f * static_cast<float>(numBands - 1)) *
-                                    static_cast<float>(dim) * 0.007f;
-                        }
-
-                        const float bandAmpScale = 1.0f - 0.20f * freqLog;
-                        const float waveBaseAmp = maxVisualAmp * bandAmpScale;
-
-                        for (size_t i = 0; i < xCount; i++) {
-                            const float u = uTable[i];
-                            const float taper = taperTable[i];
-                            const float histSample = std::clamp(
-                                    audioCatmullRom(st.history, u * static_cast<float>(kHistSlices - 1)), 0.0f, 1.0f);
-                            const float amp = (0.48f * st.smoothAmp + 0.52f * histSample) * waveBaseAmp * taper;
-                            const float centerY = baseCenterY + (chOffset + bandOffset) * taper;
-                            ys[i] = centerY - amp * std::sin(kAudioTwoPi * visualCycles * u + st.phase);
-                        }
-
-                        Rgb col;
-                        if (channels == 1) {
-                            col = kMonoPalette[b % 6u];
-                        } else if (channels == 2) {
-                            col = (ch == 0) ? kLeftPalette[b % 4u] : kRightPalette[b % 4u];
-                        } else {
-                            col = kMultiChPalette[static_cast<size_t>(ch) % 16u];
-                            if (numBands == 2u && b == 1u) {
-                                // Slightly brighten high-band companion wave for 3-4ch files.
-                                col.r = std::min(1.0f, col.r * 0.85f + 0.22f);
-                                col.g = std::min(1.0f, col.g * 0.85f + 0.22f);
-                                col.b = std::min(1.0f, col.b * 0.85f + 0.22f);
-                            }
-                        }
-                        const float intensity = ((channels > 2) ? (0.28f + 0.72f * st.smoothAmp) : (0.52f + 0.48f * st.smoothAmp)) *
+                        audio_vis::AudioWaveformRenderer::WaveDesc desc;
+                        desc.channels = channels;
+                        desc.channel = ch;
+                        desc.bandIdx = b;
+                        desc.numBands = numBands;
+                        desc.freqHz = st.smoothFreqHz;
+                        desc.phase = st.phase;
+                        desc.constAmp = 0.48f * st.smoothAmp;
+                        desc.envAmp = 0.52f;
+                        desc.env = st.history.data();
+                        desc.envCount = st.history.size();
+                        desc.intensity = ((channels > 2) ? (0.28f + 0.72f * st.smoothAmp) : (0.52f + 0.48f * st.smoothAmp)) *
                                 (0.72f + 0.28f * densityScale);
-                        const float halfThick = (1.65f - 0.45f * freqLog) * (static_cast<float>(dim) / 512.0f) * densityScale;
-                        drawAudioCurveColumnWise(
-                                coreBuf, dim, dim, xStart, ys, halfThick,
-                                col.r * intensity, col.g * intensity, col.b * intensity);
+                        desc.densityScale = densityScale;
+                        desc.cyclesSlope = 11.0f;
+                        desc.highFreqAtten = 0.20f;
+                        desc.multiChBandOffsetScale = 0.006f;
+                        renderer.drawWave(desc);
                     }
                 }
 
-                // Half-res optical neon glow matching the static audio thumbnail look.
-                int halfW = 0, halfH = 0;
-                downsample2xRgbReuse(coreBuf, dim, dim, halfCore, halfW, halfH);
-                gaussianBlurRgbReuse(halfCore, halfW, halfH, std::max(1, halfW / 128), blurTmp, tightGlow);
-                gaussianBlurRgbReuse(halfCore, halfW, halfH, std::max(3, halfW / 42), blurTmp, wideGlow);
+                // Half-res optical neon glow + HDR tone-mapped transparent RGBA matching the static thumbnail.
+                renderer.compositeToRgba(rgba);
 
-                std::fill(rgba.begin(), rgba.end(), 0);
-                for (int y = 0; y < dim; y++) {
-                    const float gyf = std::clamp((static_cast<float>(y) + 0.5f) * 0.5f - 0.5f, 0.0f, static_cast<float>(halfH - 1));
-                    const int gy0 = static_cast<int>(gyf);
-                    const int gy1 = std::min(halfH - 1, gy0 + 1);
-                    const float wy = gyf - static_cast<float>(gy0);
-                    const size_t gRow0 = static_cast<size_t>(gy0) * static_cast<size_t>(halfW) * 3u;
-                    const size_t gRow1 = static_cast<size_t>(gy1) * static_cast<size_t>(halfW) * 3u;
-                    const size_t cRow = static_cast<size_t>(y) * static_cast<size_t>(dim) * 3u;
-                    const size_t oRow = static_cast<size_t>(y) * static_cast<size_t>(dim) * 4u;
-
-                    for (int x = 0; x < dim; x++) {
-                        const float gxf = std::clamp((static_cast<float>(x) + 0.5f) * 0.5f - 0.5f, 0.0f, static_cast<float>(halfW - 1));
-                        const int gx0 = static_cast<int>(gxf);
-                        const int gx1 = std::min(halfW - 1, gx0 + 1);
-                        const float wx = gxf - static_cast<float>(gx0);
-                        const float w00 = (1.0f - wx) * (1.0f - wy);
-                        const float w10 = wx * (1.0f - wy);
-                        const float w01 = (1.0f - wx) * wy;
-                        const float w11 = wx * wy;
-
-                        const size_t gi00 = gRow0 + static_cast<size_t>(gx0) * 3u;
-                        const size_t gi10 = gRow0 + static_cast<size_t>(gx1) * 3u;
-                        const size_t gi01 = gRow1 + static_cast<size_t>(gx0) * 3u;
-                        const size_t gi11 = gRow1 + static_cast<size_t>(gx1) * 3u;
-
-                        const float tR = w00 * tightGlow[gi00 + 0] + w10 * tightGlow[gi10 + 0] + w01 * tightGlow[gi01 + 0] + w11 * tightGlow[gi11 + 0];
-                        const float tG = w00 * tightGlow[gi00 + 1] + w10 * tightGlow[gi10 + 1] + w01 * tightGlow[gi01 + 1] + w11 * tightGlow[gi11 + 1];
-                        const float tB = w00 * tightGlow[gi00 + 2] + w10 * tightGlow[gi10 + 2] + w01 * tightGlow[gi01 + 2] + w11 * tightGlow[gi11 + 2];
-
-                        const float wR = w00 * wideGlow[gi00 + 0] + w10 * wideGlow[gi10 + 0] + w01 * wideGlow[gi01 + 0] + w11 * wideGlow[gi11 + 0];
-                        const float wG = w00 * wideGlow[gi00 + 1] + w10 * wideGlow[gi10 + 1] + w01 * wideGlow[gi01 + 1] + w11 * wideGlow[gi11 + 1];
-                        const float wB = w00 * wideGlow[gi00 + 2] + w10 * wideGlow[gi10 + 2] + w01 * wideGlow[gi01 + 2] + w11 * wideGlow[gi11 + 2];
-
-                        const size_t cIdx = cRow + static_cast<size_t>(x) * 3u;
-                        const float coreR = coreBuf[cIdx + 0];
-                        const float coreG = coreBuf[cIdx + 1];
-                        const float coreB = coreBuf[cIdx + 2];
-                        const float hot = std::max({coreR, coreG, coreB}) * 0.08f;
-
-                        float emR = wR * 0.34f + tR * 0.40f + coreR * 1.00f + hot;
-                        float emG = wG * 0.34f + tG * 0.40f + coreG * 1.00f + hot;
-                        float emB = wB * 0.34f + tB * 0.40f + coreB * 1.00f + hot;
-
-                        emR = emR / (1.0f + 0.72f * emR);
-                        emG = emG / (1.0f + 0.72f * emG);
-                        emB = emB / (1.0f + 0.72f * emB);
-
-                        const float peak = std::clamp(std::max({emR, emG, emB}), 0.0f, 1.0f);
-                        const uint8_t aByte = audioLinearToSrgbByte(peak, toSrgb);
-                        if (aByte > 0) {
-                            const float aLin = static_cast<float>(aByte) * (1.0f / 255.0f);
-                            const float invA = 1.0f / aLin;
-                            const size_t oIdx = oRow + static_cast<size_t>(x) * 4u;
-                            rgba[oIdx + 0] = audioLinearToSrgbByte(emR * invA, toSrgb);
-                            rgba[oIdx + 1] = audioLinearToSrgbByte(emG * invA, toSrgb);
-                            rgba[oIdx + 2] = audioLinearToSrgbByte(emB * invA, toSrgb);
-                            rgba[oIdx + 3] = aByte;
-                        }
-                    }
-                }
-
-                {
-                    const std::lock_guard<std::mutex> lock(implPtr->frameMutex);
-                    if (implPtr->latestFrame.size() != rgba.size()) {
-                        implPtr->latestFrame.resize(rgba.size());
-                    }
-                    std::memcpy(implPtr->latestFrame.data(), rgba.data(), rgba.size());
-                    implPtr->frameW = dim;
-                    implPtr->frameH = dim;
-                    implPtr->hasNewFrame = true;
-                }
+                implPtr->mailbox.publishFrame(rgba.data(), rgba.size(), dim, dim);
 
                 nextTick += frameInterval;
                 const auto now = std::chrono::steady_clock::now();
                 if (now < nextTick) {
-                    std::unique_lock<std::mutex> lk(implPtr->paceMutex);
-                    implPtr->paceCv.wait_until(lk, nextTick, [implPtr]() {
-                        return implPtr->stopRequested.load(std::memory_order_acquire);
-                    });
+                    implPtr->mailbox.waitPacedUntil(nextTick);
                 } else if (now > nextTick + std::chrono::milliseconds(100)) {
                     nextTick = now;
                 }
             }
 
-            implPtr->running.store(false, std::memory_order_release);
+            implPtr->mailbox.markStopped();
         });
         return true;
     } catch (...) {
@@ -2176,20 +1853,11 @@ void AudioPreviewStream::stop() {
 }
 
 bool AudioPreviewStream::isRunning() const {
-    return impl_ && impl_->running.load(std::memory_order_acquire);
+    return impl_ && impl_->mailbox.isRunning();
 }
 
-bool AudioPreviewStream::takeLatestFrame(std::vector<uint8_t>& outRgba, int& outWidth, int& outHeight) {
-    if (!impl_) return false;
-    const std::lock_guard<std::mutex> lock(impl_->frameMutex);
-    if (!impl_->hasNewFrame || impl_->latestFrame.empty() || impl_->frameW <= 0 || impl_->frameH <= 0) {
-        return false;
-    }
-    outRgba.swap(impl_->latestFrame);
-    outWidth = impl_->frameW;
-    outHeight = impl_->frameH;
-    impl_->hasNewFrame = false;
-    return true;
+bool AudioPreviewStream::takeLatestFrame(std::vector<uint8_t>& outRgba, int& outW, int& outH) {
+    return impl_ && impl_->mailbox.takeLatestFrame(outRgba, outW, outH);
 }
 
 }  // namespace media

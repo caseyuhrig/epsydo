@@ -4,6 +4,8 @@ material {
     shadingModel : unlit,
     blending : opaque,
     culling : none,
+    depthWrite : false,
+    depthCulling : false,
     flipUV : false,
     requires : [ uv0 ],
     parameters : [

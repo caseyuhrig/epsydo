@@ -216,10 +216,6 @@ void ThumbCache::runAndPublishJob(
         done.failed = true;
     }
 
-    // Release the unpadded staging buffer once mip levels are built so queued thumbnails stay lean.
-    done.rgba.clear();
-    done.rgba.shrink_to_fit();
-
     {
         const std::lock_guard<std::mutex> lock(mutex_);
         if (isFastWorker && fastInFlightCount_ > 0) {

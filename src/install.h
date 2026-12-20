@@ -4,7 +4,6 @@
 
 struct InstallResult {
     bool success = false;
-    bool openedDefaultAppsSettings = false;
     std::string summary;
 };
 

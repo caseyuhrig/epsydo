@@ -1,5 +1,8 @@
 #include "image_io.h"
 
+#include "file_utils.h"
+#include "platform.h"
+
 #define STB_IMAGE_IMPLEMENTATION
 #include <stb_image.h>
 
@@ -13,13 +16,15 @@
 #include <webp/demux.h>
 
 #include <algorithm>
-#include <atomic>
 #include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
+#include <memory>
+#include <mutex>
 #include <string_view>
 #include <vector>
 
@@ -27,6 +32,39 @@ namespace {
 
 constexpr size_t MAX_ANIMATION_BYTES = 256u * 1024u * 1024u;
 constexpr int MAX_ANIMATION_FRAMES = 600;
+
+struct FileCloser {
+    void operator()(FILE* file) const noexcept {
+        if (file != nullptr) {
+            std::fclose(file);
+        }
+    }
+};
+using UniqueFile = std::unique_ptr<FILE, FileCloser>;
+
+struct WebPAnimDecoderDeleter {
+    void operator()(WebPAnimDecoder* dec) const noexcept {
+        if (dec != nullptr) {
+            WebPAnimDecoderDelete(dec);
+        }
+    }
+};
+using WebPAnimDecoderPtr = std::unique_ptr<WebPAnimDecoder, WebPAnimDecoderDeleter>;
+
+void initStbiLoadDefaults() {
+    static std::once_flag flag;
+    std::call_once(flag, []() {
+        stbi_set_flip_vertically_on_load(false);
+    });
+}
+
+void initStbiWriteDefaults() {
+    static std::once_flag flag;
+    std::call_once(flag, []() {
+        // Compression level 1 gives ~4x faster PNG writes for small 256px thumbnails.
+        stbi_write_png_compression_level = 1;
+    });
+}
 
 FILE* openFilePortable(const std::filesystem::path& filePath, const char* mode) {
 #ifdef _WIN32
@@ -42,34 +80,44 @@ FILE* openFilePortable(const std::filesystem::path& filePath, const char* mode) 
 
 bool readAllBytes(const std::filesystem::path& filePath, std::vector<uint8_t>& out, const size_t maxBytes = 512u * 1024u * 1024u) {
     out.clear();
-    FILE* file = openFilePortable(filePath, "rb");
-    if (file == nullptr) return false;
-    if (std::fseek(file, 0, SEEK_END) != 0) {
-        std::fclose(file);
+    UniqueFile file(openFilePortable(filePath, "rb"));
+    if (!file) return false;
+    if (std::fseek(file.get(), 0, SEEK_END) != 0) {
         return false;
     }
     const long long fileSize =
 #ifdef _WIN32
-            _ftelli64(file);
+            _ftelli64(file.get());
 #else
-            static_cast<long long>(std::ftell(file));
+            static_cast<long long>(std::ftell(file.get()));
 #endif
     if (fileSize <= 0 || static_cast<uint64_t>(fileSize) > maxBytes) {
-        std::fclose(file);
         return false;
     }
-    std::rewind(file);
+    std::rewind(file.get());
     out.resize(static_cast<size_t>(fileSize));
-    const size_t readBytes = std::fread(out.data(), 1, out.size(), file);
-    std::fclose(file);
+    const size_t readBytes = std::fread(out.data(), 1, out.size(), file.get());
+    file.reset();
     out.resize(readBytes);
     return !out.empty();
 }
 
+struct PngWriteCtx {
+    FILE* file = nullptr;
+    bool failed = false;
+};
+
 void writeChunkToFile(void* context, void* data, const int size) {
-    auto* file = static_cast<FILE*>(context);
-    if (file != nullptr && data != nullptr && size > 0) {
-        std::fwrite(data, 1, static_cast<size_t>(size), file);
+    auto* ctx = static_cast<PngWriteCtx*>(context);
+    if (ctx == nullptr || ctx->file == nullptr || ctx->failed) return;
+    if (size <= 0) return;
+    if (data == nullptr) {
+        ctx->failed = true;
+        return;
+    }
+    const size_t expected = static_cast<size_t>(size);
+    if (std::fwrite(data, 1, expected, ctx->file) != expected) {
+        ctx->failed = true;
     }
 }
 
@@ -112,7 +160,7 @@ int readExifOrientationFromTiff(const uint8_t* tiff, const size_t len) {
         return 1;
     }
     const uint32_t ifd0 = readU32(tiff + 4, le);
-    if (ifd0 + 2u > len) return 1;
+    if (static_cast<size_t>(ifd0) + 2u > len) return 1;
     const uint16_t count = readU16(tiff + ifd0, le);
     for (uint16_t i = 0; i < count; i++) {
         const size_t entry = static_cast<size_t>(ifd0) + 2u + static_cast<size_t>(i) * 12u;
@@ -215,15 +263,14 @@ LoadedImage decodeWebpBuffer(const uint8_t* data, const size_t size, const std::
         opt.color_mode = MODE_RGBA;
         opt.use_threads = 1;
 
-        WebPAnimDecoder* dec = WebPAnimDecoderNew(&webpData, &opt);
-        if (dec == nullptr) {
+        WebPAnimDecoderPtr dec(WebPAnimDecoderNew(&webpData, &opt));
+        if (!dec) {
             result.error = "Could not initialize WebP animation decoder: " + displayPath;
             return result;
         }
 
         WebPAnimInfo animInfo{};
-        if (!WebPAnimDecoderGetInfo(dec, &animInfo) || animInfo.canvas_width == 0 || animInfo.canvas_height == 0) {
-            WebPAnimDecoderDelete(dec);
+        if (!WebPAnimDecoderGetInfo(dec.get(), &animInfo) || animInfo.canvas_width == 0 || animInfo.canvas_height == 0) {
             result.error = "Invalid WebP animation header: " + displayPath;
             return result;
         }
@@ -239,10 +286,10 @@ LoadedImage decodeWebpBuffer(const uint8_t* data, const size_t size, const std::
         size_t totalAlloc = 0;
         bool exceededLimit = false;
 
-        while (WebPAnimDecoderHasMoreFrames(dec)) {
+        while (WebPAnimDecoderHasMoreFrames(dec.get())) {
             uint8_t* buf = nullptr;
             int timestamp = 0;
-            if (!WebPAnimDecoderGetNext(dec, &buf, &timestamp) || buf == nullptr) break;
+            if (!WebPAnimDecoderGetNext(dec.get(), &buf, &timestamp) || buf == nullptr) break;
             const int delayMs = std::max(16, timestamp - prevTimestamp);
             prevTimestamp = timestamp;
 
@@ -273,7 +320,7 @@ LoadedImage decodeWebpBuffer(const uint8_t* data, const size_t size, const std::
                 totalAlloc += frameBytes;
             }
         }
-        WebPAnimDecoderDelete(dec);
+        dec.reset();
 
         if (result.pixels == nullptr) {
             result.error = "Could not decode WebP animation frame: " + displayPath;
@@ -308,7 +355,7 @@ LoadedImage decodeGifBuffer(const uint8_t* data, const size_t size, const std::s
         int h = 0;
         int frameCount = 0;
         int comp = 0;
-        stbi_set_flip_vertically_on_load(false);
+        initStbiLoadDefaults();
         unsigned char* allFrames = stbi_load_gif_from_memory(
                 data, static_cast<int>(size), &delays, &w, &h, &frameCount, &comp, 4);
         if (allFrames != nullptr && w > 0 && h > 0 && frameCount > 0) {
@@ -346,7 +393,7 @@ LoadedImage decodeGifBuffer(const uint8_t* data, const size_t size, const std::s
     }
 
     int channels = 0;
-    stbi_set_flip_vertically_on_load(false);
+    initStbiLoadDefaults();
     result.pixels = stbi_load_from_memory(data, static_cast<int>(size), &result.width, &result.height, &channels, 4);
     result.allocator = LoadedImage::PixelAllocator::Stbi;
     if (result.pixels == nullptr || result.width <= 0 || result.height <= 0) {
@@ -356,8 +403,6 @@ LoadedImage decodeGifBuffer(const uint8_t* data, const size_t size, const std::s
     }
     return result;
 }
-
-std::atomic<uint64_t> tempFileCounter{0};
 
 }  // namespace
 
@@ -385,8 +430,7 @@ std::filesystem::path pathFromUtf8(const std::string& utf8) {
 }
 
 std::string utf8FromPath(const std::filesystem::path& path) {
-    const std::u8string u8 = path.u8string();
-    return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
+    return file_utils::utf8FromPath(path);
 }
 
 std::filesystem::path resolveFullPath(const std::filesystem::path& filePath) {
@@ -428,7 +472,7 @@ LoadedImage decodeImageFile(const std::filesystem::path& filePath, const bool de
     }
 
     int channels = 0;
-    stbi_set_flip_vertically_on_load(false);
+    initStbiLoadDefaults();
     result.pixels = stbi_load_from_memory(
             bytes.data(), static_cast<int>(bytes.size()), &result.width, &result.height, &channels, 4);
     result.allocator = LoadedImage::PixelAllocator::Stbi;
@@ -466,7 +510,7 @@ LoadedImage decodeImageMemory(const uint8_t* data, const size_t size) {
             return decodeWebpBuffer(data, size, "<memory>", false);
         }
         int channels = 0;
-        stbi_set_flip_vertically_on_load(false);
+        initStbiLoadDefaults();
         result.pixels = stbi_load_from_memory(
                 data, static_cast<int>(size), &result.width, &result.height, &channels, 4);
         result.allocator = LoadedImage::PixelAllocator::Stbi;
@@ -508,48 +552,45 @@ std::vector<uint8_t> resizeRgbaSrgb(
 }
 
 bool writePngFileAtomic(const std::filesystem::path& targetPath, const uint8_t* rgba, const int width, const int height) {
+    std::filesystem::path tempPath;
     try {
-    if (rgba == nullptr || width <= 0 || height <= 0 || width > 16384 || height > 16384 || targetPath.empty()) return false;
+        if (rgba == nullptr || width <= 0 || height <= 0 || width > 16384 || height > 16384 || targetPath.empty()) {
+            return false;
+        }
 
-    std::error_code ec;
-    const std::filesystem::path parent = targetPath.parent_path();
-    if (!parent.empty()) {
-        std::filesystem::create_directories(parent, ec);
-        if (ec) return false;
-    }
+        std::error_code ec;
+        const std::filesystem::path parent = targetPath.parent_path();
+        if (!parent.empty()) {
+            std::filesystem::create_directories(parent, ec);
+            if (ec) return false;
+        }
 
-    const uint64_t nonce = tempFileCounter.fetch_add(1, std::memory_order_relaxed);
-    std::filesystem::path tempPath = targetPath;
-    tempPath += ".tmp." + std::to_string(nonce);
+        tempPath = file_utils::makeUniqueTempPath(targetPath);
 
-    FILE* file = openFilePortable(tempPath, "wb");
-    if (file == nullptr) return false;
+        UniqueFile file(openFilePortable(tempPath, "wb"));
+        if (!file) return false;
 
-    // Compression level 1 gives ~4x faster PNG writes for small 256px thumbnails.
-    stbi_write_png_compression_level = 1;
-    const int ok = stbi_write_png_to_func(writeChunkToFile, file, width, height, 4, rgba, width * 4);
-    const bool flushOk = (std::fflush(file) == 0);
-    std::fclose(file);
+        initStbiWriteDefaults();
+        PngWriteCtx ctx{file.get(), false};
+        const int ok = stbi_write_png_to_func(writeChunkToFile, &ctx, width, height, 4, rgba, width * 4);
+        const bool writeOk = (ok != 0) && !ctx.failed && (std::fflush(file.get()) == 0) && (std::ferror(file.get()) == 0);
+        const bool closeOk = (std::fclose(file.release()) == 0);
 
-    if (!ok || !flushOk) {
-        std::filesystem::remove(tempPath, ec);
-        return false;
-    }
-
-    std::filesystem::rename(tempPath, targetPath, ec);
-    if (ec) {
-        // On Windows rename may fail if target already exists from another thread; replace cleanly.
-        ec.clear();
-        std::filesystem::remove(targetPath, ec);
-        ec.clear();
-        std::filesystem::rename(tempPath, targetPath, ec);
-        if (ec) {
+        if (!writeOk || !closeOk) {
             std::filesystem::remove(tempPath, ec);
             return false;
         }
-    }
-    return true;
+
+        if (!platform::replaceFileAtomic(tempPath, targetPath)) {
+            std::filesystem::remove(tempPath, ec);
+            return false;
+        }
+        return true;
     } catch (...) {
+        if (!tempPath.empty()) {
+            std::error_code ec;
+            std::filesystem::remove(tempPath, ec);
+        }
         return false;
     }
 }
@@ -560,13 +601,13 @@ bool probeImageDimensions(const std::filesystem::path& filePath, int& width, int
     channels = 0;
     if (filePath.empty()) return false;
 
-    FILE* file = openFilePortable(filePath, "rb");
-    if (file == nullptr) return false;
+    UniqueFile file(openFilePortable(filePath, "rb"));
+    if (!file) return false;
 
     uint8_t header[64]{};
-    const size_t readHdr = std::fread(header, 1, sizeof(header), file);
+    const size_t readHdr = std::fread(header, 1, sizeof(header), file.get());
     if (isWebpHeader(header, readHdr)) {
-        std::fclose(file);
+        file.reset();
         WebPBitstreamFeatures features{};
         if (WebPGetFeatures(header, readHdr, &features) == VP8_STATUS_OK &&
             features.width > 0 && features.height > 0) {
@@ -583,19 +624,18 @@ bool probeImageDimensions(const std::filesystem::path& filePath, int& width, int
         return false;
     }
 
-    std::rewind(file);
-    const int ok = stbi_info_from_file(file, &width, &height, &channels);
+    std::rewind(file.get());
+    const int ok = stbi_info_from_file(file.get(), &width, &height, &channels);
     if (ok != 0 && width > 0 && height > 0 && isJpegHeader(header, readHdr)) {
         // Check first 64KB for EXIF Orientation so probed dimensions match auto-oriented pixels.
-        std::rewind(file);
+        std::rewind(file.get());
         std::vector<uint8_t> headBuf(65536);
-        const size_t got = std::fread(headBuf.data(), 1, headBuf.size(), file);
+        const size_t got = std::fread(headBuf.data(), 1, headBuf.size(), file.get());
         const int orient = readJpegExifOrientation(headBuf.data(), got);
         if (orient >= 5 && orient <= 8) {
             std::swap(width, height);
         }
     }
-    std::fclose(file);
     return ok != 0 && width > 0 && height > 0;
 }
 
@@ -615,26 +655,11 @@ std::optional<std::string> inflateZlibBytes(const uint8_t* data, const size_t si
 }
 
 bool isSupportedVideoExtension(const std::filesystem::path& p) {
-    std::string ext = p.extension().string();
-    for (char& ch : ext) {
-        if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
-    }
-    return ext == ".mp4" || ext == ".m4v" || ext == ".mov" || ext == ".mkv" ||
-           ext == ".webm" || ext == ".avi" || ext == ".wmv" || ext == ".flv" ||
-           ext == ".mpg" || ext == ".mpeg" || ext == ".ts" || ext == ".m2ts" ||
-           ext == ".mts" || ext == ".3gp" || ext == ".ogv" || ext == ".vob" ||
-           ext == ".asf" || ext == ".rmvb" || ext == ".divx";
+    return file_utils::isVideoPath(p);
 }
 
 bool isSupportedAudioExtension(const std::filesystem::path& p) {
-    std::string ext = p.extension().string();
-    for (char& ch : ext) {
-        if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
-    }
-    return ext == ".mp3" || ext == ".wav" || ext == ".flac" || ext == ".ogg" ||
-           ext == ".opus" || ext == ".m4a" || ext == ".aac" || ext == ".wma" ||
-           ext == ".aiff" || ext == ".aif" || ext == ".alac" || ext == ".ape" ||
-           ext == ".wv" || ext == ".mka" || ext == ".amr";
+    return file_utils::isAudioPath(p);
 }
 
 PerceptualHash computePerceptualDHash(const uint8_t* rgba, const int width, const int height) {

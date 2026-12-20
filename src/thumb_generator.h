@@ -16,7 +16,6 @@ struct CompletedThumb {
     size_t fileIndex = 0;
     int width = 0;
     int height = 0;
-    std::vector<uint8_t> rgba;
     std::vector<ThumbMipLevel> mips;
     bool bottomIsLight = false;
     bool isFullFrameThumb = false;
@@ -24,9 +23,10 @@ struct CompletedThumb {
     bool failed = false;
 };
 
-// Custom thumbnail generator with per-type & file-size dispatch, hung-Shell recovery,
-// native page-1 PDF rendering (for large PDFs and Shell fallbacks), and disk caching
-// under ~/.epsydo/thumbs/<path>/<filename>.thumb512.png.
+// Custom thumbnail generator with polymorphic per-type provider dispatch, hung-Shell
+// recovery, native page-1 PDF rendering (for large PDFs and Shell fallbacks), and disk
+// caching under ~/.epsydo/thumbs/<path>/<filename>.thumb512.png (plus .sine2sa4.png for
+// audio and .folder512v4.png for folders).
 class ThumbGenerator {
 public:
     static constexpr int MAX_THUMB_DIM = 512;
@@ -44,7 +44,8 @@ public:
 
     static bool isPdfExtension(const std::filesystem::path& path);
 
-    // Computes ~/.epsydo/thumbs/<path>/<filename>.thumb512.png for a resolved source path.
+    // Computes the canonical ~/.epsydo/thumbs/<path>/<filename><suffix> cache path for a
+    // resolved source file or directory (.thumb512.png, .sine2sa4.png, or .folder512v4.png).
     static std::filesystem::path cachePathFor(const std::filesystem::path& sourcePath);
 
     static bool isThumbCacheFresh(

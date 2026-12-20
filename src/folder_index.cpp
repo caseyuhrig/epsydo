@@ -1,8 +1,8 @@
 #include "folder_index.h"
+#include "file_utils.h"
 #include "platform.h"
 
 #include <algorithm>
-#include <array>
 #include <cctype>
 #include <string>
 #include <string_view>
@@ -17,19 +17,6 @@ unsigned char toLowerAscii(const unsigned char ch) {
 
 bool isDigitAscii(const unsigned char ch) {
     return ch >= '0' && ch <= '9';
-}
-
-std::string pathToUtf8(const std::filesystem::path& path) {
-    const std::u8string u8 = path.u8string();
-    return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
-}
-
-std::string lowerAsciiString(std::string_view text) {
-    std::string result(text.size(), '\0');
-    for (size_t i = 0; i < text.size(); i++) {
-        result[i] = static_cast<char>(toLowerAscii(static_cast<unsigned char>(text[i])));
-    }
-    return result;
 }
 
 // Strict-weak-ordering natural comparator (case-insensitive, numeric digit runs).
@@ -89,7 +76,8 @@ std::filesystem::path normalizeDirectoryPath(const std::filesystem::path& dirPat
 
 bool sameFilename(const std::filesystem::path& a, const std::filesystem::path& b) {
 #ifdef _WIN32
-    return lowerAsciiString(pathToUtf8(a.filename())) == lowerAsciiString(pathToUtf8(b.filename()));
+    return file_utils::asciiLower(file_utils::utf8FromPath(a.filename())) ==
+           file_utils::asciiLower(file_utils::utf8FromPath(b.filename()));
 #else
     return a.filename() == b.filename();
 #endif
@@ -97,7 +85,8 @@ bool sameFilename(const std::filesystem::path& a, const std::filesystem::path& b
 
 bool sameDirectory(const std::filesystem::path& a, const std::filesystem::path& b) {
 #ifdef _WIN32
-    return lowerAsciiString(pathToUtf8(a)) == lowerAsciiString(pathToUtf8(b));
+    return file_utils::asciiLower(file_utils::utf8FromPath(a)) ==
+           file_utils::asciiLower(file_utils::utf8FromPath(b));
 #else
     return a == b;
 #endif
@@ -137,12 +126,7 @@ void FolderIndex::cancelAndJoinWorker() {
 }
 
 bool FolderIndex::isSupportedImageExtension(const std::filesystem::path& filePath) {
-    const std::string ext = lowerAsciiString(pathToUtf8(filePath.extension()));
-    static constexpr std::array<std::string_view, 14> SUPPORTED = {
-            ".png", ".jpg", ".jpeg", ".jfif", ".webp", ".bmp", ".tga", ".gif",
-            ".psd", ".hdr", ".pic", ".pnm", ".pgm", ".ppm",
-    };
-    return std::find(SUPPORTED.begin(), SUPPORTED.end(), ext) != SUPPORTED.end();
+    return file_utils::isImagePath(filePath);
 }
 
 void FolderIndex::sortEntries(std::vector<Entry>& entries, const FolderSortOrder order) {
@@ -274,7 +258,7 @@ void FolderIndex::startScan(
                 if (!platform::isHiddenDirectory(entryPath)) {
                     std::error_code timeEc;
                     const auto writeTime = entry.last_write_time(timeEc);
-                    foundDirs.push_back({entryPath, pathToUtf8(entryPath.filename()), writeTime, !timeEc});
+                    foundDirs.push_back({entryPath, file_utils::utf8FromPath(entryPath.filename()), writeTime, !timeEc});
                 }
             } else {
                 std::error_code typeEc;
@@ -282,11 +266,11 @@ void FolderIndex::startScan(
                     if (isSupportedImageExtension(entryPath)) {
                         std::error_code timeEc;
                         const auto writeTime = entry.last_write_time(timeEc);
-                        found.push_back({entryPath, pathToUtf8(entryPath.filename()), writeTime, !timeEc});
+                        found.push_back({entryPath, file_utils::utf8FromPath(entryPath.filename()), writeTime, !timeEc});
                     } else if (!platform::isHiddenFile(entryPath)) {
                         std::error_code timeEc;
                         const auto writeTime = entry.last_write_time(timeEc);
-                        foundOther.push_back({entryPath, pathToUtf8(entryPath.filename()), writeTime, !timeEc});
+                        foundOther.push_back({entryPath, file_utils::utf8FromPath(entryPath.filename()), writeTime, !timeEc});
                     }
                 }
             }
@@ -307,7 +291,7 @@ void FolderIndex::startScan(
                 if (std::filesystem::exists(*focusFile, existEc) && !existEc) {
                     std::error_code timeEc;
                     const auto writeTime = std::filesystem::last_write_time(*focusFile, timeEc);
-                    found.push_back({*focusFile, pathToUtf8(focusFile->filename()), writeTime, !timeEc});
+                    found.push_back({*focusFile, file_utils::utf8FromPath(focusFile->filename()), writeTime, !timeEc});
                 }
             }
         }
@@ -423,14 +407,19 @@ std::filesystem::path FolderIndex::directory() const {
 }
 
 bool FolderIndex::removeFile(const std::filesystem::path& filePath) {
+    if (filePath.empty()) return false;
     std::unique_lock<std::mutex> lock(mutex_);
     readyCv_.wait(lock, [this]() { return ready_ || stopping_; });
-    if (stopping_ || entries_.empty() || directory_.empty()) return false;
+    if (stopping_ || directory_.empty() ||
+        (entries_.empty() && otherFiles_.empty() && directories_.empty())) {
+        return false;
+    }
 
-    const std::filesystem::path normalized = normalizePath(filePath);
+    const std::filesystem::path normalized = normalizeDirectoryPath(filePath);
     const std::filesystem::path fileDir = normalizeDirectoryPath(normalized.parent_path());
     if (!sameDirectory(directory_, fileDir)) return false;
 
+    bool removed = false;
     for (size_t i = 0; i < entries_.size(); i++) {
         if (sameFilename(entries_[i].path, normalized)) {
             entries_.erase(entries_.begin() + static_cast<std::ptrdiff_t>(i));
@@ -441,62 +430,114 @@ bool FolderIndex::removeFile(const std::filesystem::path& filePath) {
             } else if (currentIndex_ >= entries_.size()) {
                 currentIndex_ = entries_.size() - 1;
             }
-            return true;
+            removed = true;
+            break;
         }
     }
-    return false;
+
+    auto eraseFromList = [&](std::vector<Entry>& list) {
+        for (size_t i = 0; i < list.size(); i++) {
+            if (sameFilename(list[i].path, normalized)) {
+                list.erase(list.begin() + static_cast<std::ptrdiff_t>(i));
+                removed = true;
+                break;
+            }
+        }
+    };
+    eraseFromList(otherFiles_);
+    eraseFromList(directories_);
+
+    return removed;
 }
 
 size_t FolderIndex::removeFiles(const std::vector<std::filesystem::path>& filePaths) {
     if (filePaths.empty()) return 0;
     std::unique_lock<std::mutex> lock(mutex_);
     readyCv_.wait(lock, [this]() { return ready_ || stopping_; });
-    if (stopping_ || entries_.empty() || directory_.empty()) return 0;
+    if (stopping_ || directory_.empty() ||
+        (entries_.empty() && otherFiles_.empty() && directories_.empty())) {
+        return 0;
+    }
 
     std::unordered_set<std::string> targets;
     targets.reserve(filePaths.size());
     for (const std::filesystem::path& filePath : filePaths) {
-        const std::filesystem::path normalized = normalizePath(filePath);
+        if (filePath.empty()) continue;
+        const std::filesystem::path normalized = normalizeDirectoryPath(filePath);
         const std::filesystem::path fileDir = normalizeDirectoryPath(normalized.parent_path());
         if (!sameDirectory(directory_, fileDir)) continue;
 #ifdef _WIN32
-        targets.insert(lowerAsciiString(pathToUtf8(normalized.filename())));
+        targets.insert(file_utils::asciiLower(file_utils::utf8FromPath(normalized.filename())));
 #else
-        targets.insert(pathToUtf8(normalized.filename()));
+        targets.insert(file_utils::utf8FromPath(normalized.filename()));
 #endif
     }
     if (targets.empty()) return 0;
 
-    size_t removedBeforeCurrent = 0;
-    size_t writePos = 0;
-    for (size_t i = 0; i < entries_.size(); i++) {
+    size_t totalRemoved = 0;
+
+    if (!entries_.empty()) {
+        size_t removedBeforeCurrent = 0;
+        size_t writePos = 0;
+        for (size_t i = 0; i < entries_.size(); i++) {
 #ifdef _WIN32
-        const std::string key = lowerAsciiString(entries_[i].filenameUtf8);
+            const std::string key = file_utils::asciiLower(entries_[i].filenameUtf8);
 #else
-        const std::string& key = entries_[i].filenameUtf8;
+            const std::string& key = entries_[i].filenameUtf8;
 #endif
-        if (targets.find(key) != targets.end()) {
-            if (i < currentIndex_) removedBeforeCurrent++;
-            continue;
+            if (targets.find(key) != targets.end()) {
+                if (i < currentIndex_) removedBeforeCurrent++;
+                continue;
+            }
+            if (writePos != i) {
+                entries_[writePos] = std::move(entries_[i]);
+            }
+            writePos++;
         }
-        if (writePos != i) {
-            entries_[writePos] = std::move(entries_[i]);
+
+        const size_t removed = entries_.size() - writePos;
+        if (removed > 0) {
+            entries_.resize(writePos);
+            if (entries_.empty()) {
+                currentIndex_ = 0;
+            } else {
+                currentIndex_ = (currentIndex_ > removedBeforeCurrent) ? (currentIndex_ - removedBeforeCurrent) : 0;
+                if (currentIndex_ >= entries_.size()) {
+                    currentIndex_ = entries_.size() - 1;
+                }
+            }
+            totalRemoved += removed;
         }
-        writePos++;
     }
 
-    const size_t removed = entries_.size() - writePos;
-    if (removed == 0) return 0;
-    entries_.resize(writePos);
-    if (entries_.empty()) {
-        currentIndex_ = 0;
-    } else {
-        currentIndex_ = (currentIndex_ > removedBeforeCurrent) ? (currentIndex_ - removedBeforeCurrent) : 0;
-        if (currentIndex_ >= entries_.size()) {
-            currentIndex_ = entries_.size() - 1;
+    auto compactList = [&](std::vector<Entry>& list) -> size_t {
+        if (list.empty()) return 0;
+        size_t writePos = 0;
+        for (size_t i = 0; i < list.size(); i++) {
+#ifdef _WIN32
+            const std::string key = file_utils::asciiLower(list[i].filenameUtf8);
+#else
+            const std::string& key = list[i].filenameUtf8;
+#endif
+            if (targets.find(key) != targets.end()) {
+                continue;
+            }
+            if (writePos != i) {
+                list[writePos] = std::move(list[i]);
+            }
+            writePos++;
         }
-    }
-    return removed;
+        const size_t removed = list.size() - writePos;
+        if (removed > 0) {
+            list.resize(writePos);
+        }
+        return removed;
+    };
+
+    totalRemoved += compactList(otherFiles_);
+    totalRemoved += compactList(directories_);
+
+    return totalRemoved;
 }
 
 bool FolderIndex::renameFile(const std::filesystem::path& oldPath, const std::filesystem::path& newPath) {
@@ -519,7 +560,7 @@ bool FolderIndex::renameFile(const std::filesystem::path& oldPath, const std::fi
         if (sameFilename(entries_[i].path, normOld)) {
             const bool wasFocused = (i == currentIndex_);
             entries_[i].path = normNew;
-            entries_[i].filenameUtf8 = pathToUtf8(normNew.filename());
+            entries_[i].filenameUtf8 = file_utils::utf8FromPath(normNew.filename());
             std::error_code mtimeEc;
             const auto mtime = std::filesystem::last_write_time(normNew, mtimeEc);
             if (!mtimeEc) {

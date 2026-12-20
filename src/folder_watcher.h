@@ -1,16 +1,14 @@
 #pragma once
 
-#include <atomic>
 #include <chrono>
 #include <filesystem>
-#include <mutex>
-#include <thread>
+#include <memory>
 
 // Monitors a single directory on a background thread using Win32 ReadDirectoryChangesW
 // and signals debounced changes when supported image files are added, removed, renamed, or modified.
 class FolderWatcher {
 public:
-    FolderWatcher() = default;
+    FolderWatcher();
     ~FolderWatcher();
 
     FolderWatcher(const FolderWatcher&) = delete;
@@ -32,15 +30,6 @@ public:
     bool consumeDebouncedChange(std::chrono::milliseconds debounce = std::chrono::milliseconds(250));
 
 private:
-    void runLoop(std::filesystem::path dir);
-
-    std::mutex mutex_;
-    std::filesystem::path watchedDir_;
-    void* stopEvent_ = nullptr;
-    void* dirHandle_ = nullptr;
-    std::thread worker_;
-
-    std::atomic<bool> running_{false};
-    std::atomic<bool> pendingChange_{false};
-    std::atomic<int64_t> lastEventSteadyMs_{0};
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
 };

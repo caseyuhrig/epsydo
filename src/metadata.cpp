@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <limits>
 #include <numeric>
 #include <sstream>
 #include <string>
@@ -117,15 +118,76 @@ struct ParsedMetadata {
     EntryList exifEntries;
     EntryList textEntries;
     std::string xmpRaw;
+
+    void setDpiOnce(std::string value) {
+        value = trimNullsAndWhitespace(std::move(value));
+        if (value.empty()) return;
+        for (const auto& [k, v] : imageEntries) {
+            if (k == "DPI") return;
+        }
+        imageEntries.push_back({"DPI", std::move(value)});
+    }
+
+    void addTextEntry(std::string key, std::string value) {
+        key = trimNullsAndWhitespace(std::move(key));
+        value = trimNullsAndWhitespace(std::move(value));
+        if (key.empty() || value.empty()) return;
+        for (const auto& [k, v] : textEntries) {
+            if (k == key && v == value) return;
+        }
+        textEntries.push_back({std::move(key), std::move(value)});
+    }
 };
 
 struct ExifState {
+    static constexpr uint16_t kMaxIfdEntries = 4096u;
+    static constexpr size_t kMaxAsciiTagBytes = 256u * 1024u;
+    static constexpr size_t kMaxUserCommentBytes = 1024u * 1024u;
+
     const uint8_t* base = nullptr;
-    size_t len = 0;
+    std::ifstream* stream = nullptr;
+    uint64_t len = 0;
     bool le = false;
 
-    bool inBounds(const size_t offset, const size_t count) const {
+    bool inBounds(const uint64_t offset, const uint64_t count) const {
         return offset <= len && count <= (len - offset);
+    }
+
+    bool readBytes(const uint64_t offset, void* dst, const size_t count) const {
+        if (count == 0) return true;
+        if (!inBounds(offset, static_cast<uint64_t>(count))) return false;
+        if (base != nullptr) {
+            std::memcpy(dst, base + offset, count);
+            return true;
+        }
+        if (stream != nullptr) {
+            if (offset > static_cast<uint64_t>(std::numeric_limits<std::streamoff>::max())) {
+                return false;
+            }
+            stream->clear();
+            stream->seekg(static_cast<std::streamoff>(offset), std::ios::beg);
+            return static_cast<bool>(stream->read(
+                    reinterpret_cast<char*>(dst), static_cast<std::streamsize>(count)));
+        }
+        return false;
+    }
+
+    bool readIfd(const uint64_t ifdOffset, std::vector<uint8_t>& outEntries, uint16_t& outCount) const {
+        uint8_t countBuf[2];
+        if (!readBytes(ifdOffset, countBuf, 2)) return false;
+        const uint16_t numEntries = readU16(countBuf, le);
+        if (numEntries == 0) {
+            outCount = 0;
+            outEntries.clear();
+            return true;
+        }
+        if (!inBounds(ifdOffset + 2u, 12u)) return false;
+        const uint64_t clamped = static_cast<uint64_t>(std::min(numEntries, kMaxIfdEntries));
+        const uint64_t avail = std::min(clamped, (len - (ifdOffset + 2u)) / 12u);
+        if (avail == 0) return false;
+        outCount = static_cast<uint16_t>(avail);
+        outEntries.resize(static_cast<size_t>(avail) * 12u);
+        return readBytes(ifdOffset + 2u, outEntries.data(), outEntries.size());
     }
 
     size_t typeSize(const uint16_t type) const {
@@ -138,41 +200,74 @@ struct ExifState {
         }
     }
 
-    bool valueOffset(const uint8_t* entry, const uint16_t type, const uint32_t count, size_t& outOffset) const {
+    bool readElementBytes(
+            const uint8_t* entry,
+            const uint16_t type,
+            const uint32_t count,
+            const size_t index,
+            uint8_t* dst,
+            const size_t expectedElemSize) const {
         const size_t elem = typeSize(type);
-        if (elem == 0 || count == 0 || count > 16u * 1024u * 1024u) return false;
-        const size_t total = elem * static_cast<size_t>(count);
+        if (elem == 0 || elem != expectedElemSize || index >= count) return false;
+        const uint64_t total = static_cast<uint64_t>(elem) * static_cast<uint64_t>(count);
+        const uint64_t itemRel = static_cast<uint64_t>(elem) * static_cast<uint64_t>(index);
         if (total <= 4u) {
-            outOffset = static_cast<size_t>((entry + 8) - base);
-            return inBounds(outOffset, total);
+            std::memcpy(dst, entry + 8 + itemRel, elem);
+            return true;
         }
-        const uint32_t ptr = readU32(entry + 8, le);
-        outOffset = static_cast<size_t>(ptr);
-        return inBounds(outOffset, total);
+        const uint64_t ptr = static_cast<uint64_t>(readU32(entry + 8, le));
+        if (!inBounds(ptr, total)) return false;
+        return readBytes(ptr + itemRel, dst, elem);
+    }
+
+    bool readValueBytes(
+            const uint8_t* entry,
+            const uint16_t type,
+            const uint32_t count,
+            std::vector<uint8_t>& outBuf,
+            const size_t maxBytes) const {
+        const size_t elem = typeSize(type);
+        if (elem == 0 || count == 0) return false;
+        const uint64_t total = static_cast<uint64_t>(elem) * static_cast<uint64_t>(count);
+        if (total > static_cast<uint64_t>(maxBytes)) return false;
+        outBuf.resize(static_cast<size_t>(total));
+        if (total <= 4u) {
+            std::memcpy(outBuf.data(), entry + 8, static_cast<size_t>(total));
+            return true;
+        }
+        const uint64_t ptr = static_cast<uint64_t>(readU32(entry + 8, le));
+        return readBytes(ptr, outBuf.data(), static_cast<size_t>(total));
     }
 
     std::string readAscii(const uint8_t* entry, const uint16_t type, const uint32_t count) const {
         if (type != 2 || count == 0) return {};
-        size_t off = 0;
-        if (!valueOffset(entry, type, count, off)) return {};
-        std::string s(reinterpret_cast<const char*>(base + off), static_cast<size_t>(count));
-        return trimNullsAndWhitespace(std::move(s));
+        std::vector<uint8_t> buf;
+        if (!readValueBytes(entry, type, count, buf, kMaxAsciiTagBytes)) return {};
+        const char* p = reinterpret_cast<const char*>(buf.data());
+        const void* nul = std::memchr(p, '\0', buf.size());
+        const size_t strLen = nul ? static_cast<size_t>(static_cast<const char*>(nul) - p)
+                                  : buf.size();
+        return trimNullsAndWhitespace(std::string(p, strLen));
     }
 
     bool readInt(const uint8_t* entry, const uint16_t type, const uint32_t count, uint32_t& out) const {
         if (count == 0) return false;
-        size_t off = 0;
-        if (!valueOffset(entry, type, count, off)) return false;
         if (type == 3) {
-            out = readU16(base + off, le);
+            uint8_t buf[2];
+            if (!readElementBytes(entry, type, count, 0, buf, 2)) return false;
+            out = readU16(buf, le);
             return true;
         }
         if (type == 4) {
-            out = readU32(base + off, le);
+            uint8_t buf[4];
+            if (!readElementBytes(entry, type, count, 0, buf, 4)) return false;
+            out = readU32(buf, le);
             return true;
         }
         if (type == 1) {
-            out = base[off];
+            uint8_t buf[1];
+            if (!readElementBytes(entry, type, count, 0, buf, 1)) return false;
+            out = buf[0];
             return true;
         }
         return false;
@@ -181,21 +276,19 @@ struct ExifState {
     bool readRational(const uint8_t* entry, const uint16_t type, const uint32_t count,
                       const size_t index, double& out, int64_t* numOut = nullptr, int64_t* denOut = nullptr) const {
         if ((type != 5 && type != 10) || index >= count) return false;
-        size_t off = 0;
-        if (!valueOffset(entry, type, count, off)) return false;
-        const size_t itemOff = off + index * 8u;
-        if (!inBounds(itemOff, 8u)) return false;
+        uint8_t buf[8];
+        if (!readElementBytes(entry, type, count, index, buf, 8)) return false;
         if (type == 5) {
-            const uint32_t num = readU32(base + itemOff, le);
-            const uint32_t den = readU32(base + itemOff + 4u, le);
+            const uint32_t num = readU32(buf, le);
+            const uint32_t den = readU32(buf + 4u, le);
             if (den == 0) return false;
             if (numOut) *numOut = static_cast<int64_t>(num);
             if (denOut) *denOut = static_cast<int64_t>(den);
             out = static_cast<double>(num) / static_cast<double>(den);
             return true;
         }
-        const int32_t num = readS32(base + itemOff, le);
-        const int32_t den = readS32(base + itemOff + 4u, le);
+        const int32_t num = readS32(buf, le);
+        const int32_t den = readS32(buf + 4u, le);
         if (den == 0) return false;
         if (numOut) *numOut = static_cast<int64_t>(num);
         if (denOut) *denOut = static_cast<int64_t>(den);
@@ -218,13 +311,12 @@ std::string orientationLabel(const uint32_t value) {
     }
 }
 
-void parseExifSubIfd(const ExifState& ex, const size_t ifdOffset, ParsedMetadata& out) {
-    if (!ex.inBounds(ifdOffset, 2)) return;
-    const uint16_t numEntries = readU16(ex.base + ifdOffset, ex.le);
+void parseExifSubIfd(const ExifState& ex, const uint64_t ifdOffset, ParsedMetadata& out) {
+    std::vector<uint8_t> entries;
+    uint16_t numEntries = 0;
+    if (!ex.readIfd(ifdOffset, entries, numEntries)) return;
     for (uint16_t i = 0; i < numEntries; i++) {
-        const size_t entryOff = ifdOffset + 2u + static_cast<size_t>(i) * 12u;
-        if (!ex.inBounds(entryOff, 12u)) break;
-        const uint8_t* entry = ex.base + entryOff;
+        const uint8_t* entry = entries.data() + static_cast<size_t>(i) * 12u;
         const uint16_t tag = readU16(entry, ex.le);
         const uint16_t type = readU16(entry + 2, ex.le);
         const uint32_t count = readU32(entry + 4, ex.le);
@@ -320,10 +412,10 @@ void parseExifSubIfd(const ExifState& ex, const size_t ifdOffset, ParsedMetadata
                 break;
             }
             case 0x9286: {  // UserComment (also used by Stable Diffusion / Automatic1111 in JPEGs)
-                size_t off = 0;
-                if (count > 8 && ex.valueOffset(entry, type, count, off)) {
-                    const uint8_t* p = ex.base + off;
-                    const size_t payloadLen = static_cast<size_t>(count) - 8u;
+                std::vector<uint8_t> buf;
+                if (count > 8 && ex.readValueBytes(entry, type, count, buf, ExifState::kMaxUserCommentBytes) && buf.size() > 8) {
+                    const uint8_t* p = buf.data();
+                    const size_t payloadLen = buf.size() - 8u;
                     std::string decoded;
                     if (std::memcmp(p, "ASCII\0\0\0", 8) == 0) {
                         decoded = trimNullsAndWhitespace(stripNullBytes(
@@ -347,11 +439,9 @@ void parseExifSubIfd(const ExifState& ex, const size_t ifdOffset, ParsedMetadata
                                 platform::utf16BytesToUtf8(p + 8 + startOff, payloadLen - startOff, useLe));
                     } else {
                         decoded = trimNullsAndWhitespace(stripNullBytes(
-                                std::string_view(reinterpret_cast<const char*>(p), static_cast<size_t>(count))));
+                                std::string_view(reinterpret_cast<const char*>(p), buf.size())));
                     }
-                    if (!decoded.empty()) {
-                        out.textEntries.push_back({"EXIF UserComment", std::move(decoded)});
-                    }
+                    out.addTextEntry("EXIF UserComment", std::move(decoded));
                 }
                 break;
             }
@@ -361,9 +451,10 @@ void parseExifSubIfd(const ExifState& ex, const size_t ifdOffset, ParsedMetadata
     }
 }
 
-void parseGpsSubIfd(const ExifState& ex, const size_t ifdOffset, ParsedMetadata& out) {
-    if (!ex.inBounds(ifdOffset, 2)) return;
-    const uint16_t numEntries = readU16(ex.base + ifdOffset, ex.le);
+void parseGpsSubIfd(const ExifState& ex, const uint64_t ifdOffset, ParsedMetadata& out) {
+    std::vector<uint8_t> entries;
+    uint16_t numEntries = 0;
+    if (!ex.readIfd(ifdOffset, entries, numEntries)) return;
 
     std::string latRef, lonRef;
     double lat = 0.0, lon = 0.0, alt = 0.0;
@@ -371,9 +462,7 @@ void parseGpsSubIfd(const ExifState& ex, const size_t ifdOffset, ParsedMetadata&
     uint32_t altRef = 0;
 
     for (uint16_t i = 0; i < numEntries; i++) {
-        const size_t entryOff = ifdOffset + 2u + static_cast<size_t>(i) * 12u;
-        if (!ex.inBounds(entryOff, 12u)) break;
-        const uint8_t* entry = ex.base + entryOff;
+        const uint8_t* entry = entries.data() + static_cast<size_t>(i) * 12u;
         const uint16_t tag = readU16(entry, ex.le);
         const uint16_t type = readU16(entry + 2, ex.le);
         const uint32_t count = readU32(entry + 4, ex.le);
@@ -418,41 +507,38 @@ void parseGpsSubIfd(const ExifState& ex, const size_t ifdOffset, ParsedMetadata&
     }
 }
 
-void parseTiffExif(const uint8_t* data, const size_t len, ParsedMetadata& out) {
-    if (data == nullptr || len < 8) return;
-    bool littleEndian = false;
-    if (data[0] == 'I' && data[1] == 'I') {
-        littleEndian = true;
-    } else if (data[0] == 'M' && data[1] == 'M') {
-        littleEndian = false;
+void parseTiffExifState(ExifState& ex, ParsedMetadata& out) {
+    uint8_t hdr[8];
+    if (!ex.readBytes(0, hdr, 8)) return;
+    if (hdr[0] == 'I' && hdr[1] == 'I') {
+        ex.le = true;
+    } else if (hdr[0] == 'M' && hdr[1] == 'M') {
+        ex.le = false;
     } else {
         return;
     }
-    if (readU16(data + 2, littleEndian) != 42u) return;
+    if (readU16(hdr + 2, ex.le) != 42u) return;
 
-    const ExifState ex{data, len, littleEndian};
-    const size_t ifd0Offset = static_cast<size_t>(readU32(data + 4, littleEndian));
-    if (!ex.inBounds(ifd0Offset, 2)) return;
+    const uint64_t ifd0Offset = static_cast<uint64_t>(readU32(hdr + 4, ex.le));
+    std::vector<uint8_t> entries;
+    uint16_t numEntries = 0;
+    if (!ex.readIfd(ifd0Offset, entries, numEntries)) return;
 
-    const uint16_t numEntries = readU16(data + ifd0Offset, littleEndian);
     uint32_t exifIfdPtr = 0;
     uint32_t gpsIfdPtr = 0;
     double xRes = 0.0, yRes = 0.0;
     bool hasXRes = false, hasYRes = false;
+    uint32_t resUnit = 2u;  // Default to inches per TIFF/EXIF specification.
 
     for (uint16_t i = 0; i < numEntries; i++) {
-        const size_t entryOff = ifd0Offset + 2u + static_cast<size_t>(i) * 12u;
-        if (!ex.inBounds(entryOff, 12u)) break;
-        const uint8_t* entry = data + entryOff;
-        const uint16_t tag = readU16(entry, littleEndian);
-        const uint16_t type = readU16(entry + 2, littleEndian);
-        const uint32_t count = readU32(entry + 4, littleEndian);
+        const uint8_t* entry = entries.data() + static_cast<size_t>(i) * 12u;
+        const uint16_t tag = readU16(entry, ex.le);
+        const uint16_t type = readU16(entry + 2, ex.le);
+        const uint32_t count = readU32(entry + 4, ex.le);
 
         switch (tag) {
             case 0x010E: {  // ImageDescription
-                if (std::string s = ex.readAscii(entry, type, count); !s.empty()) {
-                    out.textEntries.push_back({"EXIF Description", std::move(s)});
-                }
+                out.addTextEntry("EXIF Description", ex.readAscii(entry, type, count));
                 break;
             }
             case 0x010F: {  // Make
@@ -480,6 +566,13 @@ void parseTiffExif(const uint8_t* data, const size_t len, ParsedMetadata& out) {
             }
             case 0x011B: {  // YResolution
                 hasYRes = ex.readRational(entry, type, count, 0, yRes) && yRes > 0.0;
+                break;
+            }
+            case 0x0128: {  // ResolutionUnit (1 = none, 2 = inches, 3 = cm)
+                uint32_t unit = 0;
+                if (ex.readInt(entry, type, count, unit)) {
+                    resUnit = unit;
+                }
                 break;
             }
             case 0x0131: {  // Software
@@ -520,14 +613,37 @@ void parseTiffExif(const uint8_t* data, const size_t len, ParsedMetadata& out) {
     }
 
     if (hasXRes && hasYRes) {
-        out.imageEntries.push_back({"DPI", formatDouble(xRes, 0) + " x " + formatDouble(yRes, 0)});
+        if (resUnit == 2u) {
+            out.setDpiOnce(formatDouble(xRes, 0) + " x " + formatDouble(yRes, 0));
+        } else if (resUnit == 3u) {
+            out.setDpiOnce(formatDouble(xRes * 2.54, 0) + " x " + formatDouble(yRes * 2.54, 0));
+        }
     }
     if (exifIfdPtr != 0) {
-        parseExifSubIfd(ex, static_cast<size_t>(exifIfdPtr), out);
+        parseExifSubIfd(ex, static_cast<uint64_t>(exifIfdPtr), out);
     }
     if (gpsIfdPtr != 0) {
-        parseGpsSubIfd(ex, static_cast<size_t>(gpsIfdPtr), out);
+        parseGpsSubIfd(ex, static_cast<uint64_t>(gpsIfdPtr), out);
     }
+}
+
+void parseTiffExif(const uint8_t* data, const size_t len, ParsedMetadata& out) {
+    if (data == nullptr || len < 8) return;
+    ExifState ex;
+    ex.base = data;
+    ex.len = static_cast<uint64_t>(len);
+    parseTiffExifState(ex, out);
+}
+
+void parseTiffExifStream(std::ifstream& file, ParsedMetadata& out) {
+    file.clear();
+    file.seekg(0, std::ios::end);
+    const std::streampos endPos = file.tellg();
+    if (endPos < 8) return;
+    ExifState ex;
+    ex.stream = &file;
+    ex.len = static_cast<uint64_t>(endPos);
+    parseTiffExifState(ex, out);
 }
 
 // ---- PNG Chunk Parser (seeks past IDAT for instant metadata reads) ----
@@ -577,7 +693,7 @@ void parsePngMetadata(std::ifstream& file, ParsedMetadata& out) {
             if (unit == 1 && ppuX > 0 && ppuY > 0) {
                 const int dpiX = static_cast<int>(std::lround(ppuX * 0.0254));
                 const int dpiY = static_cast<int>(std::lround(ppuY * 0.0254));
-                out.imageEntries.push_back({"DPI", std::to_string(dpiX) + " x " + std::to_string(dpiY)});
+                out.setDpiOnce(std::to_string(dpiX) + " x " + std::to_string(dpiY));
             }
         } else if (type == "tIME" && data.size() >= 7) {
             const uint16_t year = readU16BE(data.data());
@@ -591,19 +707,20 @@ void parsePngMetadata(std::ifstream& file, ParsedMetadata& out) {
                 const std::string key(reinterpret_cast<const char*>(data.data()), static_cast<size_t>(nul - data.begin()));
                 const size_t valStart = static_cast<size_t>(nul - data.begin()) + 1u;
                 const std::string val(reinterpret_cast<const char*>(data.data() + valStart), data.size() - valStart);
-                if (!key.empty()) {
-                    out.textEntries.push_back({key, trimNullsAndWhitespace(val)});
-                }
+                out.addTextEntry(key, val);
             }
         } else if (type == "zTXt") {
             const auto nul = std::find(data.begin(), data.end(), 0);
             if (nul != data.end()) {
                 const size_t keyLen = static_cast<size_t>(nul - data.begin());
-                if (keyLen + 2u < data.size() && data[keyLen + 1u] == 0) {
+                if (keyLen > 0 && keyLen + 2u < data.size() && data[keyLen + 1u] == 0) {
                     const std::string key(reinterpret_cast<const char*>(data.data()), keyLen);
                     const size_t compStart = keyLen + 2u;
                     if (auto inflated = inflateZlibBytes(data.data() + compStart, data.size() - compStart)) {
-                        out.textEntries.push_back({key, trimNullsAndWhitespace(std::move(*inflated))});
+                        std::string text = trimNullsAndWhitespace(std::move(*inflated));
+                        if (!key.empty() && !text.empty()) {
+                            out.addTextEntry(key, std::move(text));
+                        }
                     }
                 }
             }
@@ -634,7 +751,7 @@ void parsePngMetadata(std::ifstream& file, ParsedMetadata& out) {
                             if (key == "XML:com.adobe.xmp") {
                                 out.xmpRaw = trimNullsAndWhitespace(std::move(text));
                             } else {
-                                out.textEntries.push_back({key, trimNullsAndWhitespace(std::move(text))});
+                                out.addTextEntry(key, std::move(text));
                             }
                         }
                     }
@@ -692,12 +809,12 @@ void parseJpegMetadata(std::ifstream& file, ParsedMetadata& out) {
             const uint8_t units = data[7];
             const uint16_t xDen = readU16BE(data.data() + 8);
             const uint16_t yDen = readU16BE(data.data() + 10);
-            if (units == 1 && xDen > 0 && yDen > 0 && out.imageEntries.empty()) {
-                out.imageEntries.push_back({"DPI", std::to_string(xDen) + " x " + std::to_string(yDen)});
-            } else if (units == 2 && xDen > 0 && yDen > 0 && out.imageEntries.empty()) {
+            if (units == 1 && xDen > 0 && yDen > 0) {
+                out.setDpiOnce(std::to_string(xDen) + " x " + std::to_string(yDen));
+            } else if (units == 2 && xDen > 0 && yDen > 0) {
                 const int dpiX = static_cast<int>(std::lround(xDen * 2.54));
                 const int dpiY = static_cast<int>(std::lround(yDen * 2.54));
-                out.imageEntries.push_back({"DPI", std::to_string(dpiX) + " x " + std::to_string(dpiY)});
+                out.setDpiOnce(std::to_string(dpiX) + " x " + std::to_string(dpiY));
             }
         } else if (marker == 0xE1) {
             static constexpr char EXIF_HDR[6] = {'E', 'x', 'i', 'f', '\0', '\0'};
@@ -714,9 +831,7 @@ void parseJpegMetadata(std::ifstream& file, ParsedMetadata& out) {
         } else if (marker == 0xFE && !data.empty()) {
             std::string comment = trimNullsAndWhitespace(stripNullBytes(
                     std::string_view(reinterpret_cast<const char*>(data.data()), data.size())));
-            if (!comment.empty()) {
-                out.textEntries.push_back({"JPEG Comment", std::move(comment)});
-            }
+            out.addTextEntry("JPEG Comment", std::move(comment));
         }
     }
 }
@@ -753,10 +868,7 @@ void parseGifMetadata(std::ifstream& file, const uint8_t* sig, ParsedMetadata& o
                 }
             }
             if (label == 0xFE) {
-                comment = trimNullsAndWhitespace(std::move(comment));
-                if (!comment.empty()) {
-                    out.textEntries.push_back({"GIF Comment", std::move(comment)});
-                }
+                out.addTextEntry("GIF Comment", std::move(comment));
             }
         } else if (intro == 0x2C) {
             break;  // Stop at first image descriptor to stay fast.
@@ -780,7 +892,7 @@ void parseBmpMetadata(std::ifstream& file, ParsedMetadata& out) {
     if (xPpm > 0 && yPpm > 0) {
         const int dpiX = static_cast<int>(std::lround(xPpm * 0.0254));
         const int dpiY = static_cast<int>(std::lround(yPpm * 0.0254));
-        out.imageEntries.push_back({"DPI", std::to_string(dpiX) + " x " + std::to_string(dpiY)});
+        out.setDpiOnce(std::to_string(dpiX) + " x " + std::to_string(dpiY));
     }
 }
 
@@ -920,15 +1032,7 @@ std::string formatImageMetadataReport(
         } else if (got >= 4 && ((sig[0] == 'I' && sig[1] == 'I' && sig[2] == 42 && sig[3] == 0) ||
                                 (sig[0] == 'M' && sig[1] == 'M' && sig[2] == 0 && sig[3] == 42))) {
             parsed.formatDetails = "TIFF";
-            file.seekg(0, std::ios::end);
-            const auto sz = file.tellg();
-            if (sz > 8 && sz < 4 * 1024 * 1024) {
-                std::vector<uint8_t> buf(static_cast<size_t>(sz));
-                file.seekg(0, std::ios::beg);
-                if (file.read(reinterpret_cast<char*>(buf.data()), sz)) {
-                    parseTiffExif(buf.data(), buf.size(), parsed);
-                }
-            }
+            parseTiffExifStream(file, parsed);
         }
     }
 

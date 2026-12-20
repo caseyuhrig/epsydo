@@ -132,9 +132,6 @@ enum class CursorShape {
 enum class ChromeHit {
     Client,
     Caption,
-    MinButton,
-    MaxButton,
-    CloseButton,
     ResizeLeft,
     ResizeRight,
     ResizeTop,
@@ -177,7 +174,6 @@ struct WindowHostCallbacks {
     std::function<bool()> isThumbnailMode;
     std::function<bool()> isImageZoomed;
     std::function<bool()> isTransferInProgress;
-    std::function<int(int clientX, int clientY)> hitTestThumbnail;
     std::function<ChromeHit(int clientX, int clientY)> hitTestExplorerChrome;
     std::function<void()> onCloseRequested;
     std::function<void(int screenX, int screenY)> onContextMenuRequested;
@@ -221,13 +217,10 @@ std::filesystem::path writeCrashMiniDump(const std::filesystem::path& crashDir, 
 
 // Normalizes internal newlines to the platform convention (CRLF on Windows, LF on POSIX)
 // and guarantees a trailing newline when writing to a console. Returns false if no console is attached.
-std::string toPlatformLineEndings(const std::string& text);
 bool writeConsole(const std::string& text);
 void showMessageDialog(GLFWwindow* ownerWindow, const std::string& title, const std::string& message, bool isError);
-bool showConfirmYesNoDialog(GLFWwindow* ownerWindow, const std::string& title, const std::string& message);
 
 // --- System & Filesystem Utilities ---
-bool isSystemDarkMode();
 SystemThemeInfo querySystemThemeInfo();
 Rect monitorBoundsAtCursor();
 Rect monitorWorkAreaAtCursor();
@@ -235,7 +228,6 @@ Rect monitorWorkAreaAtPoint(int screenX, int screenY);
 bool cursorScreenPos(int& outX, int& outY);
 bool isPrimaryMouseButtonDown();
 bool isControlKeyDown();
-bool launchSelfInstance(const std::vector<std::string>& args);
 bool isHiddenDirectory(const std::filesystem::path& dirPath);
 bool isHiddenFile(const std::filesystem::path& filePath);
 bool replaceFileAtomic(const std::filesystem::path& tempPath, const std::filesystem::path& targetPath);
@@ -276,8 +268,6 @@ ShellThumbResult extractFileThumbnailRgbaEx(
         ShellThumbMode mode = ShellThumbMode::Default,
         int timeoutMs = 2500,
         const std::function<bool()>& isCancelled = {});
-RgbaBitmap extractFileThumbnailRgba(
-        const std::filesystem::path& filePath, int maxDim, bool preferThumbnailOnly = false);
 RgbaBitmap extractFileTypeIconRgba(
         const std::filesystem::path& filePath, bool isDirectory, int maxDim);
 RgbaBitmap renderPdfFirstPageRgba(
@@ -285,11 +275,6 @@ RgbaBitmap renderPdfFirstPageRgba(
         int maxDim,
         int timeoutMs = 15000,
         const std::function<bool()>& isCancelled = {});
-struct AudioPcmData {
-    int sampleRate = 0;
-    int channels = 0;  // 1..16 discrete channels
-    std::vector<float> samples;  // interleaved float32 samples in [-1, 1]
-};
 
 std::vector<NavNode> loadRootNavNodes();
 std::vector<NavNode> loadChildNavNodes(const NavNode& parent);
@@ -297,9 +282,6 @@ bool activateVirtualNavNode(const NavNode& node);
 RgbaBitmap extractNavNodeIconRgba(const NavNode& node, int iconPx);
 std::optional<std::filesystem::path> pickFolderDialog(
         GLFWwindow* ownerWindow, const std::string& title, const std::string& okButtonLabel);
-std::optional<std::string> promptTextDialog(
-        GLFWwindow* ownerWindow, const std::string& title, const std::string& label,
-        const std::string& initialText, bool selectStemOnly);
 
 struct BatchRecycleCallbacks {
     const std::atomic<bool>* cancelRequested = nullptr;
@@ -360,7 +342,6 @@ public:
     void focusSlot(int slotIndex);
     void setRoundedCorners(int slotIndex, bool rounded);
     void minimizeWindow();
-    bool isWindowFocused() const;
     float windowDpiScale(int slotIndex) const;
     Rect monitorWorkAreaForSlot(int slotIndex) const;
     int doubleClickTimeMs() const;

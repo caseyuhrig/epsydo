@@ -1,8 +1,12 @@
 #include "install.h"
 
+#include "file_utils.h"
 #include "image_io.h"
+#include "platform.h"
 
 #ifdef _WIN32
+
+#include "platform/win32_raii.h"
 
 #include <windows.h>
 #include <shellapi.h>
@@ -23,10 +27,14 @@ constexpr wchar_t PROG_ID[] = L"epsydo.Image";
 constexpr wchar_t APP_KEY_NAME[] = L"epsydo";
 constexpr wchar_t CAPABILITIES_SUBKEY[] = L"Software\\epsydo\\Capabilities";
 
-constexpr std::array<const wchar_t*, 13> IMAGE_EXTENSIONS = {
-        L".png", L".jpg", L".jpeg", L".webp", L".bmp", L".tga", L".gif",
-        L".psd", L".hdr", L".pic", L".pnm", L".pgm", L".ppm",
-};
+std::wstring asciiToWide(const std::string_view text) {
+    std::wstring out;
+    out.reserve(text.size());
+    for (const char ch : text) {
+        out.push_back(static_cast<wchar_t>(static_cast<unsigned char>(ch)));
+    }
+    return out;
+}
 
 std::wstring toLowerWide(std::wstring text) {
     for (wchar_t& ch : text) {
@@ -75,58 +83,42 @@ std::filesystem::path currentExecutablePath() {
     }
 }
 
-std::filesystem::path userHomeDirectory() {
-    if (const wchar_t* profile = _wgetenv(L"USERPROFILE"); profile != nullptr && *profile != L'\0') {
-        return std::filesystem::path(profile);
-    }
-    const wchar_t* drive = _wgetenv(L"HOMEDRIVE");
-    const wchar_t* path = _wgetenv(L"HOMEPATH");
-    if (drive != nullptr && path != nullptr) {
-        return std::filesystem::path(std::wstring(drive) + std::wstring(path));
-    }
-    return {};
-}
-
 bool regSetString(HKEY root, const std::wstring& subKey, const wchar_t* valueName,
         const std::wstring& value, const DWORD type = REG_SZ) {
-    HKEY key = nullptr;
+    platform::win32_internal::UniqueRegKey key;
     if (RegCreateKeyExW(root, subKey.c_str(), 0, nullptr, REG_OPTION_NON_VOLATILE,
-            KEY_WRITE, nullptr, &key, nullptr) != ERROR_SUCCESS) {
+            KEY_WRITE, nullptr, key.put(), nullptr) != ERROR_SUCCESS) {
         return false;
     }
     const DWORD bytes = static_cast<DWORD>((value.size() + 1) * sizeof(wchar_t));
-    const LONG status = RegSetValueExW(key, valueName, 0, type,
+    const LONG status = RegSetValueExW(key.get(), valueName, 0, type,
             reinterpret_cast<const BYTE*>(value.c_str()), bytes);
-    RegCloseKey(key);
     return status == ERROR_SUCCESS;
 }
 
 bool regSetEmptyNone(HKEY root, const std::wstring& subKey, const wchar_t* valueName) {
-    HKEY key = nullptr;
+    platform::win32_internal::UniqueRegKey key;
     if (RegCreateKeyExW(root, subKey.c_str(), 0, nullptr, REG_OPTION_NON_VOLATILE,
-            KEY_WRITE, nullptr, &key, nullptr) != ERROR_SUCCESS) {
+            KEY_WRITE, nullptr, key.put(), nullptr) != ERROR_SUCCESS) {
         return false;
     }
-    const LONG status = RegSetValueExW(key, valueName, 0, REG_NONE, nullptr, 0);
-    RegCloseKey(key);
+    const LONG status = RegSetValueExW(key.get(), valueName, 0, REG_NONE, nullptr, 0);
     return status == ERROR_SUCCESS;
 }
 
 bool regReadString(HKEY root, const std::wstring& subKey, const wchar_t* valueName, std::wstring& outValue) {
-    HKEY key = nullptr;
-    if (RegOpenKeyExW(root, subKey.c_str(), 0, KEY_READ, &key) != ERROR_SUCCESS) {
+    platform::win32_internal::UniqueRegKey key;
+    if (RegOpenKeyExW(root, subKey.c_str(), 0, KEY_READ, key.put()) != ERROR_SUCCESS) {
         return false;
     }
     DWORD type = 0;
     DWORD bytes = 0;
-    LONG status = RegQueryValueExW(key, valueName, nullptr, &type, nullptr, &bytes);
+    LONG status = RegQueryValueExW(key.get(), valueName, nullptr, &type, nullptr, &bytes);
     if (status != ERROR_SUCCESS || (type != REG_SZ && type != REG_EXPAND_SZ)) {
-        RegCloseKey(key);
         return false;
     }
     std::wstring buf(bytes / sizeof(wchar_t) + 1, L'\0');
-    status = RegQueryValueExW(key, valueName, nullptr, &type, reinterpret_cast<BYTE*>(buf.data()), &bytes);
-    RegCloseKey(key);
+    status = RegQueryValueExW(key.get(), valueName, nullptr, &type, reinterpret_cast<BYTE*>(buf.data()), &bytes);
     if (status != ERROR_SUCCESS) return false;
     while (!buf.empty() && buf.back() == L'\0') buf.pop_back();
     outValue = std::move(buf);
@@ -138,10 +130,9 @@ void regDeleteTreeQuiet(HKEY root, const std::wstring& subKey) {
 }
 
 void regDeleteValueQuiet(HKEY root, const std::wstring& subKey, const wchar_t* valueName) {
-    HKEY key = nullptr;
-    if (RegOpenKeyExW(root, subKey.c_str(), 0, KEY_WRITE, &key) == ERROR_SUCCESS) {
-        RegDeleteValueW(key, valueName);
-        RegCloseKey(key);
+    platform::win32_internal::UniqueRegKey key;
+    if (RegOpenKeyExW(root, subKey.c_str(), 0, KEY_WRITE, key.put()) == ERROR_SUCCESS) {
+        RegDeleteValueW(key.get(), valueName);
     }
 }
 
@@ -287,13 +278,13 @@ bool registerImageAssociations(const std::filesystem::path& installedExe) {
     const std::wstring supportedTypesKey = appKey + L"\\SupportedTypes";
 
     // 4. Per-extension ProgID defaults, OpenWithProgids, SupportedTypes, and Capabilities\FileAssociations.
-    for (const wchar_t* ext : IMAGE_EXTENSIONS) {
-        const std::wstring extStr(ext);
+    for (const std::string_view extUtf8 : file_utils::supportedImageExtensions()) {
+        const std::wstring extStr = asciiToWide(extUtf8);
         const std::wstring extKey = L"Software\\Classes\\" + extStr;
         ok &= regSetString(HKEY_CURRENT_USER, extKey, nullptr, PROG_ID);
         ok &= regSetEmptyNone(HKEY_CURRENT_USER, extKey + L"\\OpenWithProgids", PROG_ID);
-        ok &= regSetString(HKEY_CURRENT_USER, supportedTypesKey, ext, L"");
-        ok &= regSetString(HKEY_CURRENT_USER, fileAssocKey, ext, PROG_ID);
+        ok &= regSetString(HKEY_CURRENT_USER, supportedTypesKey, extStr.c_str(), L"");
+        ok &= regSetString(HKEY_CURRENT_USER, fileAssocKey, extStr.c_str(), PROG_ID);
     }
 
     // 5. Explorer right-click verb for all image file types ("Open with epsydo").
@@ -315,8 +306,9 @@ void unregisterImageAssociations() {
     regDeleteTreeQuiet(HKEY_CURRENT_USER,
             L"Software\\Classes\\SystemFileAssociations\\image\\shell\\open_with_epsydo");
 
-    for (const wchar_t* ext : IMAGE_EXTENSIONS) {
-        const std::wstring extKey = std::wstring(L"Software\\Classes\\") + ext;
+    for (const std::string_view extUtf8 : file_utils::supportedImageExtensions()) {
+        const std::wstring extStr = asciiToWide(extUtf8);
+        const std::wstring extKey = L"Software\\Classes\\" + extStr;
         regDeleteValueQuiet(HKEY_CURRENT_USER, extKey + L"\\OpenWithProgids", PROG_ID);
         std::wstring currentDefault;
         if (regReadString(HKEY_CURRENT_USER, extKey, nullptr, currentDefault) &&
@@ -350,17 +342,50 @@ bool isDefaultForCommonImages() {
 }
 
 bool scheduleDeferredFolderRemoval(const std::filesystem::path& folder) {
+    // Resolve cmd.exe and ping.exe from System32 rather than relying on PATH.
+    std::wstring sysDir(MAX_PATH, L'\0');
+    UINT sysLen = GetSystemDirectoryW(sysDir.data(), static_cast<UINT>(sysDir.size()));
+    if (sysLen >= sysDir.size()) {
+        sysDir.resize(sysLen + 1);
+        sysLen = GetSystemDirectoryW(sysDir.data(), static_cast<UINT>(sysDir.size()));
+    }
+    if (sysLen == 0 || sysLen >= sysDir.size()) {
+        return false;
+    }
+    sysDir.resize(sysLen);
+    while (!sysDir.empty() && sysDir.back() == L'\\') {
+        sysDir.pop_back();
+    }
+
+    const std::wstring cmdExe = sysDir + L"\\cmd.exe";
+    const std::wstring pingExe = sysDir + L"\\ping.exe";
+
     // Runs from %TEMP% so the helper process does not hold an open handle on folder.
     std::error_code ec;
     const std::filesystem::path tempDir = std::filesystem::temp_directory_path(ec);
     const std::wstring workDir = (!ec && !tempDir.empty()) ? tempDir.wstring() : L"C:\\";
-    std::wstring cmd = L"cmd.exe /c ping -n 2 127.0.0.1 >nul & rmdir /s /q \"" + folder.wstring() + L"\"";
+
+    // Pass the target folder via an environment variable with delayed expansion (/v:on)
+    // so special path characters (&, %, !, parentheses, spaces) cannot break cmd parsing
+    // or collide with the %i loop variable.
+    if (!SetEnvironmentVariableW(L"EPSYDO_RM_DIR", folder.wstring().c_str())) {
+        return false;
+    }
+
+    std::wstring cmd =
+            L"\"" + cmdExe + L"\" /d /v:on /s /c \""
+            L"for /L %i in (1,1,60) do (\"" + pingExe + L"\" -n 2 127.0.0.1 >nul 2>nul & "
+            L"rmdir /s /q \"!EPSYDO_RM_DIR!\" >nul 2>nul & "
+            L"if not exist \"!EPSYDO_RM_DIR!\" (exit 0))\"";
 
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE,
-            CREATE_NO_WINDOW | DETACHED_PROCESS, nullptr, workDir.c_str(), &si, &pi)) {
+    const BOOL ok = CreateProcessW(
+            cmdExe.c_str(), cmd.data(), nullptr, nullptr, FALSE,
+            CREATE_NO_WINDOW, nullptr, workDir.c_str(), &si, &pi);
+    SetEnvironmentVariableW(L"EPSYDO_RM_DIR", nullptr);
+    if (!ok) {
         return false;
     }
     CloseHandle(pi.hThread);
@@ -374,7 +399,7 @@ InstallResult runInstall() {
     InstallResult result;
     std::ostringstream out;
 
-    const std::filesystem::path home = userHomeDirectory();
+    const std::filesystem::path home = platform::userHomeDir();
     if (home.empty()) {
         result.summary = "Could not determine user home directory (USERPROFILE).";
         return result;
@@ -437,7 +462,6 @@ InstallResult runInstall() {
         // epsydo's registered default-apps page so you can confirm it as default in one click.
         ShellExecuteW(nullptr, L"open", L"ms-settings:defaultapps?registeredAppUser=epsydo",
                 nullptr, nullptr, SW_SHOWNORMAL);
-        result.openedDefaultAppsSettings = true;
         out << "Opened Windows Default Apps for epsydo (Windows requires clicking 'Set default' to replace an existing default viewer).\n";
     } else {
         out << "epsydo is already set as the default image viewer.\n";
@@ -452,7 +476,7 @@ InstallResult runUninstall() {
     InstallResult result;
     std::ostringstream out;
 
-    const std::filesystem::path home = userHomeDirectory();
+    const std::filesystem::path home = platform::userHomeDir();
     if (home.empty()) {
         result.summary = "Could not determine user home directory (USERPROFILE).";
         return result;

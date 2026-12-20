@@ -1,35 +1,16 @@
 #pragma once
 
 #include "explorer_theme.h"
-#include "explorer_ui.h"
+#include "toast_overlay.h"
 #include "ui_font.h"
+#include "ui_primitives.h"
+#include "ui_text_input.h"
 
 #include <chrono>
+#include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
-
-enum class ModalTone {
-    Danger,    // Red (Delete / error)
-    Positive,  // Green (Rename / success / scan)
-    Warning,   // Yellow/Amber (Warning / action required)
-    Info,      // Blue/Cyan (Info / neutral notice)
-    Custom,    // Purple (Special / custom highlight)
-};
-
-struct ToastNotification {
-    ModalTone tone = ModalTone::Info;
-    std::string title;
-    std::string message;
-    float opacity = 1.0f;
-    float yOffsetPx = 0.0f;  // Positive shifts downward (used for rise-in / fade-down motion)
-    bool hovered = false;
-    bool closeHovered = false;
-};
-
-struct ToastLayout {
-    UiRect card;
-    UiRect closeBtn;
-};
 
 enum class ModalHitId {
     None,
@@ -67,9 +48,10 @@ struct ModalDialogLayout {
 
 struct ModalDialogState {
     ModalDialogConfig config;
-    std::string inputText;
-    size_t caretPos = 0;       // Byte index in inputText (UTF-8 boundary)
-    size_t selAnchor = 0;      // Byte index of selection anchor
+    UiTextInput input;
+    std::string& inputText = input.text;
+    size_t& caretPos = input.caretByte;       // Byte index in inputText (UTF-8 boundary)
+    size_t& selAnchor = input.selAnchorByte;  // Byte index of selection anchor
     std::string errorText;
 
     ModalHitId hovered = ModalHitId::None;
@@ -80,12 +62,62 @@ struct ModalDialogState {
     bool finished = false;
     bool accepted = false;
 
+    ModalDialogState() = default;
+    ModalDialogState(const ModalDialogState& o)
+        : config(o.config),
+          input(o.input),
+          errorText(o.errorText),
+          hovered(o.hovered),
+          pressed(o.pressed),
+          draggingSelection(o.draggingSelection),
+          caretBlinkEpoch(o.caretBlinkEpoch),
+          finished(o.finished),
+          accepted(o.accepted) {}
+    ModalDialogState& operator=(const ModalDialogState& o) {
+        if (this != &o) {
+            config = o.config;
+            input = o.input;
+            errorText = o.errorText;
+            hovered = o.hovered;
+            pressed = o.pressed;
+            draggingSelection = o.draggingSelection;
+            caretBlinkEpoch = o.caretBlinkEpoch;
+            finished = o.finished;
+            accepted = o.accepted;
+        }
+        return *this;
+    }
+    ModalDialogState(ModalDialogState&& o) noexcept
+        : config(std::move(o.config)),
+          input(std::move(o.input)),
+          errorText(std::move(o.errorText)),
+          hovered(o.hovered),
+          pressed(o.pressed),
+          draggingSelection(o.draggingSelection),
+          caretBlinkEpoch(o.caretBlinkEpoch),
+          finished(o.finished),
+          accepted(o.accepted) {}
+    ModalDialogState& operator=(ModalDialogState&& o) noexcept {
+        if (this != &o) {
+            config = std::move(o.config);
+            input = std::move(o.input);
+            errorText = std::move(o.errorText);
+            hovered = o.hovered;
+            pressed = o.pressed;
+            draggingSelection = o.draggingSelection;
+            caretBlinkEpoch = o.caretBlinkEpoch;
+            finished = o.finished;
+            accepted = o.accepted;
+        }
+        return *this;
+    }
+
     void init(ModalDialogConfig cfg);
 
-    bool hasSelection() const { return selAnchor != caretPos; }
-    size_t selStart() const { return selAnchor < caretPos ? selAnchor : caretPos; }
-    size_t selEnd() const { return selAnchor > caretPos ? selAnchor : caretPos; }
-    std::string selectedText() const;
+    bool hasSelection() const { return input.hasSelection(); }
+    size_t selStart() const { return input.selMin(); }
+    size_t selEnd() const { return input.selMax(); }
+    std::string selectedText() const { return input.selectedText(); }
 
     void resetBlink();
     void selectAll();
@@ -119,22 +151,6 @@ void appendModalDialogMesh(
         const ModalDialogLayout& layout,
         const ExplorerTheme& theme,
         const ModalDialogState& state,
-        UiFontAtlas& font,
-        std::vector<UiVertex>& outVertices,
-        std::vector<uint32_t>& outIndices);
-
-// Computes layout and appends a styled toast notification popup (left color bar, tone icon,
-// dark gray/black card matching our modal dialogs, fuzzy drop shadow, and dismiss X) into the Vulkan UI mesh.
-ToastLayout computeToastLayout(
-        int fbWidth, int fbHeight, float dpiScale,
-        float areaLeft, float areaRight, float bottomMarginPx,
-        const ToastNotification& toast,
-        UiFontAtlas& font);
-
-void appendToastNotificationMesh(
-        int fbWidth, int fbHeight, float dpiScale,
-        const ToastLayout& layout,
-        const ToastNotification& toast,
         UiFontAtlas& font,
         std::vector<UiVertex>& outVertices,
         std::vector<uint32_t>& outIndices);

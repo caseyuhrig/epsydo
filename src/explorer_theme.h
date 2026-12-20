@@ -19,15 +19,13 @@ struct ThemeColor {
 // future custom themes can populate this struct directly.
 struct ExplorerTheme {
     bool darkMode = true;
-    bool accentOnBorder = false;
 
     // Outer 1px custom window border (mimics Windows 11 DWM hairline border).
     ThemeColor borderActive{72, 72, 72, 255};
     ThemeColor borderInactive{52, 52, 52, 255};
 
-    // System accent color (and lightened/darkened variant for text/selection accents).
+    // System accent color (lightened in dark mode for text/selection accents).
     ThemeColor accent{96, 205, 255, 255};
-    ThemeColor accentSolid{0, 120, 212, 255};
 
     // Layered Win11 Explorer surfaces (measured from Windows 11 File Explorer).
     ThemeColor titleBarBg{12, 18, 24, 255};        // Mica-Alt-style darkest top strip
@@ -38,13 +36,11 @@ struct ExplorerTheme {
     ThemeColor commandBarBg{25, 25, 25, 255};      // Command toolbar band
     ThemeColor navPaneBg{25, 25, 25, 255};         // Left Shell Namespace pane
     ThemeColor contentBg{23, 23, 23, 255};         // Main GPU thumbnail grid backdrop
-    ThemeColor detailsPaneBg{25, 25, 25, 255};     // Right Details panel
     ThemeColor statusBarBg{28, 28, 28, 255};       // Bottom status bar
 
     // Hairline dividers & scrollbars.
     ThemeColor separator{54, 54, 54, 255};
     ThemeColor subtleDivider{42, 42, 42, 255};
-    ThemeColor scrollbarTrack{34, 34, 36, 255};
     ThemeColor scrollbarThumb{106, 114, 126, 255};
     ThemeColor scrollbarThumbHover{138, 146, 160, 255};
 

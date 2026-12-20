@@ -72,6 +72,7 @@ struct LoadedImage {
     void release();
 };
 
+// Path conversion helpers (utf8FromPath forwards to file_utils::utf8FromPath).
 std::filesystem::path pathFromUtf8(const std::string& utf8);
 std::string utf8FromPath(const std::filesystem::path& path);
 std::filesystem::path resolveFullPath(const std::filesystem::path& filePath);
@@ -91,7 +92,7 @@ std::vector<uint8_t> resizeRgbaSrgb(
 // Writes RGBA8 pixels to a PNG file atomically (via temporary file + rename).
 bool writePngFileAtomic(const std::filesystem::path& targetPath, const uint8_t* rgba, int width, int height);
 
-// Shared video & audio extension classifiers.
+// Shared video & audio extension classifiers (forwarding to file_utils).
 bool isSupportedVideoExtension(const std::filesystem::path& filePath);
 bool isSupportedAudioExtension(const std::filesystem::path& filePath);
 

@@ -1,4 +1,5 @@
 #include "explorer_ui.h"
+#include "ui_text_input.h"
 
 #include <algorithm>
 #include <cmath>
@@ -7,221 +8,99 @@ namespace {
 
 constexpr float RESIZE_EDGE_DIP = 8.0f;
 
-float dip(const float v, const float scale) {
-    return std::round(v * scale);
+// Crisp vector fallback icons drawn purely in Vulkan (used when system Fluent icon font is absent).
+void drawPlus(UiMeshBuilder& mb, const float cx, const float cy, const float half,
+              const float stroke, const ThemeColor c) {
+    mb.rect(cx - half, cy - stroke * 0.5f, cx + half, cy + stroke * 0.5f, c);
+    mb.rect(cx - stroke * 0.5f, cy - half, cx + stroke * 0.5f, cy + half, c);
 }
 
-struct MeshBuilder {
-    float invHalfW = 1.0f;
-    float invHalfH = 1.0f;
-    std::vector<UiVertex>& verts;
-    std::vector<uint32_t>& idxs;
-    std::vector<UiGlyphQuad> scratchQuads;
+void drawArrowLeft(UiMeshBuilder& mb, const float cx, const float cy, const float r,
+                   const float stroke, const ThemeColor c) {
+    mb.line(cx - r, cy, cx + r, cy, stroke, c);
+    mb.line(cx - r, cy, cx - r * 0.1f, cy - r * 0.85f, stroke, c);
+    mb.line(cx - r, cy, cx - r * 0.1f, cy + r * 0.85f, stroke, c);
+}
 
-    MeshBuilder(const int fbW, const int fbH, std::vector<UiVertex>& v, std::vector<uint32_t>& i)
-        : invHalfW(fbW > 0 ? 2.0f / static_cast<float>(fbW) : 1.0f),
-          invHalfH(fbH > 0 ? 2.0f / static_cast<float>(fbH) : 1.0f),
-          verts(v),
-          idxs(i) {
-        scratchQuads.reserve(128);
+void drawArrowRight(UiMeshBuilder& mb, const float cx, const float cy, const float r,
+                    const float stroke, const ThemeColor c) {
+    mb.line(cx - r, cy, cx + r, cy, stroke, c);
+    mb.line(cx + r, cy, cx + r * 0.1f, cy - r * 0.85f, stroke, c);
+    mb.line(cx + r, cy, cx + r * 0.1f, cy + r * 0.85f, stroke, c);
+}
+
+void drawArrowUp(UiMeshBuilder& mb, const float cx, const float cy, const float r,
+                 const float stroke, const ThemeColor c) {
+    mb.line(cx, cy - r, cx, cy + r, stroke, c);
+    mb.line(cx, cy - r, cx - r * 0.85f, cy - r * 0.1f, stroke, c);
+    mb.line(cx, cy - r, cx + r * 0.85f, cy - r * 0.1f, stroke, c);
+}
+
+void drawRefresh(UiMeshBuilder& mb, const float cx, const float cy, const float r,
+                 const float stroke, const ThemeColor c) {
+    // Open 280-degree arc (leaves clean gap before arrowhead so arrow never intersects the tail).
+    constexpr int SEGMENTS = 16;
+    constexpr float startAng = -0.35f;  // top-right tip
+    constexpr float endAng = -5.25f;    // counterclockwise ~280 deg
+    for (int i = 0; i < SEGMENTS; i++) {
+        const float t0 = startAng + (endAng - startAng) * (static_cast<float>(i) / SEGMENTS);
+        const float t1 = startAng + (endAng - startAng) * (static_cast<float>(i + 1) / SEGMENTS);
+        mb.line(cx + std::cos(t0) * r, cy + std::sin(t0) * r,
+                cx + std::cos(t1) * r, cy + std::sin(t1) * r, stroke, c);
     }
+    const float tipX = cx + std::cos(startAng) * r;
+    const float tipY = cy + std::sin(startAng) * r;
+    mb.line(tipX, tipY, tipX - r * 0.45f, tipY - r * 0.15f, stroke, c);
+    mb.line(tipX, tipY, tipX - r * 0.05f, tipY - r * 0.50f, stroke, c);
+}
 
-    float ndcX(const float px) const { return px * invHalfW - 1.0f; }
-    float ndcY(const float py) const { return 1.0f - py * invHalfH; }
+void drawChevronRight(UiMeshBuilder& mb, const float cx, const float cy, const float r,
+                      const float stroke, const ThemeColor c) {
+    mb.line(cx - r * 0.45f, cy - r * 0.85f, cx + r * 0.45f, cy, stroke, c);
+    mb.line(cx + r * 0.45f, cy, cx - r * 0.45f, cy + r * 0.85f, stroke, c);
+}
 
-    void pushQuad(const UiVertex& v0, const UiVertex& v1, const UiVertex& v2, const UiVertex& v3) {
-        const auto base = static_cast<uint32_t>(verts.size());
-        verts.push_back(v0);
-        verts.push_back(v1);
-        verts.push_back(v2);
-        verts.push_back(v3);
-        idxs.push_back(base + 0);
-        idxs.push_back(base + 1);
-        idxs.push_back(base + 2);
-        idxs.push_back(base + 0);
-        idxs.push_back(base + 2);
-        idxs.push_back(base + 3);
+void drawMagnifier(UiMeshBuilder& mb, const float cx, const float cy, const float r,
+                   const float stroke, const ThemeColor c) {
+    const float cr = r * 0.68f;
+    const float ccx = cx - r * 0.15f;
+    const float ccy = cy - r * 0.15f;
+    mb.rect(ccx - cr, ccy - cr, ccx + cr, ccy + cr, c, cr, stroke);
+    mb.line(ccx + cr * 0.68f, ccy + cr * 0.68f, cx + r * 0.92f, cy + r * 0.92f, stroke * 1.15f, c);
+}
+
+void drawPin(UiMeshBuilder& mb, const float cx, const float cy, const float r,
+             const float stroke, const ThemeColor c) {
+    // Minimal Win11 Quick Access pushpin silhouette tilted 45 degrees.
+    mb.line(cx - r * 0.1f, cy - r * 0.75f, cx + r * 0.75f, cy + r * 0.1f, stroke * 1.1f, c);
+    mb.line(cx + r * 0.35f, cy - r * 0.35f, cx - r * 0.25f, cy + r * 0.25f, stroke * 1.6f, c);
+    mb.line(cx - r * 0.25f, cy + r * 0.25f, cx - r * 0.80f, cy + r * 0.80f, stroke, c);
+}
+
+ExplorerActionId mapScrollbarHit(
+        const UiScrollbarPart part,
+        const ExplorerActionId upAction,
+        const ExplorerActionId downAction,
+        const ExplorerActionId trackAction) {
+    switch (part) {
+        case UiScrollbarPart::Up: return upAction;
+        case UiScrollbarPart::Down: return downAction;
+        case UiScrollbarPart::Track: return trackAction;
+        case UiScrollbarPart::None: return ExplorerActionId::None;
     }
+    return ExplorerActionId::None;
+}
 
-    void rect(const float x0, const float y0, const float x1, const float y1,
-              const ThemeColor c, const float radius = 0.0f, const float stroke = 0.0f) {
-        if (x1 <= x0 || y1 <= y0 || c.a == 0) return;
-        const float hw = (x1 - x0) * 0.5f;
-        const float hh = (y1 - y0) * 0.5f;
-        const float rf = c.rf(), gf = c.gf(), bf = c.bf(), af = c.af();
-        const UiVertex v0{ndcX(x0), ndcY(y0), 0.0f, rf, gf, bf, af, -hw, -hh, 0.0f, 0.0f, hw, hh, radius, stroke};
-        const UiVertex v1{ndcX(x1), ndcY(y0), 0.0f, rf, gf, bf, af,  hw, -hh, 0.0f, 0.0f, hw, hh, radius, stroke};
-        const UiVertex v2{ndcX(x1), ndcY(y1), 0.0f, rf, gf, bf, af,  hw,  hh, 0.0f, 0.0f, hw, hh, radius, stroke};
-        const UiVertex v3{ndcX(x0), ndcY(y1), 0.0f, rf, gf, bf, af, -hw,  hh, 0.0f, 0.0f, hw, hh, radius, stroke};
-        pushQuad(v0, v1, v2, v3);
-    }
-
-    void rect(const UiRect& r, const ThemeColor c, const float radius = 0.0f, const float stroke = 0.0f) {
-        rect(r.x0, r.y0, r.x1, r.y1, c, radius, stroke);
-    }
-
-    void softShadow(const UiRect& r, const float offsetX, const float offsetY,
-                    const float radius, const float blurPx, const ThemeColor c) {
-        if (!r.valid() || c.a == 0 || blurPx <= 0.5f) return;
-        const float pad = blurPx * 1.45f;
-        const float x0 = r.x0 + offsetX - pad;
-        const float y0 = r.y0 + offsetY - pad;
-        const float x1 = r.x1 + offsetX + pad;
-        const float y1 = r.y1 + offsetY + pad;
-        const float halfW = r.width() * 0.5f;
-        const float halfH = r.height() * 0.5f;
-        const float qHalfW = halfW + pad;
-        const float qHalfH = halfH + pad;
-        const float rf = c.rf(), gf = c.gf(), bf = c.bf(), af = c.af();
-        const UiVertex v0{ndcX(x0), ndcY(y0), 0.0f, rf, gf, bf, af, -qHalfW, -qHalfH, 3.0f, 0.0f, halfW, halfH, radius, blurPx};
-        const UiVertex v1{ndcX(x1), ndcY(y0), 0.0f, rf, gf, bf, af,  qHalfW, -qHalfH, 3.0f, 0.0f, halfW, halfH, radius, blurPx};
-        const UiVertex v2{ndcX(x1), ndcY(y1), 0.0f, rf, gf, bf, af,  qHalfW,  qHalfH, 3.0f, 0.0f, halfW, halfH, radius, blurPx};
-        const UiVertex v3{ndcX(x0), ndcY(y1), 0.0f, rf, gf, bf, af, -qHalfW,  qHalfH, 3.0f, 0.0f, halfW, halfH, radius, blurPx};
-        pushQuad(v0, v1, v2, v3);
-    }
-
-    void line(const float x0, const float y0, const float x1, const float y1,
-              const float thickness, const ThemeColor c) {
-        if (c.a == 0) return;
-        const float dx = x1 - x0;
-        const float dy = y1 - y0;
-        const float len = std::hypot(dx, dy);
-        if (len < 0.01f) return;
-        const float nx = (-dy / len) * (thickness * 0.5f);
-        const float ny = ( dx / len) * (thickness * 0.5f);
-        const float rf = c.rf(), gf = c.gf(), bf = c.bf(), af = c.af();
-        const UiVertex v0{ndcX(x0 + nx), ndcY(y0 + ny), 0.0f, rf, gf, bf, af, 0, 0, 0, 0, 0, 0, 0, 0};
-        const UiVertex v1{ndcX(x1 + nx), ndcY(y1 + ny), 0.0f, rf, gf, bf, af, 0, 0, 0, 0, 0, 0, 0, 0};
-        const UiVertex v2{ndcX(x1 - nx), ndcY(y1 - ny), 0.0f, rf, gf, bf, af, 0, 0, 0, 0, 0, 0, 0, 0};
-        const UiVertex v3{ndcX(x0 - nx), ndcY(y0 - ny), 0.0f, rf, gf, bf, af, 0, 0, 0, 0, 0, 0, 0, 0};
-        pushQuad(v0, v1, v2, v3);
-    }
-
-    void icon(const float x0, const float y0, const float x1, const float y1,
-              const int layer, const ThemeColor tint = {255, 255, 255, 255}) {
-        if (layer < 0 || x1 <= x0 || y1 <= y0) return;
-        const float rf = tint.rf(), gf = tint.gf(), bf = tint.bf(), af = tint.af();
-        const float lf = static_cast<float>(layer);
-        const UiVertex v0{ndcX(x0), ndcY(y0), 0.0f, rf, gf, bf, af, 0.0f, 0.0f, 2.0f, lf, 0, 0, 0, 0};
-        const UiVertex v1{ndcX(x1), ndcY(y0), 0.0f, rf, gf, bf, af, 1.0f, 0.0f, 2.0f, lf, 0, 0, 0, 0};
-        const UiVertex v2{ndcX(x1), ndcY(y1), 0.0f, rf, gf, bf, af, 1.0f, 1.0f, 2.0f, lf, 0, 0, 0, 0};
-        const UiVertex v3{ndcX(x0), ndcY(y1), 0.0f, rf, gf, bf, af, 0.0f, 1.0f, 2.0f, lf, 0, 0, 0, 0};
-        pushQuad(v0, v1, v2, v3);
-    }
-
-    void text(UiFontAtlas& font, const std::string& str, const UiFontSize sz,
-              const float x, const float y, const float boxH, const bool vCenter,
-              const ThemeColor c, const UiRect* clip = nullptr) {
-        if (str.empty() || c.a == 0) return;
-        scratchQuads.clear();
-        font.layoutText(str, sz, x, y, boxH, vCenter, scratchQuads);
-        const float rf = c.rf(), gf = c.gf(), bf = c.bf(), af = c.af();
-        for (const UiGlyphQuad& q : scratchQuads) {
-            float x0 = q.x0, y0 = q.y0, x1 = q.x1, y1 = q.y1;
-            float u0 = q.u0, v0 = q.v0, u1 = q.u1, v1 = q.v1;
-            if (clip != nullptr) {
-                if (x1 <= clip->x0 || x0 >= clip->x1 || y1 <= clip->y0 || y0 >= clip->y1) continue;
-                const float gw = std::max(1.0f, x1 - x0);
-                const float gh = std::max(1.0f, y1 - y0);
-                if (x0 < clip->x0) { u0 += (clip->x0 - x0) / gw * (u1 - u0); x0 = clip->x0; }
-                if (x1 > clip->x1) { u1 -= (x1 - clip->x1) / gw * (u1 - u0); x1 = clip->x1; }
-                if (y0 < clip->y0) { v0 += (clip->y0 - y0) / gh * (v1 - v0); y0 = clip->y0; }
-                if (y1 > clip->y1) { v1 -= (y1 - clip->y1) / gh * (v1 - v0); y1 = clip->y1; }
-            }
-            const UiVertex a{ndcX(x0), ndcY(y0), 0.0f, rf, gf, bf, af, u0, v0, 1.0f, 0.0f, 0, 0, 0, 0};
-            const UiVertex b{ndcX(x1), ndcY(y0), 0.0f, rf, gf, bf, af, u1, v0, 1.0f, 0.0f, 0, 0, 0, 0};
-            const UiVertex d{ndcX(x1), ndcY(y1), 0.0f, rf, gf, bf, af, u1, v1, 1.0f, 0.0f, 0, 0, 0, 0};
-            const UiVertex e{ndcX(x0), ndcY(y1), 0.0f, rf, gf, bf, af, u0, v1, 1.0f, 0.0f, 0, 0, 0, 0};
-            pushQuad(a, b, d, e);
-        }
-    }
-
-    void iconGlyph(UiFontAtlas& font, const uint32_t cp, const float pxSize,
-                   const float cx, const float cy, const ThemeColor c) {
-        if (c.a == 0) return;
-        scratchQuads.clear();
-        font.layoutIconGlyph(cp, pxSize, cx, cy, scratchQuads);
-        const float rf = c.rf(), gf = c.gf(), bf = c.bf(), af = c.af();
-        for (const UiGlyphQuad& q : scratchQuads) {
-            const UiVertex a{ndcX(q.x0), ndcY(q.y0), 0.0f, rf, gf, bf, af, q.u0, q.v0, 1.0f, 0.0f, 0, 0, 0, 0};
-            const UiVertex b{ndcX(q.x1), ndcY(q.y0), 0.0f, rf, gf, bf, af, q.u1, q.v0, 1.0f, 0.0f, 0, 0, 0, 0};
-            const UiVertex d{ndcX(q.x1), ndcY(q.y1), 0.0f, rf, gf, bf, af, q.u1, q.v1, 1.0f, 0.0f, 0, 0, 0, 0};
-            const UiVertex e{ndcX(q.x0), ndcY(q.y1), 0.0f, rf, gf, bf, af, q.u0, q.v1, 1.0f, 0.0f, 0, 0, 0, 0};
-            pushQuad(a, b, d, e);
-        }
-    }
-
-    // Crisp vector fallback icons drawn purely in Vulkan (used when system Fluent icon font is absent).
-    void drawCloseX(const float cx, const float cy, const float half, const float stroke, const ThemeColor c) {
-        line(cx - half, cy - half, cx + half, cy + half, stroke, c);
-        line(cx + half, cy - half, cx - half, cy + half, stroke, c);
-    }
-
-    void drawPlus(const float cx, const float cy, const float half, const float stroke, const ThemeColor c) {
-        rect(cx - half, cy - stroke * 0.5f, cx + half, cy + stroke * 0.5f, c);
-        rect(cx - stroke * 0.5f, cy - half, cx + stroke * 0.5f, cy + half, c);
-    }
-
-    void drawArrowLeft(const float cx, const float cy, const float r, const float stroke, const ThemeColor c) {
-        line(cx - r, cy, cx + r, cy, stroke, c);
-        line(cx - r, cy, cx - r * 0.1f, cy - r * 0.85f, stroke, c);
-        line(cx - r, cy, cx - r * 0.1f, cy + r * 0.85f, stroke, c);
-    }
-
-    void drawArrowRight(const float cx, const float cy, const float r, const float stroke, const ThemeColor c) {
-        line(cx - r, cy, cx + r, cy, stroke, c);
-        line(cx + r, cy, cx + r * 0.1f, cy - r * 0.85f, stroke, c);
-        line(cx + r, cy, cx + r * 0.1f, cy + r * 0.85f, stroke, c);
-    }
-
-    void drawArrowUp(const float cx, const float cy, const float r, const float stroke, const ThemeColor c) {
-        line(cx, cy - r, cx, cy + r, stroke, c);
-        line(cx, cy - r, cx - r * 0.85f, cy - r * 0.1f, stroke, c);
-        line(cx, cy - r, cx + r * 0.85f, cy - r * 0.1f, stroke, c);
-    }
-
-    void drawRefresh(const float cx, const float cy, const float r, const float stroke, const ThemeColor c) {
-        // Open 280-degree arc (leaves clean gap before arrowhead so arrow never intersects the tail).
-        constexpr int SEGMENTS = 16;
-        constexpr float startAng = -0.35f;  // top-right tip
-        constexpr float endAng = -5.25f;    // counterclockwise ~280 deg
-        for (int i = 0; i < SEGMENTS; i++) {
-            const float t0 = startAng + (endAng - startAng) * (static_cast<float>(i) / SEGMENTS);
-            const float t1 = startAng + (endAng - startAng) * (static_cast<float>(i + 1) / SEGMENTS);
-            line(cx + std::cos(t0) * r, cy + std::sin(t0) * r,
-                 cx + std::cos(t1) * r, cy + std::sin(t1) * r, stroke, c);
-        }
-        const float tipX = cx + std::cos(startAng) * r;
-        const float tipY = cy + std::sin(startAng) * r;
-        line(tipX, tipY, tipX - r * 0.45f, tipY - r * 0.15f, stroke, c);
-        line(tipX, tipY, tipX - r * 0.05f, tipY - r * 0.50f, stroke, c);
-    }
-
-    void drawChevronRight(const float cx, const float cy, const float r, const float stroke, const ThemeColor c) {
-        line(cx - r * 0.45f, cy - r * 0.85f, cx + r * 0.45f, cy, stroke, c);
-        line(cx + r * 0.45f, cy, cx - r * 0.45f, cy + r * 0.85f, stroke, c);
-    }
-
-    void drawChevronDown(const float cx, const float cy, const float r, const float stroke, const ThemeColor c) {
-        line(cx - r * 0.85f, cy - r * 0.35f, cx, cy + r * 0.45f, stroke, c);
-        line(cx, cy + r * 0.45f, cx + r * 0.85f, cy - r * 0.35f, stroke, c);
-    }
-
-    void drawMagnifier(const float cx, const float cy, const float r, const float stroke, const ThemeColor c) {
-        const float cr = r * 0.68f;
-        const float ccx = cx - r * 0.15f;
-        const float ccy = cy - r * 0.15f;
-        rect(ccx - cr, ccy - cr, ccx + cr, ccy + cr, c, cr, stroke);
-        line(ccx + cr * 0.68f, ccy + cr * 0.68f, cx + r * 0.92f, cy + r * 0.92f, stroke * 1.15f, c);
-    }
-
-    void drawPin(const float cx, const float cy, const float r, const float stroke, const ThemeColor c) {
-        // Minimal Win11 Quick Access pushpin silhouette tilted 45 degrees.
-        line(cx - r * 0.1f, cy - r * 0.75f, cx + r * 0.75f, cy + r * 0.1f, stroke * 1.1f, c);
-        line(cx + r * 0.35f, cy - r * 0.35f, cx - r * 0.25f, cy + r * 0.25f, stroke * 1.6f, c);
-        line(cx - r * 0.25f, cy + r * 0.25f, cx - r * 0.80f, cy + r * 0.80f, stroke, c);
-    }
-};
+UiScrollbarPart hoveredScrollbarPart(
+        const ExplorerActionId hoveredAction,
+        const ExplorerActionId upAction,
+        const ExplorerActionId downAction,
+        const ExplorerActionId trackAction) {
+    if (hoveredAction == upAction) return UiScrollbarPart::Up;
+    if (hoveredAction == downAction) return UiScrollbarPart::Down;
+    if (hoveredAction == trackAction) return UiScrollbarPart::Track;
+    return UiScrollbarPart::None;
+}
 
 }  // namespace
 
@@ -279,39 +158,56 @@ ExplorerRegions computeExplorerRegions(
     r.btnMaximize = {r.btnClose.x0 - capW, r.titleBar.y0, r.btnClose.x0, r.titleBar.y0 + capH};
     r.btnMinimize = {r.btnMaximize.x0 - capW, r.titleBar.y0, r.btnMaximize.x0, r.titleBar.y0 + capH};
 
-    // Tabs along top-left of titleBar.
+    // Tabs along top-left of titleBar (strictly constrained left of Min/Max/Close caption buttons).
     const float tabStartX = r.titleBar.x0 + dip(8.0f, r.dpiScale);
     const float tabTop = r.titleBar.y0 + dip(6.0f, r.dpiScale);
     const float tabBottom = r.titleBar.y1;
     const float newTabSize = dip(28.0f, r.dpiScale);
+    const float plusGap = dip(4.0f, r.dpiScale);
     const float tabGap = dip(2.0f, r.dpiScale);
-    const float tabsRightLimit = std::max(tabStartX + dip(80.0f, r.dpiScale),
-            r.btnMinimize.x0 - newTabSize - dip(48.0f, r.dpiScale));
+    const float minTabW = dip(36.0f, r.dpiScale);
+    const float hardTabsRight = std::max(tabStartX, r.btnMinimize.x0 - newTabSize - plusGap - dip(8.0f, r.dpiScale));
+    const float desiredTabsRight = r.btnMinimize.x0 - newTabSize - dip(48.0f, r.dpiScale);
+    const float tabsRightLimit = (desiredTabsRight >= tabStartX + dip(72.0f, r.dpiScale))
+            ? std::min(desiredTabsRight, hardTabsRight)
+            : hardTabsRight;
     const size_t tabCount = std::max<size_t>(1, state.tabs.size());
-    const float availForTabs = std::max(dip(80.0f, r.dpiScale), tabsRightLimit - tabStartX);
-    const float tabW = std::clamp(
-            (availForTabs - tabGap * static_cast<float>(tabCount - 1)) / static_cast<float>(tabCount),
-            dip(90.0f, r.dpiScale), dip(210.0f, r.dpiScale));
+    const float availForTabs = std::max(0.0f, tabsRightLimit - tabStartX);
+    const float rawTabW = (availForTabs - tabGap * static_cast<float>(tabCount - 1)) / static_cast<float>(tabCount);
+    const float tabW = std::clamp(rawTabW, minTabW, dip(210.0f, r.dpiScale));
 
     float tx = tabStartX;
     r.tabRects.reserve(state.tabs.size());
     r.tabCloseRects.reserve(state.tabs.size());
     const float closeSz = dip(20.0f, r.dpiScale);
+    const float closePad = dip(6.0f, r.dpiScale);
     for (size_t i = 0; i < state.tabs.size(); i++) {
-        UiRect tr{tx, tabTop, tx + tabW, tabBottom};
+        if (tx + minTabW > tabsRightLimit + 0.5f) break;
+        const float x1 = std::min(tx + tabW, tabsRightLimit);
+        if (x1 <= tx) break;
+        UiRect tr{tx, tabTop, x1, tabBottom};
         r.tabRects.push_back(tr);
         const float cy = (tr.y0 + tr.y1) * 0.5f;
-        r.tabCloseRects.push_back({
-            tr.x1 - closeSz - dip(6.0f, r.dpiScale), cy - closeSz * 0.5f,
-            tr.x1 - dip(6.0f, r.dpiScale), cy + closeSz * 0.5f
-        });
+        if (tr.width() >= closeSz + closePad * 2.0f) {
+            r.tabCloseRects.push_back({
+                tr.x1 - closeSz - closePad, cy - closeSz * 0.5f,
+                tr.x1 - closePad, cy + closeSz * 0.5f
+            });
+        } else {
+            r.tabCloseRects.push_back({});
+        }
         tx = tr.x1 + tabGap;
     }
     const float plusCy = (tabTop + tabBottom) * 0.5f;
-    r.newTabRect = {
-        tx + dip(4.0f, r.dpiScale), plusCy - newTabSize * 0.5f,
-        tx + dip(4.0f, r.dpiScale) + newTabSize, plusCy + newTabSize * 0.5f
-    };
+    const float plusX0 = std::min(tx + plusGap, tabsRightLimit + plusGap);
+    if (plusX0 + newTabSize <= r.btnMinimize.x0 - dip(4.0f, r.dpiScale)) {
+        r.newTabRect = {
+            plusX0, plusCy - newTabSize * 0.5f,
+            plusX0 + newTabSize, plusCy + newTabSize * 0.5f
+        };
+    } else {
+        r.newTabRect = {};
+    }
 
     // Address bar: Back, Forward, Up, Refresh + Breadcrumb Pill + Placeholder Search Pill.
     const float navBtnSz = dip(34.0f, r.dpiScale);
@@ -358,31 +254,46 @@ ExplorerRegions computeExplorerRegions(
     // Breadcrumb clickable rects inside addressPill (right-aligned overflow if path is very long).
     r.breadcrumbRects.resize(state.breadcrumbs.size());
     if (!state.breadcrumbs.empty() && r.addressPill.valid()) {
-        const float segPadX = dip(7.0f, r.dpiScale);
-        const float chevW = dip(14.0f, r.dpiScale);
-        const float maxW = std::max(0.0f, r.addressPill.width() - dip(20.0f, r.dpiScale));
+        const float s = r.dpiScale;
+        const float segPadX = dip(7.0f, s);
+        const float chevW = dip(14.0f, s);
+        const float ellipsisW = dip(24.0f, s);
+        const float leftPad = dip(10.0f, s);
+        const float rightPad = dip(6.0f, s);
+        const float pillRightLimit = r.addressPill.x1 - rightPad;
+        const float maxW = std::max(0.0f, pillRightLimit - (r.addressPill.x0 + leftPad));
         std::vector<float> segWidths(state.breadcrumbs.size(), 0.0f);
+        float totalAllW = 0.0f;
         for (size_t i = 0; i < state.breadcrumbs.size(); i++) {
             segWidths[i] = font.measureWidth(state.breadcrumbs[i].label, UiFontSize::Regular) + segPadX * 2.0f;
+            totalAllW += segWidths[i] + (i > 0 ? chevW : 0.0f);
         }
-        size_t firstVisible = state.breadcrumbs.size();
-        float usedW = 0.0f;
-        for (size_t i = state.breadcrumbs.size(); i > 0; i--) {
-            const float needed = segWidths[i - 1] + (firstVisible < state.breadcrumbs.size() ? chevW : 0.0f);
-            if (usedW + needed > maxW && firstVisible < state.breadcrumbs.size()) {
-                break;
+        size_t firstVisible = 0;
+        if (totalAllW > maxW) {
+            // Reserve width for the leading "..." indicator up front so visible segments fit cleanly.
+            const float fitBudget = std::max(0.0f, maxW - ellipsisW);
+            firstVisible = state.breadcrumbs.size();
+            float usedW = 0.0f;
+            for (size_t i = state.breadcrumbs.size(); i > 0; i--) {
+                const float needed = segWidths[i - 1] + (firstVisible < state.breadcrumbs.size() ? chevW : 0.0f);
+                if (usedW + needed > fitBudget && firstVisible < state.breadcrumbs.size()) {
+                    break;
+                }
+                usedW += needed;
+                firstVisible = i - 1;
             }
-            usedW += needed;
-            firstVisible = i - 1;
         }
-        float bx = r.addressPill.x0 + dip(10.0f, r.dpiScale);
+        float bx = r.addressPill.x0 + leftPad;
         if (firstVisible > 0) {
-            bx += dip(24.0f, r.dpiScale);  // space for leading "..."
+            bx += ellipsisW;  // space for leading "..."
         }
         for (size_t i = firstVisible; i < state.breadcrumbs.size(); i++) {
-            const float w = std::min(segWidths[i], std::max(dip(24.0f, r.dpiScale), r.addressPill.x1 - bx - dip(6.0f, r.dpiScale)));
-            r.breadcrumbRects[i] = {bx, r.addressPill.y0 + dip(2.0f, r.dpiScale), bx + w, r.addressPill.y1 - dip(2.0f, r.dpiScale)};
+            const float avail = pillRightLimit - bx;
+            if (avail <= dip(8.0f, s)) break;
+            const float w = std::min(segWidths[i], avail);
+            r.breadcrumbRects[i] = {bx, r.addressPill.y0 + dip(2.0f, s), bx + w, r.addressPill.y1 - dip(2.0f, s)};
             bx += w + chevW;
+            if (bx >= pillRightLimit) break;
         }
     }
 
@@ -582,25 +493,11 @@ ExplorerRegions computeExplorerRegions(
     if (r.navPane.valid()) {
         const float contentH = static_cast<float>(state.navRows.size()) * r.navRowHeight + dip(12.0f, r.dpiScale);
         r.navMaxScrollY = std::max(0.0f, contentH - r.navPane.height());
-        if (r.navMaxScrollY > 0.5f) {
-            const float sbZoneW = dip(12.0f, r.dpiScale);
-            const float arrowH = dip(12.0f, r.dpiScale);
-            const float sbPad = dip(2.0f, r.dpiScale);
-            const float x1 = r.navPane.x1 - sbPad;
-            const float x0 = x1 - sbZoneW;
-            const float y0 = r.navPane.y0 + dip(4.0f, r.dpiScale);
-            const float y1 = r.navPane.y1 - dip(4.0f, r.dpiScale);
-            r.navScrollbarUp = {x0, y0, x1, y0 + arrowH};
-            r.navScrollbarDown = {x0, y1 - arrowH, x1, y1};
-            r.navScrollbarTrack = {x0, r.navScrollbarUp.y1 + dip(2.0f, r.dpiScale),
-                                   x1, std::max(r.navScrollbarUp.y1 + dip(20.0f, r.dpiScale),
-                                                r.navScrollbarDown.y0 - dip(2.0f, r.dpiScale))};
-            const float trackH = std::max(1.0f, r.navScrollbarTrack.height());
-            const float thumbH = std::clamp(trackH * (r.navPane.height() / contentH), dip(24.0f, r.dpiScale), trackH);
-            const float frac = std::clamp(state.navScrollY / r.navMaxScrollY, 0.0f, 1.0f);
-            const float ty0 = r.navScrollbarTrack.y0 + frac * (trackH - thumbH);
-            r.navScrollbarThumb = {x0, ty0, x1, ty0 + thumbH};
-        }
+        r.navScrollbar.compute(r.navPane, r.dpiScale, state.navScrollY, r.navMaxScrollY, r.navPane.height());
+        r.navScrollbarUp = r.navScrollbar.up;
+        r.navScrollbarDown = r.navScrollbar.down;
+        r.navScrollbarTrack = r.navScrollbar.track;
+        r.navScrollbarThumb = r.navScrollbar.thumb;
     }
 
     // Main thumbnail grid scrollbar metrics (same slim Win11 style with top/bottom arrows).
@@ -623,32 +520,11 @@ ExplorerRegions computeExplorerRegions(
 }
 
 void updateExplorerGridScrollbar(ExplorerRegions& r, const ExplorerUiState& state) {
-    r.gridScrollbarUp = {};
-    r.gridScrollbarDown = {};
-    r.gridScrollbarTrack = {};
-    r.gridScrollbarThumb = {};
-    if (state.gridMaxScrollY <= 0.5 || !r.gridRect.valid()) return;
-
-    const float sbZoneW = dip(12.0f, r.dpiScale);
-    const float arrowH = dip(12.0f, r.dpiScale);
-    const float sbPad = dip(2.0f, r.dpiScale);
-    const float x1 = r.gridRect.x1 - sbPad;
-    const float x0 = x1 - sbZoneW;
-    const float y0 = r.gridRect.y0 + dip(4.0f, r.dpiScale);
-    const float y1 = r.gridRect.y1 - dip(4.0f, r.dpiScale);
-    r.gridScrollbarUp = {x0, y0, x1, y0 + arrowH};
-    r.gridScrollbarDown = {x0, y1 - arrowH, x1, y1};
-    r.gridScrollbarTrack = {x0, r.gridScrollbarUp.y1 + dip(2.0f, r.dpiScale),
-                            x1, std::max(r.gridScrollbarUp.y1 + dip(20.0f, r.dpiScale),
-                                         r.gridScrollbarDown.y0 - dip(2.0f, r.dpiScale))};
-    const float trackH = std::max(1.0f, r.gridScrollbarTrack.height());
-    const double contentH = state.gridMaxScrollY + std::max(1.0, state.gridViewportH);
-    const float thumbH = std::clamp(
-            static_cast<float>(trackH * (state.gridViewportH / contentH)),
-            dip(24.0f, r.dpiScale), trackH);
-    const float frac = static_cast<float>(std::clamp(state.gridScrollY / state.gridMaxScrollY, 0.0, 1.0));
-    const float ty0 = r.gridScrollbarTrack.y0 + frac * (trackH - thumbH);
-    r.gridScrollbarThumb = {x0, ty0, x1, ty0 + thumbH};
+    r.gridScrollbar.compute(r.gridRect, r.dpiScale, state.gridScrollY, state.gridMaxScrollY, state.gridViewportH);
+    r.gridScrollbarUp = r.gridScrollbar.up;
+    r.gridScrollbarDown = r.gridScrollbar.down;
+    r.gridScrollbarTrack = r.gridScrollbar.track;
+    r.gridScrollbarThumb = r.gridScrollbar.thumb;
 }
 
 ExplorerHitResult hitTestExplorerUi(
@@ -656,14 +532,13 @@ ExplorerHitResult hitTestExplorerUi(
         const ExplorerUiState& state,
         const float px, const float py) {
     if (!state.chromeVisible) {
-        if (r.gridScrollbarUp.valid() && r.gridScrollbarUp.contains(px, py)) {
-            return {ExplorerActionId::GridScrollbarUp, -1, 0};
-        }
-        if (r.gridScrollbarDown.valid() && r.gridScrollbarDown.contains(px, py)) {
-            return {ExplorerActionId::GridScrollbarDown, -1, 0};
-        }
-        if (r.gridScrollbarTrack.valid() && r.gridScrollbarTrack.contains(px, py)) {
-            return {ExplorerActionId::GridScrollbar, -1, 0};
+        if (const ExplorerActionId sbAct = mapScrollbarHit(
+                    r.gridScrollbar.hitTest(px, py),
+                    ExplorerActionId::GridScrollbarUp,
+                    ExplorerActionId::GridScrollbarDown,
+                    ExplorerActionId::GridScrollbar);
+            sbAct != ExplorerActionId::None) {
+            return {sbAct, -1, 0};
         }
         if (r.gridRect.contains(px, py)) {
             return {ExplorerActionId::GridArea, -1, 0};
@@ -748,25 +623,23 @@ ExplorerHitResult hitTestExplorerUi(
     }
 
     // Left Navigation pane scrollbar (up/down arrows + track).
-    if (r.navScrollbarUp.valid() && r.navScrollbarUp.contains(px, py)) {
-        return {ExplorerActionId::NavScrollbarUp, -1, 0};
-    }
-    if (r.navScrollbarDown.valid() && r.navScrollbarDown.contains(px, py)) {
-        return {ExplorerActionId::NavScrollbarDown, -1, 0};
-    }
-    if (r.navScrollbarTrack.valid() && r.navScrollbarTrack.contains(px, py)) {
-        return {ExplorerActionId::NavScrollbar, -1, 0};
+    if (const ExplorerActionId sbAct = mapScrollbarHit(
+                r.navScrollbar.hitTest(px, py),
+                ExplorerActionId::NavScrollbarUp,
+                ExplorerActionId::NavScrollbarDown,
+                ExplorerActionId::NavScrollbar);
+        sbAct != ExplorerActionId::None) {
+        return {sbAct, -1, 0};
     }
 
     // Main Thumbnail Grid scrollbar (up/down arrows + track).
-    if (r.gridScrollbarUp.valid() && r.gridScrollbarUp.contains(px, py)) {
-        return {ExplorerActionId::GridScrollbarUp, -1, 0};
-    }
-    if (r.gridScrollbarDown.valid() && r.gridScrollbarDown.contains(px, py)) {
-        return {ExplorerActionId::GridScrollbarDown, -1, 0};
-    }
-    if (r.gridScrollbarTrack.valid() && r.gridScrollbarTrack.contains(px, py)) {
-        return {ExplorerActionId::GridScrollbar, -1, 0};
+    if (const ExplorerActionId sbAct = mapScrollbarHit(
+                r.gridScrollbar.hitTest(px, py),
+                ExplorerActionId::GridScrollbarUp,
+                ExplorerActionId::GridScrollbarDown,
+                ExplorerActionId::GridScrollbar);
+        sbAct != ExplorerActionId::None) {
+        return {sbAct, -1, 0};
     }
 
     // Left Navigation pane rows.
@@ -839,7 +712,7 @@ void buildExplorerUiMesh(
     outVertices.reserve(2048);
     outIndices.reserve(3072);
 
-    MeshBuilder mb(r.fbWidth, r.fbHeight, outVertices, outIndices);
+    UiMeshBuilder mb(r.fbWidth, r.fbHeight, outVertices, outIndices);
     const float s = r.dpiScale;
     const float stroke1 = std::max(1.0f, std::round(1.1f * s));
     const float stroke12 = std::max(1.2f, 1.35f * s);
@@ -887,29 +760,34 @@ void buildExplorerUiMesh(
 
             float textX = tr.x0 + dip(10.0f, s);
             const float cy = (tr.y0 + tr.y1) * 0.5f;
-            if (tab.iconLayer >= 0) {
-                mb.icon(textX, cy - iconSz * 0.5f, textX + iconSz, cy + iconSz * 0.5f, tab.iconLayer);
+            if (tab.iconLayer >= 0 && textX + iconSz <= tr.x1 - dip(4.0f, s)) {
+                mb.iconQuad(textX, cy - iconSz * 0.5f, textX + iconSz, cy + iconSz * 0.5f, tab.iconLayer);
                 textX += iconSz + dip(7.0f, s);
             }
-            const float maxLabelW = std::max(0.0f, closeR.x0 - textX - dip(4.0f, s));
-            const std::string label = font.truncateToWidth(tab.title, UiFontSize::Regular, maxLabelW);
-            mb.text(font, label, UiFontSize::Regular, textX, tr.y0, tr.height(), true,
-                    tab.active ? theme.textPrimary : theme.textSecondary, &tr);
-
-            const bool closeHover = !lifted &&
-                                    state.hovered.action == ExplorerActionId::TabClose &&
-                                    state.hovered.index == static_cast<int>(i);
-            if (closeHover) {
-                mb.rect(closeR, theme.itemHover, dip(4.0f, s));
+            const float labelRight = closeR.valid() ? (closeR.x0 - dip(4.0f, s)) : (tr.x1 - dip(4.0f, s));
+            const float maxLabelW = std::max(0.0f, labelRight - textX);
+            if (maxLabelW > dip(4.0f, s)) {
+                const std::string label = font.truncateToWidth(tab.title, UiFontSize::Regular, maxLabelW);
+                mb.text(font, label, UiFontSize::Regular, textX, tr.y0, tr.height(), true,
+                        tab.active ? theme.textPrimary : theme.textSecondary, &tr);
             }
-            if (tab.active || tabHovered || closeHover) {
-                const float ccx = (closeR.x0 + closeR.x1) * 0.5f;
-                const float ccy = (closeR.y0 + closeR.y1) * 0.5f;
-                const ThemeColor col = closeHover ? theme.textPrimary : theme.iconMuted;
-                if (font.hasIconFont()) {
-                    mb.iconGlyph(font, 0xE8BB, dip(9.5f, s), ccx, ccy, col);
-                } else {
-                    mb.drawCloseX(ccx, ccy, dip(4.0f, s), stroke1, col);
+
+            if (closeR.valid()) {
+                const bool closeHover = !lifted &&
+                                        state.hovered.action == ExplorerActionId::TabClose &&
+                                        state.hovered.index == static_cast<int>(i);
+                if (closeHover) {
+                    mb.rect(closeR, theme.itemHover, dip(4.0f, s));
+                }
+                if (tab.active || tabHovered || closeHover) {
+                    const float ccx = (closeR.x0 + closeR.x1) * 0.5f;
+                    const float ccy = (closeR.y0 + closeR.y1) * 0.5f;
+                    const ThemeColor col = closeHover ? theme.textPrimary : theme.iconMuted;
+                    if (font.hasIconFont()) {
+                        mb.iconGlyph(font, 0xE8BB, dip(9.5f, s), ccx, ccy, col, &tr);
+                    } else {
+                        mb.drawCloseX(ccx, ccy, dip(4.0f, s), stroke1, col);
+                    }
                 }
             }
         };
@@ -920,21 +798,27 @@ void buildExplorerUiMesh(
         }
         if (dragIdx >= 0 && static_cast<size_t>(dragIdx) < state.tabs.size() &&
             static_cast<size_t>(dragIdx) < r.tabRects.size()) {
-            drawTab(static_cast<size_t>(dragIdx), state.draggingTabOffsetX,
-                    std::abs(state.draggingTabOffsetX) > dip(3.0f, s));
+            const UiRect& baseR = r.tabRects[static_cast<size_t>(dragIdx)];
+            const float stripLeft = r.tabRects.front().x0;
+            const float stripRight = r.tabRects.back().x1;
+            const float minOff = stripLeft - baseR.x0;
+            const float maxOff = std::max(minOff, stripRight - baseR.x1);
+            const float clampedOffsetX = std::clamp(state.draggingTabOffsetX, minOff, maxOff);
+            drawTab(static_cast<size_t>(dragIdx), clampedOffsetX,
+                    std::abs(clampedOffsetX) > dip(3.0f, s));
         }
 
         // "+" new tab button.
-        if (state.hovered.action == ExplorerActionId::TabNew) {
-            mb.rect(r.newTabRect, theme.itemHover, dip(4.0f, s));
-        }
-        {
+        if (r.newTabRect.valid()) {
+            if (state.hovered.action == ExplorerActionId::TabNew) {
+                mb.rect(r.newTabRect, theme.itemHover, dip(4.0f, s));
+            }
             const float px = (r.newTabRect.x0 + r.newTabRect.x1) * 0.5f;
             const float py = (r.newTabRect.y0 + r.newTabRect.y1) * 0.5f;
             if (font.hasIconFont()) {
                 mb.iconGlyph(font, 0xE710, dip(12.0f, s), px, py, theme.iconDefault);
             } else {
-                mb.drawPlus(px, py, dip(5.5f, s), stroke1, theme.iconDefault);
+                drawPlus(mb, px, py, dip(5.5f, s), stroke1, theme.iconDefault);
             }
         }
 
@@ -1006,13 +890,13 @@ void buildExplorerUiMesh(
             }
         };
         drawNavBtn(r.btnBack, ExplorerActionId::NavBack, state.canGoBack, 0xE72B,
-                [&](float cx, float cy, float rad, float st, ThemeColor c) { mb.drawArrowLeft(cx, cy, rad, st, c); });
+                [&](float cx, float cy, float rad, float st, ThemeColor c) { drawArrowLeft(mb, cx, cy, rad, st, c); });
         drawNavBtn(r.btnForward, ExplorerActionId::NavForward, state.canGoForward, 0xE72A,
-                [&](float cx, float cy, float rad, float st, ThemeColor c) { mb.drawArrowRight(cx, cy, rad, st, c); });
+                [&](float cx, float cy, float rad, float st, ThemeColor c) { drawArrowRight(mb, cx, cy, rad, st, c); });
         drawNavBtn(r.btnUp, ExplorerActionId::NavUp, state.canGoUp, 0xE74A,
-                [&](float cx, float cy, float rad, float st, ThemeColor c) { mb.drawArrowUp(cx, cy, rad, st, c); });
+                [&](float cx, float cy, float rad, float st, ThemeColor c) { drawArrowUp(mb, cx, cy, rad, st, c); });
         drawNavBtn(r.btnRefresh, ExplorerActionId::NavRefresh, true, 0xE72C,
-                [&](float cx, float cy, float rad, float st, ThemeColor c) { mb.drawRefresh(cx, cy, rad, st, c); });
+                [&](float cx, float cy, float rad, float st, ThemeColor c) { drawRefresh(mb, cx, cy, rad, st, c); });
 
         // Breadcrumb pill.
         const float pillRad = dip(5.0f, s);
@@ -1023,7 +907,7 @@ void buildExplorerUiMesh(
         for (size_t i = 0; i < state.breadcrumbs.size() && i < r.breadcrumbRects.size(); i++) {
             const UiRect& seg = r.breadcrumbRects[i];
             if (!seg.valid()) {
-                if (!drewLeadingEllipsis) {
+                if (i == 0 && !drewLeadingEllipsis) {
                     drewLeadingEllipsis = true;
                     mb.text(font, "...", UiFontSize::Regular,
                             r.addressPill.x0 + dip(10.0f, s), r.addressPill.y0, r.addressPill.height(),
@@ -1038,17 +922,20 @@ void buildExplorerUiMesh(
             }
             const bool isLast = (i + 1 == state.breadcrumbs.size());
             const std::string txt = font.truncateToWidth(
-                    state.breadcrumbs[i].label, UiFontSize::Regular, seg.width() - dip(8.0f, s));
+                    state.breadcrumbs[i].label, UiFontSize::Regular, std::max(0.0f, seg.width() - dip(8.0f, s)));
             mb.text(font, txt, UiFontSize::Regular,
                     seg.x0 + dip(6.0f, s), seg.y0, seg.height(), true,
                     isLast ? theme.textPrimary : theme.textSecondary, &seg);
-            if (!isLast) {
-                if (font.hasIconFont()) {
-                    mb.iconGlyph(font, 0xE76C, dip(9.5f, s), seg.x1 + dip(7.0f, s),
-                            (seg.y0 + seg.y1) * 0.5f, theme.iconMuted);
-                } else {
-                    mb.drawChevronRight(seg.x1 + dip(7.0f, s), (seg.y0 + seg.y1) * 0.5f,
-                            dip(3.4f, s), stroke1, theme.iconMuted);
+            if (!isLast && i + 1 < r.breadcrumbRects.size() && r.breadcrumbRects[i + 1].valid()) {
+                const float chevCx = seg.x1 + dip(7.0f, s);
+                if (chevCx + dip(4.0f, s) <= r.addressPill.x1 - dip(4.0f, s)) {
+                    if (font.hasIconFont()) {
+                        mb.iconGlyph(font, 0xE76C, dip(9.5f, s), chevCx,
+                                (seg.y0 + seg.y1) * 0.5f, theme.iconMuted, &r.addressPill);
+                    } else {
+                        drawChevronRight(mb, chevCx, (seg.y0 + seg.y1) * 0.5f,
+                                dip(3.4f, s), stroke1, theme.iconMuted);
+                    }
                 }
             }
         }
@@ -1059,24 +946,46 @@ void buildExplorerUiMesh(
             mb.rect(r.searchPill, theme.addressPillBg, pillRad);
             mb.rect(r.searchPill, pillBorder, pillRad, state.searchFocused ? std::max(1.2f, dip(1.4f, s)) : 1.0f);
 
-            const float textX = r.searchPill.x0 + dip(11.0f, s);
-            const float textRight = r.searchPill.x1 - dip(30.0f, s);
+            const float textX = r.searchPill.x0 + dip(EXPLORER_SEARCH_PAD_LEFT_DIP, s);
+            const float textRight = r.searchPill.x1 - dip(EXPLORER_SEARCH_PAD_RIGHT_DIP, s);
+            const float availW = std::max(0.0f, textRight - textX);
             const UiRect textClip{textX, r.searchPill.y0 + 1.0f, std::max(textX, textRight), r.searchPill.y1 - 1.0f};
 
             if (state.searchQuery.empty() && !state.searchFocused) {
                 const std::string placeholder = font.truncateToWidth(
                         "Filter " + (state.activeFolderName.empty() ? "folder" : state.activeFolderName) + " (Ctrl+F)",
-                        UiFontSize::Regular, std::max(0.0f, textRight - textX));
+                        UiFontSize::Regular, availW);
                 mb.text(font, placeholder, UiFontSize::Regular,
                         textX, r.searchPill.y0, r.searchPill.height(),
                         true, theme.textSecondary, &textClip);
             } else {
-                const std::string prefix = state.searchQuery.substr(0, std::min(state.searchCaretPos, state.searchQuery.size()));
-                const float caretAdvance = font.measureWidth(prefix, UiFontSize::Regular);
-                const float availW = std::max(1.0f, textRight - textX);
-                const float scrollX = (caretAdvance > availW - dip(4.0f, s)) ? (caretAdvance - (availW - dip(4.0f, s))) : 0.0f;
-                if (!state.searchQuery.empty()) {
-                    mb.text(font, state.searchQuery, UiFontSize::Regular,
+                const UiTextInput searchView{
+                    state.searchQuery,
+                    std::min(state.searchCaretPos, state.searchQuery.size()),
+                    std::min(state.searchSelAnchor, state.searchQuery.size()),
+                };
+                const float scrollX = searchView.computeScrollX(
+                        font, UiFontSize::Regular, availW, dip(EXPLORER_SEARCH_CARET_MARGIN_DIP, s));
+                const float caretAdvance = font.measureWidth(
+                        searchView.text.substr(0, searchView.caretByte), UiFontSize::Regular);
+
+                if (!searchView.text.empty()) {
+                    if (state.searchFocused && searchView.hasSelection() && textClip.valid()) {
+                        const float sx0 = textX + font.measureWidth(
+                                searchView.text.substr(0, searchView.selMin()), UiFontSize::Regular) - scrollX;
+                        const float sx1 = textX + font.measureWidth(
+                                searchView.text.substr(0, searchView.selMax()), UiFontSize::Regular) - scrollX;
+                        const float cx0 = std::clamp(sx0, textClip.x0, textClip.x1);
+                        const float cx1 = std::clamp(sx1, textClip.x0, textClip.x1);
+                        if (cx1 > cx0) {
+                            const ThemeColor selBg = withAlphaScale(theme.accent, theme.darkMode ? 0.38f : 0.30f);
+                            const float selH = std::min(r.searchPill.height() - dip(8.0f, s),
+                                    font.lineHeight(UiFontSize::Regular) + dip(2.0f, s));
+                            const float selY0 = (r.searchPill.y0 + r.searchPill.y1 - selH) * 0.5f;
+                            mb.rect(cx0, selY0, cx1, selY0 + selH, selBg, dip(2.0f, s));
+                        }
+                    }
+                    mb.text(font, searchView.text, UiFontSize::Regular,
                             textX - scrollX, r.searchPill.y0, r.searchPill.height(),
                             true, theme.textPrimary, &textClip);
                 } else {
@@ -1085,7 +994,7 @@ void buildExplorerUiMesh(
                             textX, r.searchPill.y0, r.searchPill.height(),
                             true, theme.textSecondary, &textClip);
                 }
-                if (state.searchFocused && state.searchCaretVisible) {
+                if (state.searchFocused && state.searchCaretVisible && textClip.valid()) {
                     const float caretX = std::clamp(textX + caretAdvance - scrollX, textX, textRight);
                     const float caretH = std::min(r.searchPill.height() - dip(10.0f, s), font.lineHeight(UiFontSize::Regular));
                     const float caretY0 = (r.searchPill.y0 + r.searchPill.y1 - caretH) * 0.5f;
@@ -1107,7 +1016,7 @@ void buildExplorerUiMesh(
                 if (font.hasIconFont()) {
                     mb.iconGlyph(font, 0xE721, dip(13.5f, s), scx, scy, state.searchFocused ? theme.accent : theme.iconMuted);
                 } else {
-                    mb.drawMagnifier(scx, scy, dip(6.0f, s), stroke12, state.searchFocused ? theme.accent : theme.iconMuted);
+                    drawMagnifier(mb, scx, scy, dip(6.0f, s), stroke12, state.searchFocused ? theme.accent : theme.iconMuted);
                 }
             }
         }
@@ -1156,6 +1065,7 @@ void buildExplorerUiMesh(
                     ? (r.navScrollbarTrack.x0 - dip(4.0f, s))
                     : (r.navPane.x1 - dip(6.0f, s));
             const float navIconSz = dip(16.0f, s);
+            const UiRect navClip{r.navPane.x0, r.navPane.y0, rowRight, r.navPane.y1};
 
             for (size_t i = 0; i < state.navRows.size(); i++) {
                 const ExplorerNavRow& row = state.navRows[i];
@@ -1183,19 +1093,23 @@ void buildExplorerUiMesh(
                 const float cy = (y0 + y1) * 0.5f;
                 const float indent = dip(10.0f + static_cast<float>(row.depth) * 14.0f, s);
                 const float chevCx = r.navPane.x0 + indent + dip(6.0f, s);
-                if (row.hasChildren && cy >= r.navPane.y0 + dip(4.0f, s) && cy <= r.navPane.y1 - dip(4.0f, s)) {
+                if (row.hasChildren) {
                     if (font.hasIconFont()) {
-                        mb.iconGlyph(font, row.expanded ? 0xE70D : 0xE76C, dip(9.5f, s), chevCx, cy, theme.iconMuted);
-                    } else if (row.expanded) {
-                        mb.drawChevronDown(chevCx, cy, dip(3.5f, s), stroke1, theme.iconMuted);
-                    } else {
-                        mb.drawChevronRight(chevCx, cy, dip(3.5f, s), stroke1, theme.iconMuted);
+                        mb.iconGlyph(font, row.expanded ? 0xE70D : 0xE76C, dip(9.5f, s), chevCx, cy, theme.iconMuted, &navClip);
+                    } else if (cy >= r.navPane.y0 + dip(4.0f, s) && cy <= r.navPane.y1 - dip(4.0f, s) &&
+                               chevCx + dip(4.0f, s) <= rowRight) {
+                        if (row.expanded) {
+                            mb.drawChevronDown(chevCx, cy, dip(3.5f, s), stroke1, theme.iconMuted);
+                        } else {
+                            drawChevronRight(mb, chevCx, cy, dip(3.5f, s), stroke1, theme.iconMuted);
+                        }
                     }
                 }
 
                 float contentX = r.navPane.x0 + indent + dip(18.0f, s);
-                if (row.iconLayer >= 0 && cy - navIconSz * 0.5f >= r.navPane.y0 && cy + navIconSz * 0.5f <= r.navPane.y1) {
-                    mb.icon(contentX, cy - navIconSz * 0.5f, contentX + navIconSz, cy + navIconSz * 0.5f, row.iconLayer);
+                if (row.iconLayer >= 0 && cy - navIconSz * 0.5f >= r.navPane.y0 && cy + navIconSz * 0.5f <= r.navPane.y1 &&
+                    contentX + navIconSz <= rowRight) {
+                    mb.iconQuad(contentX, cy - navIconSz * 0.5f, contentX + navIconSz, cy + navIconSz * 0.5f, row.iconLayer);
                 }
                 contentX += navIconSz + dip(8.0f, s);
 
@@ -1203,45 +1117,22 @@ void buildExplorerUiMesh(
                 const float textMaxW = std::max(0.0f, rowRight - contentX - pinReserve);
                 const std::string label = font.truncateToWidth(row.label, UiFontSize::Regular, textMaxW);
                 mb.text(font, label, UiFontSize::Regular, contentX, y0, r.navRowHeight, true,
-                        row.selected ? theme.textPrimary : theme.textPrimary, &r.navPane);
+                        theme.textPrimary, &navClip);
 
-                if (row.isPinned && cy >= r.navPane.y0 + dip(5.0f, s) && cy <= r.navPane.y1 - dip(5.0f, s)) {
+                if (row.isPinned) {
                     if (font.hasIconFont()) {
-                        mb.iconGlyph(font, 0xE718, dip(11.0f, s), rowRight - dip(10.0f, s), cy, theme.iconMuted);
-                    } else {
-                        mb.drawPin(rowRight - dip(10.0f, s), cy, dip(4.4f, s), stroke1, theme.iconMuted);
+                        mb.iconGlyph(font, 0xE718, dip(11.0f, s), rowRight - dip(10.0f, s), cy, theme.iconMuted, &navClip);
+                    } else if (cy >= r.navPane.y0 + dip(5.0f, s) && cy <= r.navPane.y1 - dip(5.0f, s)) {
+                        drawPin(mb, rowRight - dip(10.0f, s), cy, dip(4.4f, s), stroke1, theme.iconMuted);
                     }
                 }
             }
 
-            if (r.navScrollbarTrack.valid() && r.navScrollbarThumb.valid()) {
-                const bool sbHot = state.navScrollbarDragging ||
-                        state.hovered.action == ExplorerActionId::NavScrollbar ||
-                        state.hovered.action == ExplorerActionId::NavScrollbarUp ||
-                        state.hovered.action == ExplorerActionId::NavScrollbarDown;
-                const ThemeColor sbCol = sbHot ? theme.scrollbarThumbHover : theme.scrollbarThumb;
-                const float pillW = sbHot ? dip(5.0f, s) : dip(3.0f, s);
-                const float cx = (r.navScrollbarThumb.x0 + r.navScrollbarThumb.x1) * 0.5f;
-                mb.rect(cx - pillW * 0.5f, r.navScrollbarThumb.y0,
-                        cx + pillW * 0.5f, r.navScrollbarThumb.y1, sbCol, pillW * 0.5f);
-
-                const float upCx = (r.navScrollbarUp.x0 + r.navScrollbarUp.x1) * 0.5f;
-                const float upCy = (r.navScrollbarUp.y0 + r.navScrollbarUp.y1) * 0.5f;
-                const float dnCx = (r.navScrollbarDown.x0 + r.navScrollbarDown.x1) * 0.5f;
-                const float dnCy = (r.navScrollbarDown.y0 + r.navScrollbarDown.y1) * 0.5f;
-                const ThemeColor upCol = (state.hovered.action == ExplorerActionId::NavScrollbarUp)
-                        ? theme.textPrimary : sbCol;
-                const ThemeColor dnCol = (state.hovered.action == ExplorerActionId::NavScrollbarDown)
-                        ? theme.textPrimary : sbCol;
-                if (font.hasIconFont()) {
-                    mb.iconGlyph(font, 0xEDDB, dip(7.5f, s), upCx, upCy, upCol);
-                    mb.iconGlyph(font, 0xEDDC, dip(7.5f, s), dnCx, dnCy, dnCol);
-                } else {
-                    mb.drawChevronDown(dnCx, dnCy, dip(2.8f, s), stroke1, dnCol);
-                    mb.line(upCx - dip(2.4f, s), upCy + dip(1.0f, s), upCx, upCy - dip(1.4f, s), stroke1, upCol);
-                    mb.line(upCx, upCy - dip(1.4f, s), upCx + dip(2.4f, s), upCy + dip(1.0f, s), stroke1, upCol);
-                }
-            }
+            r.navScrollbar.draw(mb, font, theme, s, state.navScrollbarDragging,
+                    hoveredScrollbarPart(state.hovered.action,
+                            ExplorerActionId::NavScrollbarUp,
+                            ExplorerActionId::NavScrollbarDown,
+                            ExplorerActionId::NavScrollbar));
         }
 
         // 6. Status Bar (same Regular font size as file navigation, shifted up 2px for crisp balance).
@@ -1266,7 +1157,7 @@ void buildExplorerUiMesh(
         mb.rect(r.statusThumbMinus.x0 + dip(6.0f, s), (r.statusThumbMinus.y0 + r.statusThumbMinus.y1) * 0.5f,
                 r.statusThumbMinus.x1 - dip(6.0f, s), (r.statusThumbMinus.y0 + r.statusThumbMinus.y1) * 0.5f + stroke1,
                 theme.iconDefault);
-        mb.drawPlus((r.statusThumbPlus.x0 + r.statusThumbPlus.x1) * 0.5f,
+        drawPlus(mb, (r.statusThumbPlus.x0 + r.statusThumbPlus.x1) * 0.5f,
                 (r.statusThumbPlus.y0 + r.statusThumbPlus.y1) * 0.5f,
                 dip(4.0f, s), stroke1, theme.iconDefault);
 
@@ -1278,34 +1169,11 @@ void buildExplorerUiMesh(
     }
 
     // Main Thumbnail Grid scrollbar (slim Win11 style with top/bottom arrows, no track background).
-    if (r.gridScrollbarTrack.valid() && r.gridScrollbarThumb.valid()) {
-        const bool sbHot = state.gridScrollbarDragging ||
-                state.hovered.action == ExplorerActionId::GridScrollbar ||
-                state.hovered.action == ExplorerActionId::GridScrollbarUp ||
-                state.hovered.action == ExplorerActionId::GridScrollbarDown;
-        const ThemeColor sbCol = sbHot ? theme.scrollbarThumbHover : theme.scrollbarThumb;
-        const float pillW = sbHot ? dip(5.0f, s) : dip(3.0f, s);
-        const float cx = (r.gridScrollbarThumb.x0 + r.gridScrollbarThumb.x1) * 0.5f;
-        mb.rect(cx - pillW * 0.5f, r.gridScrollbarThumb.y0,
-                cx + pillW * 0.5f, r.gridScrollbarThumb.y1, sbCol, pillW * 0.5f);
-
-        const float upCx = (r.gridScrollbarUp.x0 + r.gridScrollbarUp.x1) * 0.5f;
-        const float upCy = (r.gridScrollbarUp.y0 + r.gridScrollbarUp.y1) * 0.5f;
-        const float dnCx = (r.gridScrollbarDown.x0 + r.gridScrollbarDown.x1) * 0.5f;
-        const float dnCy = (r.gridScrollbarDown.y0 + r.gridScrollbarDown.y1) * 0.5f;
-        const ThemeColor upCol = (state.hovered.action == ExplorerActionId::GridScrollbarUp)
-                ? theme.textPrimary : sbCol;
-        const ThemeColor dnCol = (state.hovered.action == ExplorerActionId::GridScrollbarDown)
-                ? theme.textPrimary : sbCol;
-        if (font.hasIconFont()) {
-            mb.iconGlyph(font, 0xEDDB, dip(7.5f, s), upCx, upCy, upCol);
-            mb.iconGlyph(font, 0xEDDC, dip(7.5f, s), dnCx, dnCy, dnCol);
-        } else {
-            mb.drawChevronDown(dnCx, dnCy, dip(2.8f, s), stroke1, dnCol);
-            mb.line(upCx - dip(2.4f, s), upCy + dip(1.0f, s), upCx, upCy - dip(1.4f, s), stroke1, upCol);
-            mb.line(upCx, upCy - dip(1.4f, s), upCx + dip(2.4f, s), upCy + dip(1.0f, s), stroke1, upCol);
-        }
-    }
+    r.gridScrollbar.draw(mb, font, theme, s, state.gridScrollbarDragging,
+            hoveredScrollbarPart(state.hovered.action,
+                    ExplorerActionId::GridScrollbarUp,
+                    ExplorerActionId::GridScrollbarDown,
+                    ExplorerActionId::GridScrollbar));
 
     // 7. Auto-contrast filename overlays on visible tiles inside r.gridRect (works in BOTH Explorer & Minimal modes!).
     if (state.captionsVisible && !state.visibleCaptions.empty() && r.gridRect.valid()) {
@@ -1346,15 +1214,25 @@ void buildExplorerUiMesh(
 
         for (size_t i = 0; i < r.dropdownItems.size(); i++) {
             const auto& it = r.dropdownItems[i];
+            const UiRect itemClip{
+                std::max(it.rect.x0, r.dropdownRect.x0),
+                std::max(it.rect.y0, r.dropdownRect.y0),
+                std::min(it.rect.x1, r.dropdownRect.x1),
+                std::min(it.rect.y1, r.dropdownRect.y1)
+            };
+            if (!itemClip.valid()) continue;
+
             if (it.isSeparator) {
                 const float sy = std::round((it.rect.y0 + it.rect.y1) * 0.5f);
-                mb.rect(it.rect.x0, sy, it.rect.x1, sy + 1.0f, theme.separator);
+                if (sy >= r.dropdownRect.y0 && sy + 1.0f <= r.dropdownRect.y1) {
+                    mb.rect(itemClip.x0, sy, itemClip.x1, sy + 1.0f, theme.separator);
+                }
                 continue;
             }
             if (it.isColorRow) {
                 mb.text(font, it.label, UiFontSize::Small,
                         it.rect.x0 + dip(10.0f, s), it.rect.y0 + dip(4.0f, s), dip(16.0f, s), false,
-                        theme.textSecondary, &it.rect);
+                        theme.textSecondary, &itemClip);
                 static constexpr ThemeColor kSwatchColors[10] = {
                     {0, 0, 0, 0},          // 0: Any (ring)
                     {234, 67, 67, 255},    // 1: Red
@@ -1369,22 +1247,27 @@ void buildExplorerUiMesh(
                 };
                 for (size_t c = 0; c < r.dropdownColorRects.size() && c < 10; c++) {
                     const UiRect& sr = r.dropdownColorRects[c];
-                    if (!sr.valid()) continue;
+                    if (!sr.valid() || sr.y0 >= r.dropdownRect.y1 || sr.y1 <= r.dropdownRect.y0 ||
+                        sr.x0 >= r.dropdownRect.x1 || sr.x1 <= r.dropdownRect.x0) continue;
                     const float rad = sr.width() * 0.5f;
                     const bool isSel = (state.filterColor == static_cast<int>(c));
                     const bool isHov = (state.hovered.action == ExplorerActionId::DropdownColorSwatch &&
                                         state.hovered.index == static_cast<int>(c));
                     if (c == 0) {
                         // "Any" swatch: clean hollow ring + subtle diagonal slash.
-                        mb.rect(sr, isSel ? theme.accent : theme.iconMuted, rad, std::max(1.3f, dip(1.5f, s)));
+                        mb.rectClipped(sr, isSel ? theme.accent : theme.iconMuted, r.dropdownRect,
+                                rad, std::max(1.3f, dip(1.5f, s)));
                         const float pad = dip(4.2f, s);
-                        mb.line(sr.x0 + pad, sr.y1 - pad, sr.x1 - pad, sr.y0 + pad,
-                                std::max(1.2f, dip(1.3f, s)), isSel ? theme.accent : theme.iconMuted);
+                        if (sr.y0 + pad >= r.dropdownRect.y0 && sr.y1 - pad <= r.dropdownRect.y1) {
+                            mb.line(sr.x0 + pad, sr.y1 - pad, sr.x1 - pad, sr.y0 + pad,
+                                    std::max(1.2f, dip(1.3f, s)), isSel ? theme.accent : theme.iconMuted);
+                        }
                     } else {
-                        mb.rect(sr, kSwatchColors[c], rad);
+                        mb.rectClipped(sr, kSwatchColors[c], r.dropdownRect, rad);
                         const ThemeColor rim = isSel ? ThemeColor{255, 255, 255, 255}
                                 : (isHov ? ThemeColor{215, 218, 224, 220} : ThemeColor{255, 255, 255, 45});
-                        mb.rect(sr, rim, rad, isSel ? std::max(1.8f, dip(2.0f, s)) : 1.0f);
+                        mb.rectClipped(sr, rim, r.dropdownRect, rad,
+                                isSel ? std::max(1.8f, dip(2.0f, s)) : 1.0f);
                     }
                 }
                 continue;
@@ -1393,7 +1276,7 @@ void buildExplorerUiMesh(
                              state.hovered.action == ExplorerActionId::DropdownItem &&
                              state.hovered.index == static_cast<int>(i);
             if (hov) {
-                mb.rect(it.rect, itemHov, dip(4.0f, s));
+                mb.rectClipped(it.rect, itemHov, r.dropdownRect, dip(4.0f, s));
             }
             const float cy = (it.rect.y0 + it.rect.y1) * 0.5f;
             const ThemeColor fg = it.enabled ? theme.textPrimary : theme.textDisabled;
@@ -1401,22 +1284,23 @@ void buildExplorerUiMesh(
             if (it.checked) {
                 if (it.radio) {
                     const float dotR = dip(2.6f, s);
-                    mb.rect(markCx - dotR, cy - dotR, markCx + dotR, cy + dotR, theme.accent, dotR);
+                    mb.rectClipped(markCx - dotR, cy - dotR, markCx + dotR, cy + dotR,
+                            theme.accent, r.dropdownRect, dotR);
                 } else if (font.hasIconFont()) {
-                    mb.iconGlyph(font, 0xE73E, dip(11.0f, s), markCx, cy, theme.accent);
-                } else {
+                    mb.iconGlyph(font, 0xE73E, dip(11.0f, s), markCx, cy, theme.accent, &itemClip);
+                } else if (cy - dip(3.5f, s) >= r.dropdownRect.y0 && cy + dip(3.5f, s) <= r.dropdownRect.y1) {
                     const float st = std::max(1.3f, dip(1.5f, s));
                     mb.line(markCx - dip(4.0f, s), cy, markCx - dip(1.0f, s), cy + dip(3.0f, s), st, theme.accent);
                     mb.line(markCx - dip(1.2f, s), cy + dip(3.0f, s), markCx + dip(4.2f, s), cy - dip(3.2f, s), st, theme.accent);
                 }
             }
             const float textX = it.rect.x0 + dip(26.0f, s);
-            mb.text(font, it.label, UiFontSize::Regular, textX, it.rect.y0, it.rect.height(), true, fg, &it.rect);
+            mb.text(font, it.label, UiFontSize::Regular, textX, it.rect.y0, it.rect.height(), true, fg, &itemClip);
             if (!it.shortcut.empty()) {
                 const float sw = font.measureWidth(it.shortcut, UiFontSize::Small);
                 mb.text(font, it.shortcut, UiFontSize::Small,
                         it.rect.x1 - dip(10.0f, s) - sw, it.rect.y0, it.rect.height(), true,
-                        it.enabled ? theme.textSecondary : theme.textDisabled, &it.rect);
+                        it.enabled ? theme.textSecondary : theme.textDisabled, &itemClip);
             }
         }
         mb.rect(r.dropdownRect, menuBorder, menuRad, 1.0f);

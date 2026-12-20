@@ -1,4 +1,4 @@
-// Single-draw-call shader for the thumbnail grid: renders solid colored cards/borders/scrollbar
+// Single-draw-call shader for the thumbnail grid: renders solid colored backdrop/borders
 // (when uv1.y < 0.5) and sRGB-accurate SAMPLER_2D_ARRAY thumbnails (when uv1.y >= 0.5).
 material {
     name : thumb_grid,

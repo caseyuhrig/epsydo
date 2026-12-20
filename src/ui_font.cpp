@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdint>
 #include <fstream>
+#include <functional>
 #include <unordered_map>
 #include <vector>
 
@@ -53,8 +54,30 @@ struct UiFontAtlas::Impl {
     float pixelSizes[static_cast<int>(UiFontSize::Count)] = {12.0f, 13.5f, 15.5f};
     float lineHeights[static_cast<int>(UiFontSize::Count)] = {16.0f, 18.0f, 21.0f};
 
+    struct ParagraphCacheKey {
+        int sizeIdx = 0;
+        uint32_t lineLenPx = 0;
+        std::string utf8;
+
+        bool operator==(const ParagraphCacheKey& other) const {
+            return sizeIdx == other.sizeIdx &&
+                   lineLenPx == other.lineLenPx &&
+                   utf8 == other.utf8;
+        }
+    };
+
+    struct ParagraphCacheKeyHash {
+        size_t operator()(const ParagraphCacheKey& k) const noexcept {
+            size_t h = std::hash<std::string>{}(k.utf8);
+            h ^= std::hash<uint32_t>{}(k.lineLenPx) + 0x9e3779b9u + (h << 6) + (h >> 2);
+            h ^= std::hash<int>{}(k.sizeIdx) + 0x9e3779b9u + (h << 6) + (h >> 2);
+            return h;
+        }
+    };
+
     std::unordered_map<cobbletext::GlyphID, AtlasEntry> atlasTable;
     std::unordered_map<std::string, ShapedRun> lineCache[static_cast<int>(UiFontSize::Count)];
+    std::unordered_map<ParagraphCacheKey, ShapedRun, ParagraphCacheKeyHash> paragraphCache;
     std::unordered_map<uint64_t, ShapedRun> iconCache;
 
     static std::string encodeUtf8Codepoint(const uint32_t cp) {
@@ -94,12 +117,13 @@ struct UiFontAtlas::Impl {
 
         engine->rasterize();
 
-        uint32_t size = std::max(atlasSize, 512u);
-        while (size <= 4096u) {
-            if (!engine->packTiles(size, size)) {
+        constexpr uint32_t kMaxAtlasSize = 4096u;
+        uint32_t size = std::clamp(atlasSize, 512u, kMaxAtlasSize);
+        while (true) {
+            if (!engine->packTiles(size, size) || size >= kMaxAtlasSize) {
                 break;
             }
-            size *= 2u;
+            size = std::min(size * 2u, kMaxAtlasSize);
         }
         atlasSize = size;
         atlasPixels.assign(static_cast<size_t>(atlasSize) * static_cast<size_t>(atlasSize), 0);
@@ -273,6 +297,19 @@ struct UiFontAtlas::Impl {
         return cache.emplace(utf8, std::move(run)).first->second;
     }
 
+    const ShapedRun& getCachedParagraph(const std::string& utf8, const UiFontSize size, const uint32_t lineLenPx) {
+        const int sIdx = std::clamp(static_cast<int>(size), 0, static_cast<int>(UiFontSize::Count) - 1);
+        ParagraphCacheKey key{sIdx, lineLenPx, utf8};
+        if (const auto it = paragraphCache.find(key); it != paragraphCache.end()) {
+            return it->second;
+        }
+        if (paragraphCache.size() >= 256) {
+            paragraphCache.clear();
+        }
+        ShapedRun run = shapeRun(utf8, size, lineLenPx);
+        return paragraphCache.emplace(std::move(key), std::move(run)).first->second;
+    }
+
     void emitRunQuads(
             const ShapedRun& run,
             const float originX,
@@ -311,6 +348,7 @@ bool UiFontAtlas::build(
     impl_->valid = false;
     impl_->dpiScale = std::clamp(dpiScale, 1.0f, 3.0f);
     for (auto& c : impl_->lineCache) c.clear();
+    impl_->paragraphCache.clear();
     impl_->iconCache.clear();
     impl_->atlasTable.clear();
     impl_->atlasSize = 512;
@@ -360,7 +398,6 @@ bool UiFontAtlas::build(
 
 bool UiFontAtlas::isValid() const { return impl_->valid; }
 bool UiFontAtlas::hasIconFont() const { return impl_->valid && impl_->iconFont != 0; }
-float UiFontAtlas::dpiScale() const { return impl_->dpiScale; }
 int UiFontAtlas::atlasWidth() const { return static_cast<int>(impl_->atlasSize); }
 int UiFontAtlas::atlasHeight() const { return static_cast<int>(impl_->atlasSize); }
 uint64_t UiFontAtlas::atlasGeneration() const { return impl_->atlasGeneration; }
@@ -378,11 +415,11 @@ float UiFontAtlas::measureWidth(const std::string& utf8, const UiFontSize size) 
 
 std::string UiFontAtlas::truncateToWidth(const std::string& utf8, const UiFontSize size, const float maxWidthPx) {
     if (!impl_->valid || utf8.empty() || maxWidthPx <= 4.0f) return {};
-    const Impl::ShapedRun& fullRun = impl_->getCachedSingleLine(utf8, size);
-    if (fullRun.width <= maxWidthPx) return utf8;
-
     static const std::string ellipsis = "...";
     const float ellipsisW = measureWidth(ellipsis, size);
+
+    const Impl::ShapedRun& fullRun = impl_->getCachedSingleLine(utf8, size);
+    if (fullRun.width <= maxWidthPx) return utf8;
     if (ellipsisW >= maxWidthPx) return {};
 
     // Fast path: O(log N) lookup in the cached full-string cluster advance table — zero HarfBuzz/ICU calls
@@ -487,7 +524,7 @@ float UiFontAtlas::layoutParagraph(
         std::vector<UiGlyphQuad>& outQuads) {
     if (!impl_->valid || utf8.empty()) return 0.0f;
     const uint32_t lineLen = static_cast<uint32_t>(std::max(1.0f, std::floor(maxWidthPx)));
-    const Impl::ShapedRun run = impl_->shapeRun(utf8, size, lineLen);
+    const Impl::ShapedRun& run = impl_->getCachedParagraph(utf8, size, lineLen);
     impl_->emitRunQuads(run, std::round(startX), std::round(startY), outQuads);
     return run.height;
 }

@@ -4,7 +4,6 @@
 #include <filesystem>
 #include <memory>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 enum class UiFontSize : int {
@@ -43,7 +42,6 @@ public:
 
     bool isValid() const;
     bool hasIconFont() const;
-    float dpiScale() const;
     int atlasWidth() const;
     int atlasHeight() const;
     uint64_t atlasGeneration() const;

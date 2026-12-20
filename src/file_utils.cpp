@@ -1,0 +1,156 @@
+#include "file_utils.h"
+
+#include "platform.h"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <fstream>
+
+namespace file_utils {
+namespace {
+
+std::atomic<uint64_t> gTempFileNonce{0};
+
+bool isImageLowerExt(const std::string_view ext) {
+    if (ext.empty()) return false;
+    const auto& supported = supportedImageExtensions();
+    return std::find(supported.begin(), supported.end(), ext) != supported.end();
+}
+
+bool isVideoLowerExt(const std::string_view ext) {
+    if (ext.empty()) return false;
+    static constexpr std::array<std::string_view, 19> kVideoExtensions = {
+            ".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".wmv", ".flv",
+            ".mpg", ".mpeg", ".ts", ".m2ts", ".mts", ".3gp", ".ogv", ".vob",
+            ".asf", ".rmvb", ".divx",
+    };
+    return std::find(kVideoExtensions.begin(), kVideoExtensions.end(), ext) != kVideoExtensions.end();
+}
+
+bool isAudioLowerExt(const std::string_view ext) {
+    if (ext.empty()) return false;
+    static constexpr std::array<std::string_view, 15> kAudioExtensions = {
+            ".mp3", ".wav", ".flac", ".ogg", ".opus", ".m4a", ".aac", ".wma",
+            ".aiff", ".aif", ".alac", ".ape", ".wv", ".mka", ".amr",
+    };
+    return std::find(kAudioExtensions.begin(), kAudioExtensions.end(), ext) != kAudioExtensions.end();
+}
+
+bool isPdfLowerExt(const std::string_view ext) {
+    return ext == ".pdf";
+}
+
+}  // namespace
+
+std::string utf8FromPath(const std::filesystem::path& p) {
+    const std::u8string u8 = p.u8string();
+    return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
+}
+
+std::string asciiLower(const std::string_view s) {
+    std::string out(s.size(), '\0');
+    for (size_t i = 0; i < s.size(); i++) {
+        const unsigned char ch = static_cast<unsigned char>(s[i]);
+        out[i] = (ch >= 'A' && ch <= 'Z')
+                ? static_cast<char>(ch + ('a' - 'A'))
+                : static_cast<char>(ch);
+    }
+    return out;
+}
+
+std::string lowerExtensionUtf8(const std::filesystem::path& p) {
+    return asciiLower(utf8FromPath(p.extension()));
+}
+
+const std::vector<std::string_view>& supportedImageExtensions() {
+    static const std::vector<std::string_view> kExtensions = {
+            ".png", ".jpg", ".jpeg", ".jfif", ".webp", ".bmp", ".tga", ".gif",
+            ".psd", ".hdr", ".pic", ".pnm", ".pgm", ".ppm",
+    };
+    return kExtensions;
+}
+
+bool isImagePath(const std::filesystem::path& p) {
+    return isImageLowerExt(lowerExtensionUtf8(p));
+}
+
+bool isVideoPath(const std::filesystem::path& p) {
+    return isVideoLowerExt(lowerExtensionUtf8(p));
+}
+
+bool isAudioPath(const std::filesystem::path& p) {
+    return isAudioLowerExt(lowerExtensionUtf8(p));
+}
+
+bool isPdfPath(const std::filesystem::path& p) {
+    return isPdfLowerExt(lowerExtensionUtf8(p));
+}
+
+MediaKind classifyPath(const std::filesystem::path& p) {
+    const std::string ext = lowerExtensionUtf8(p);
+    if (ext.empty()) return MediaKind::Unknown;
+    if (isImageLowerExt(ext)) return MediaKind::Image;
+    if (isVideoLowerExt(ext)) return MediaKind::Video;
+    if (isAudioLowerExt(ext)) return MediaKind::Audio;
+    if (isPdfLowerExt(ext)) return MediaKind::Pdf;
+    return MediaKind::Unknown;
+}
+
+std::filesystem::path makeUniqueTempPath(const std::filesystem::path& targetPath) {
+    const uint32_t pid = platform::currentProcessId();
+    const uint64_t nonce = gTempFileNonce.fetch_add(1, std::memory_order_relaxed);
+    std::filesystem::path tmpPath = targetPath;
+    tmpPath += "." + std::to_string(pid) + "." + std::to_string(nonce) + ".tmp";
+    return tmpPath;
+}
+
+bool writeFileAtomic(const std::filesystem::path& targetPath, const std::string_view bytes) {
+    std::filesystem::path tmpPath;
+    try {
+        if (targetPath.empty()) return false;
+
+        std::error_code ec;
+        const std::filesystem::path parent = targetPath.parent_path();
+        if (!parent.empty()) {
+            std::filesystem::create_directories(parent, ec);
+            if (ec) return false;
+        }
+
+        tmpPath = makeUniqueTempPath(targetPath);
+        bool writeOk = false;
+        {
+            std::ofstream out(tmpPath, std::ios::binary | std::ios::trunc);
+            if (out) {
+                if (!bytes.empty()) {
+                    out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+                }
+                out.flush();
+                if (out) {
+                    out.close();
+                    writeOk = static_cast<bool>(out);
+                }
+            }
+        }
+        if (!writeOk) {
+            std::error_code rmEc;
+            std::filesystem::remove(tmpPath, rmEc);
+            return false;
+        }
+        if (!platform::replaceFileAtomic(tmpPath, targetPath)) {
+            std::error_code rmEc;
+            std::filesystem::remove(tmpPath, rmEc);
+            return false;
+        }
+        return true;
+    } catch (...) {
+        if (!tmpPath.empty()) {
+            std::error_code rmEc;
+            std::filesystem::remove(tmpPath, rmEc);
+        }
+        return false;
+    }
+}
+
+}  // namespace file_utils

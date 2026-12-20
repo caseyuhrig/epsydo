@@ -1,12 +1,15 @@
 #include "settings.h"
 
+#include "file_utils.h"
 #include "platform.h"
 
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
 #include <cstdlib>
 #include <fstream>
 #include <mutex>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -26,11 +29,6 @@ std::string trimWhitespace(std::string s) {
         s.pop_back();
     }
     return s;
-}
-
-std::string utf8FromPath(const std::filesystem::path& p) {
-    const std::u8string u8 = p.u8string();
-    return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
 }
 
 std::string sanitizeProfileName(std::string name) {
@@ -106,6 +104,24 @@ std::string normalizeFolderKeyFromString(const std::string& raw) {
     }
 #endif
     return cleaned;
+}
+
+std::string formatFolderDisplayPath(const std::filesystem::path& folderPath) {
+    if (folderPath.empty()) return {};
+    std::filesystem::path norm;
+    if (folderPath.is_absolute()) {
+        norm = folderPath.lexically_normal();
+    } else {
+        std::error_code ec;
+        const std::filesystem::path absPath = std::filesystem::absolute(folderPath, ec);
+        norm = (!ec && !absPath.empty()) ? absPath.lexically_normal() : folderPath.lexically_normal();
+    }
+    return cleanFolderPathString(file_utils::utf8FromPath(norm));
+}
+
+std::string normalizeFolderKey(const std::filesystem::path& folderPath) {
+    if (folderPath.empty()) return {};
+    return normalizeFolderKeyFromString(formatFolderDisplayPath(folderPath));
 }
 
 void applySettingKeyValue(AppSettings& s, const std::string& key, const std::string& val) {
@@ -191,7 +207,18 @@ SettingsConfig loadConfigUnlocked() {
     sections.push_back({RawSection::Kind::LegacyRoot, {}, {}});
 
     std::string line;
+    bool firstLine = true;
     while (std::getline(in, line)) {
+        if (firstLine) {
+            firstLine = false;
+            // Strip UTF-8 BOM if a user edited settings.ini in Notepad.
+            if (line.size() >= 3 &&
+                static_cast<unsigned char>(line[0]) == 0xEF &&
+                static_cast<unsigned char>(line[1]) == 0xBB &&
+                static_cast<unsigned char>(line[2]) == 0xBF) {
+                line.erase(0, 3);
+            }
+        }
         line = trimWhitespace(std::move(line));
         if (line.empty() || line[0] == '#' || line[0] == ';') continue;
 
@@ -298,77 +325,38 @@ bool saveConfigUnlocked(const SettingsConfig& inputCfg) {
         cfg.defaultProfile = SettingsConfig::kDefaultProfileNormal;
     }
 
-    const std::filesystem::path dir = platform::epsydoHomeDir();
-    std::error_code ec;
-    std::filesystem::create_directories(dir, ec);
+    std::ostringstream out;
+    out << "# epsydo configuration\n";
+    out << "# Default profiles live under [defaults.<name>] (e.g. normal, media, data).\n";
+    out << "# Per-folder settings live under [folder \"<path>\"].\n\n";
 
-    const std::filesystem::path path = SettingsStore::filePath();
-    std::filesystem::path tmpPath = path;
-    tmpPath += ".tmp";
-    {
-        std::ofstream out(tmpPath, std::ios::binary | std::ios::trunc);
-        if (!out) return false;
+    out << "[app]\n";
+    out << "default_profile=" << cfg.defaultProfile << "\n\n";
 
-        out << "# epsydo configuration\n";
-        out << "# Default profiles live under [defaults.<name>] (e.g. normal, media, data).\n";
-        out << "# Per-folder settings live under [folder \"<path>\"].\n\n";
-
-        out << "[app]\n";
-        out << "default_profile=" << cfg.defaultProfile << "\n\n";
-
-        // Always emit [defaults.normal] first for readability, then any additional named profiles.
-        out << "[defaults." << SettingsConfig::kDefaultProfileNormal << "]\n";
-        writeAppSettingsBody(out, cfg.defaults.at(SettingsConfig::kDefaultProfileNormal));
-        for (const auto& [name, s] : cfg.defaults) {
-            if (name == SettingsConfig::kDefaultProfileNormal) continue;
-            out << "\n[defaults." << sanitizeProfileName(name) << "]\n";
-            writeAppSettingsBody(out, s);
-        }
-
-        for (const auto& [key, entry] : cfg.folders) {
-            const std::string display = cleanFolderPathString(entry.displayPath.empty() ? key : entry.displayPath);
-            if (display.empty()) continue;
-            out << "\n[folder \"" << display << "\"]\n";
-            out << "profile=" << sanitizeProfileName(entry.profile) << "\n";
-            writeAppSettingsBody(out, entry.settings);
-        }
-
-        out.flush();
-        if (!out) {
-            std::filesystem::remove(tmpPath, ec);
-            return false;
-        }
+    // Always emit [defaults.normal] first for readability, then any additional named profiles.
+    out << "[defaults." << SettingsConfig::kDefaultProfileNormal << "]\n";
+    writeAppSettingsBody(out, cfg.defaults.at(SettingsConfig::kDefaultProfileNormal));
+    for (const auto& [name, s] : cfg.defaults) {
+        if (name == SettingsConfig::kDefaultProfileNormal) continue;
+        out << "\n[defaults." << sanitizeProfileName(name) << "]\n";
+        writeAppSettingsBody(out, s);
     }
-    return platform::replaceFileAtomic(tmpPath, path);
+
+    for (const auto& [key, entry] : cfg.folders) {
+        const std::string display = cleanFolderPathString(entry.displayPath.empty() ? key : entry.displayPath);
+        if (display.empty()) continue;
+        out << "\n[folder \"" << display << "\"]\n";
+        out << "profile=" << sanitizeProfileName(entry.profile) << "\n";
+        writeAppSettingsBody(out, entry.settings);
+    }
+
+    return file_utils::writeFileAtomic(SettingsStore::filePath(), out.str());
 }
 
 }  // namespace
 
 std::filesystem::path SettingsStore::filePath() {
     return platform::epsydoHomeDir() / "settings.ini";
-}
-
-std::string SettingsStore::formatFolderDisplayPath(const std::filesystem::path& folderPath) {
-    if (folderPath.empty()) return {};
-    const std::filesystem::path norm = folderPath.is_absolute()
-            ? folderPath.lexically_normal()
-            : std::filesystem::absolute(folderPath).lexically_normal();
-    return cleanFolderPathString(utf8FromPath(norm));
-}
-
-std::string SettingsStore::normalizeFolderKey(const std::filesystem::path& folderPath) {
-    if (folderPath.empty()) return {};
-    return normalizeFolderKeyFromString(formatFolderDisplayPath(folderPath));
-}
-
-SettingsConfig SettingsStore::loadConfig() {
-    const std::lock_guard<std::mutex> lock(settingsIoMutex());
-    return loadConfigUnlocked();
-}
-
-bool SettingsStore::saveConfig(const SettingsConfig& config) {
-    const std::lock_guard<std::mutex> lock(settingsIoMutex());
-    return saveConfigUnlocked(config);
 }
 
 AppSettings SettingsStore::loadForFolder(
@@ -411,25 +399,5 @@ bool SettingsStore::saveForFolder(
     entry.profile = chosenProfile;
     entry.settings = settings;
     cfg.folders[key] = std::move(entry);
-    return saveConfigUnlocked(cfg);
-}
-
-bool SettingsStore::saveDefaultProfile(const std::string& profileName, const AppSettings& settings) {
-    const std::lock_guard<std::mutex> lock(settingsIoMutex());
-    SettingsConfig cfg = loadConfigUnlocked();
-    cfg.defaults[sanitizeProfileName(profileName)] = settings;
-    return saveConfigUnlocked(cfg);
-}
-
-AppSettings SettingsStore::load() {
-    const std::lock_guard<std::mutex> lock(settingsIoMutex());
-    const SettingsConfig cfg = loadConfigUnlocked();
-    return resolveProfileSettings(cfg, cfg.defaultProfile);
-}
-
-bool SettingsStore::save(const AppSettings& settings) {
-    const std::lock_guard<std::mutex> lock(settingsIoMutex());
-    SettingsConfig cfg = loadConfigUnlocked();
-    cfg.defaults[cfg.defaultProfile] = settings;
     return saveConfigUnlocked(cfg);
 }

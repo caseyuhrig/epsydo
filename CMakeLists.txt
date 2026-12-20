@@ -141,32 +141,50 @@ endforeach()
 
 if(WIN32)
     set(EPSYDO_PLATFORM_SOURCES
-        src/platform_win32.cpp
+        src/platform/win32_system.cpp
+        src/platform/win32_crash.cpp
+        src/platform/win32_shell_thumbs.cpp
+        src/platform/win32_shell_nav.cpp
+        src/platform/win32_file_ops.cpp
+        src/platform/win32_audio_text.cpp
+        src/platform/win32_dialogs.cpp
+        src/platform/win32_window_host.cpp
         assets/epsydo.rc
     )
     set_source_files_properties(assets/epsydo.rc PROPERTIES
         OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/assets/epsydo.ico"
     )
 else()
-    message(FATAL_ERROR "No platform backend implemented for this OS yet (add src/platform_<os>.cpp implementing src/platform.h).")
+    message(FATAL_ERROR "No platform backend implemented for this OS yet (add src/platform/<os>_*.cpp implementing src/platform.h).")
 endif()
 
 add_executable(epsydo
     src/main.cpp
+    src/shared_runtime.cpp
+    src/viewer_image.cpp
+    src/viewer_explorer.cpp
+    src/viewer_batch.cpp
+    src/viewer_input.cpp
+    src/audio_waveform.cpp
     src/explorer_theme.cpp
     src/explorer_ui.cpp
     src/favorites.cpp
+    src/file_utils.cpp
     src/folder_index.cpp
     src/folder_watcher.cpp
     src/image_io.cpp
+    src/image_prefetcher.cpp
     src/install.cpp
+    src/logging.cpp
     src/media_decode.cpp
     src/metadata.cpp
     src/modal_dialog.cpp
     src/settings.cpp
     src/thumb_cache.cpp
     src/thumb_generator.cpp
+    src/toast_overlay.cpp
     src/ui_font.cpp
+    src/ui_text_input.cpp
     ${EPSYDO_PLATFORM_SOURCES}
     ${MATERIAL_INCLUDES}
 )

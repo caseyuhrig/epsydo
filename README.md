@@ -5,25 +5,38 @@
 <h1 align="center">epsydo</h1>
 
 <p align="center">
-  A fast, minimal, borderless C++20 Vulkan image viewer for Windows built on <a href="https://github.com/google/filament">Google Filament</a> and <a href="https://www.glfw.org/">GLFW</a>.
+  A fast, borderless C++20 Vulkan media explorer and image viewer for Windows built on <a href="https://github.com/google/filament">Google Filament</a>, <a href="https://www.glfw.org/">GLFW</a>, <a href="https://github.com/chfoo/cobbletext">Cobbletext</a>, and static in-process <a href="https://ffmpeg.org/">FFmpeg</a>.
 </p>
 
 ---
 
 ## Features
 
-- **Hardware-accelerated Vulkan rendering** via Filament with mipmaps and accurate linear-to-sRGB output (no tone-mapping distortion).
-- **Borderless, flicker-free window** — opens images fitted to **80% of the monitor** (maintaining aspect ratio, centered) and cycles cleanly between **80% fit → Fullscreen → Actual Size (1:1)** via `F11` / `Alt+Enter`. Double-buffered window swaps and DWM VBlank sync eliminate resize stretch and taskbar button flicker.
-- **Instant folder browsing & live watching** — indexes folders asynchronously on a background thread using portable C++20 STL, monitors the open folder in real time (`ReadDirectoryChangesW`) to automatically pick up copied-in, renamed, or deleted images, sorts by **Last Modified** (newest first, default) or **Name** (natural sort), and pre-decodes adjacent images in the background.
-- **Fullscreen'ish mode** — monitor-sized borderless window with transparent margins outside the image's aspect ratio (never triggers OS-level exclusive fullscreen).
-- **Zoom, Pan, Rotate & Flip** — mouse-wheel zoom toward the cursor (`25%`–`1600%`), drag to pan when zoomed in, `0` / middle-click to reset, plus non-destructive rotate (`R` / `Shift+R`) and flip (`H` / `V`), and automatic **EXIF orientation** on JPEG photos.
-- **WebP & Animated GIF / WebP Playback** — native `libwebp` static & animated WebP decoding and smooth animated GIF playback with play/pause (`K`) and single-frame stepping (`,` / `.`).
-- **Multi-threaded Thumbnail View & Folder Browsing** — single-draw-call Vulkan `SAMPLER_2D_ARRAY` grid (1,024 GPU slots with full-page+ lookahead) showing subfolders and images, live thumbnail resizing (`Ctrl+Wheel` / `+` `-`), **Favorites-Only** filtering (`F`), `Backspace` / mouse Back button / `Alt+Up` to go up a folder, and a multi-threaded SIMD (`stb_image_resize2`) disk cache stored under `~/.epsydo/thumbs/<path>/<filename>.thumb.png`.
-- **Favorites, Batch Move & Fast Duplicate Cleanup** — press `Space` to flag favorites (`~/.epsydo/favorites.txt`), `[` / `]` to jump between favorites, `M` to move the current folder's favorites in order while preserving timestamps, and **Check for Duplicates** (multi-core SHA-256 + batched single-transaction Recycle Bin deletion, keeping the oldest copy).
-- **Slideshow, Persistent Settings & Status Overlay** — press `P` for Slideshow mode (configurable interval + shuffle), `Tab` to pin/unpin the minimal status pill (with automatic 1.5 s action toasts), `F2` to rename files inline, `Ctrl+C` / `Ctrl+Shift+C` to copy image/path, and automatic preference persistence in `~/.epsydo/settings.ini`.
-- **Image metadata viewer (`I`)** — opens a 1024×768 word-wrapped dark-mode-aware system window displaying file details, PNG text/AI chunks (`tEXt`, `zTXt`, `iTXt`, `eXIf`), JPEG/WebP EXIF/GPS/XMP/`UserComment`, GIF comments, and BMP headers, updating live as you browse.
-- **Auto-hiding cursor** — automatically hides the mouse pointer after 3 seconds of stillness over the image and restores it immediately on movement.
-- **Single standalone executable** — includes built-in `install` and `uninstall` commands with no external installer required.
+### Multi-Tab Vulkan Explorer View
+- **Borderless multi-tab Explorer** — Windows 11-styled Vulkan UI with automatic light/dark system theme tracking, FreeType + HarfBuzz + ICU text shaping (via Cobbletext), drag-to-reorder tabs, **drag tear-off** into new windows, and **cross-window tab docking** with zero-copy GPU thumbnail handoff. Press `N` / `F9` for Minimal mode.
+- **Native Shell navigation & live browsing** — resizable Windows Shell navigation tree sidebar (Quick Access, drives, lazy-loaded folders), clickable breadcrumbs (middle-click opens in a new tab), Back/Forward history (`Alt+Left` / `Alt+Right` or mouse buttons), live folder watching (`ReadDirectoryChangesW`), and instant filename search (`Ctrl+F` or `/`).
+- **Grid & Justified Gallery layouts** — toggle between Uniform Grid and aspect-ratio-preserving **Justified Gallery** (`G`), resize tiles smoothly from `96px` to `512px` (`Ctrl+Wheel`, `+` / `-`, or View presets), toggle filename captions (`C`), and sort by **Last Modified** (newest first) or **Name** (natural order).
+- **Rich filtering** — filter by **media type** (All, Images, Videos, Animated, Folders), **orientation** (Landscape, Portrait, Square), **dominant color** (9 color swatches), or **Favorites Only** (`F`).
+- **Per-folder settings persistence** — saves view layout, tile size, sort order, captions, chrome visibility, and sidebar width independently per folder in `~/.epsydo/settings.ini` with named multi-profile defaults (`[defaults.normal]`, etc.).
+
+### Borderless Vulkan Image View
+- **Separate lightweight Image View windows** — opening an image from Explorer spawns an independent borderless Image View window on top while keeping Explorer open underneath; opening a file directly launches straight into Image View.
+- **Hardware-accelerated Vulkan rendering** — Filament rendering with mipmaps, accurate linear-to-sRGB output (no tone-mapping distortion), double-buffered window swaps, and DWM VBlank sync for flicker-free resizing.
+- **Floating window scaling & pixel zoom** — in windowed mode, scrolling the mouse wheel smoothly scales the floating borderless window up to monitor bounds before transitioning into cursor-anchored inner pixel zoom (`100%`–`1600%`, or `25%`–`1600%` on a solid black backdrop), with drag-to-pan and `0` / middle-click reset.
+- **View modes, transforms & animation** — cycle **80% Fit → Fullscreen → Actual Size (1:1)** via `F11` / `Alt+Enter`, toggle **Black Background** (`B`) vs. transparent Fullscreen'ish margins, rotate (`R` / `Shift+R`), flip (`H` / `V`), automatic **EXIF orientation**, background neighbor pre-decoding, and **animated GIF / WebP** playback with play/pause (`K`) and single-frame stepping (`,` / `.`).
+- **Slideshow, HUD & 5-tone Vulkan toasts** — press `P` for Slideshow (configurable 2s/4s/6s/10s interval + shuffle), `Tab` to pin/unpin the status pill, auto-hiding cursor after 3 s of stillness, and animated **5-tone Vulkan toast notifications** (Info, Positive, Warning, Danger, Custom) with distinct chimes.
+
+### Thumbnails & In-Process Hover Previews
+- **Multi-threaded 512px sRGB-mipmapped thumbnail cache** — single-draw-call Vulkan `SAMPLER_2D_ARRAY` grid (1,024 GPU slots with 4-level edge-padded sRGB mipmaps) backed by fast + dedicated heavy-file worker lanes and disk caching under `~/.epsydo/thumbs/`.
+- **Dedicated per-type thumbnail providers** — native **WinRT PDF page-1 rendering** (`Windows.Data.Pdf`) for large PDFs and Shell fallbacks, in-process **`libav*` video frame thumbnails** (honoring display-matrix rotation & SAR), **2-second FFT glowing neon audio waveform thumbnails** (up to 16 discrete channels), **folder collage thumbnails**, and **STA/SEH-isolated Windows Shell thumbnails/icons** with timeout recovery.
+- **Silent video & audio-synced hover previews** — hover over any video tile for silent 24 fps in-process playback, or hover over any audio tile for live audio playback (`waveOut`) synced with flowing 30 fps neon FFT waveforms (up to 16 discrete channels) — all powered by statically linked FFmpeg (`libav*`) with zero child processes.
+
+### Organization, Deduplication & Utilities
+- **Visual Similarity & lower-res cleanup** — `Tools → Find visually similar` clusters resized copies, format duplicates, and near-identical images using multi-threaded 128-bit perceptual dHash into a grouped review view with one-click Recycle Bin cleanup of lower-resolution copies.
+- **Exact Duplicate finder** — multi-core size-grouped SHA-256 checksum scan with batched Recycle Bin cleanup (keeping the oldest copy).
+- **Favorites & batch Move** — press `Space` to favorite (`~/.epsydo/favorites.txt`), `[` / `]` to jump between favorites, and `M` to move the current folder's favorites in insertion order while preserving original timestamps.
+- **Inline Vulkan modal dialogs & Image Info** — themed Rename (`F2`), Delete (`D` / `Del`), and Confirm dialogs rendered directly in Vulkan, plus a dark-mode-aware **Image Info / Metadata viewer (`I`)** displaying file details, PNG text/AI chunks (`tEXt`, `zTXt`, `iTXt`, `eXIf`), JPEG/WebP EXIF/GPS/XMP/`UserComment`, GIF comments, and BMP headers, updating live as you browse.
+- **Single standalone executable** — built-in `install` and `uninstall` commands with PATH and Windows Explorer integration.
 
 ---
 
@@ -48,12 +61,15 @@ epsydo uninstall
 ## Commands
 
 ```powershell
-# Open a single image
-epsydo path\to\image.png
+# Launch Explorer View at your user home folder
+epsydo
 
-# Open a folder directly in Thumbnail View (with or without trailing slash)
+# Open a folder directly in Explorer View (with or without trailing slash)
 epsydo path\to\folder
 epsydo path\to\folder\
+
+# Open a single image directly in Image View
+epsydo path\to\image.png
 
 # Install / update epsydo on Windows
 epsydo install
@@ -62,7 +78,7 @@ epsydo install
 epsydo uninstall
 ```
 
-You can also **drag and drop** an image file or folder directly onto the window.
+You can also **drag and drop** an image file or folder directly onto any `epsydo` window.
 
 ---
 
@@ -72,88 +88,92 @@ You can also **drag and drop** an image file or folder directly onto the window.
 
 | Action | Behavior |
 | --- | --- |
-| **LMB Drag** (Image View, not zoomed / Thumbnail background) | Move window |
+| **LMB Drag** (Image View, not zoomed / Explorer title bar) | Move window |
 | **LMB Drag** (Image View, zoomed in) | Pan zoomed image |
-| **Mouse Wheel** (Image View) | Zoom in / out toward cursor (`25%`–`1600%`) |
-| **Middle-Click** (Image View) | Reset zoom & pan |
+| **Mouse Wheel** (Image View) | Scale floating window up to monitor bounds, then zoom image toward cursor (`100%`–`1600%`, or `25%`–`1600%` on Black Background) |
+| **Middle-Click** (Image View) | Reset zoom, pan & fitted window size |
 | **Drag window edges or corners** | Resize window |
 | **Right-Click** | Open context menu |
-| **Mouse Wheel** (Thumbnail View) | Scroll thumbnail grid |
-| **Ctrl + Mouse Wheel** (Thumbnail View) | Resize thumbnail tiles (`96px`–`384px`) |
-| **Single-Click** (Thumbnail View) | Select thumbnail |
-| **Double-Click** (Thumbnail View) | Open selected image or subfolder |
-| **Mouse Back Button** | Go up one folder |
+| **LMB Drag Tab** (Explorer View) | Reorder tabs, tear off into a new window, or dock into another Explorer window's tab bar |
+| **Middle-Click** (Explorer View) | Close tab, or open breadcrumb / sidebar / folder tile in a new tab |
+| **Mouse Wheel** (Explorer View) | Scroll thumbnail grid or navigation sidebar |
+| **Ctrl + Mouse Wheel** (Explorer View) | Resize thumbnail tiles (`96px`–`512px`) |
+| **Hover video / audio tile** (Explorer View) | Play silent video preview / audio-synced neon FFT waveform preview |
+| **Single-Click / Double-Click** (Explorer View) | Select item / Open image (in new Image View window) or subfolder |
+| **Mouse Back / Forward Buttons** | Navigate folder history Back / Forward (Explorer) or Parent Folder (Image View) |
 
 ### Keyboard
 
-| Key | Image View | Thumbnail View |
+| Key | Image View | Explorer View |
 | --- | --- | --- |
 | `Right` / `Left` | Next / previous image in folder | Move selection right / left |
 | `Up` / `Down` | — | Move selection up / down a row |
-| `PgUp` / `PgDn` | — | Jump up / down a page |
-| `Home` / `End` | — | Jump to first / last thumbnail |
-| `+` / `-` | Zoom in / out | Increase / decrease thumbnail size |
-| `0` | Reset zoom & pan | — |
+| `PgUp` / `PgDn`, `Home` / `End` | — | Jump a page / jump to first or last item |
+| `+` / `-` | Scale window / zoom in & out | Increase / decrease thumbnail size (`96px`–`512px`) |
+| `0` / `Ctrl+0` | Reset zoom & pan | — |
 | `R` / `Shift+R` | Rotate 90° CW / CCW | — |
 | `H` / `V` | Flip horizontal / vertical | — |
 | `K` | Play / pause animated GIF or WebP | — |
 | `,` / `.` | Step animation backward / forward 1 frame | — |
 | `P` | Toggle Slideshow mode | Start Slideshow |
 | `Tab` | Pin / unpin status overlay HUD | Pin / unpin status overlay HUD |
-| `Ctrl+C` | Copy image pixels to clipboard | Copy selected image (or folder name) |
-| `Ctrl+Shift+C` | Copy full file path to clipboard | Copy selected item's full path |
-| `F2` | Rename current image | Rename selected image |
+| `Ctrl+C` / `Ctrl+Shift+C` | Copy image pixels / full file path | Copy selected image (or folder name) / full path |
+| `F2` | Rename current image | Rename selected file or folder |
 | `I` | Toggle Image Info / Metadata window | Toggle Image Info / Metadata window |
-| `D` | Delete image to Windows Recycle Bin | Delete selected image to Recycle Bin |
-| `T` | Switch to Thumbnail View | Open selected image in Image View |
+| `D` / `Del` | Delete image to Windows Recycle Bin | Delete selected item to Recycle Bin |
+| `T` | Switch to Explorer View | Open selected image in Image View |
+| `G` | — | Toggle Uniform Grid / Justified Gallery layout |
+| `C` | — | Toggle filename captions |
+| `N` / `F9` | — | Toggle Minimal mode (hide / show Explorer chrome) |
 | `F` | — | Toggle **Favorites Only** filter |
+| `Ctrl+F` / `/` | — | Focus live search box |
 | `S` | Cycle sort order (`Last Modified` / `Name`) | Cycle sort order (`Last Modified` / `Name`) |
-| `Space` | Toggle favorite (star indicator, `~/.epsydo/favorites.txt`) | Toggle favorite on selected thumbnail |
+| `Space` | Toggle favorite (`~/.epsydo/favorites.txt`) | Toggle favorite on selected item |
 | `[` / `]` | Previous / next favorite in current folder | Jump selection to previous / next favorite |
-| `M` | Move favorites to a chosen folder | Move favorites to a chosen folder |
+| `M` | Move folder's favorites to a chosen folder | Move folder's favorites to a chosen folder |
+| `Ctrl+T` / `Ctrl+W` | — | Open new tab / close active tab |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | — | Switch to next / previous tab |
+| `Alt+Left` / `Alt+Right` | — | Navigate folder history Back / Forward |
+| `Backspace` / `Alt+Up` | Go up one folder | Go up one folder |
+| `F5` | — | Refresh current folder |
 | `Enter` | — | Open selected image or subfolder |
-| `Backspace` / `Alt+Up` | Go up one folder | Go up one folder (selects previous subfolder) |
 | `Alt+Enter` / `F11` | Cycle size: 80% fit → Fullscreen → Actual Size | Open selected image in Fullscreen |
 | `B` | Toggle solid black / transparent background | — |
-| `Esc` | Stop slideshow / Quit | Return to Image View |
+| `Esc` | Close Info / stop slideshow / close window | Close dropdown / clear filters / return or quit |
 | `Alt+F4` | Quit | Quit |
 
-### Right-Click Context Menu
+### Explorer Command Bar & Context Menu
 
-1. **Copy Filename** — copies the image filename to the clipboard.
-2. **Copy Path** — copies the full resolved file path to the clipboard.
-3. **Copy Image** — copies the image pixels to the clipboard (`CF_DIB`).
-4. **Open Folder** — opens Windows Explorer with the image selected.
-5. **Image Info** (`I`) — toggles a resizable system window with copyable file and embedded metadata (EXIF, XMP, PNG text chunks).
-6. **Delete** (`D`) — moves the active/selected image to the Windows Recycle Bin.
-7. **Check for Duplicates** — checksums images in the current folder (size-grouped SHA-256), shows how many duplicates were found, and optionally sends duplicates to the Recycle Bin while keeping the oldest copy of each image.
-8. **Favorite** (`Space`) — toggles favorite status for the active/selected image (persisted in `~/.epsydo/favorites.txt`).
-9. **Previous Favorite** (`[`) / **Next Favorite** (`]`) — jump to the previous or next favorited image in the current folder.
-10. **Move Favorites** (`M`) — opens the system folder picker and a progress dialog (with **Cancel** and exit protection) to move the current folder's favorited files in insertion order while preserving original timestamps, removing each entry as it moves and updating the open view live (jumping to the next non-favorite image or displaying a "No images in this folder" screen if emptied).
-11. **Thumbnails** (`T`) — toggles between Image View and Thumbnail View.
-12. **Parent Folder** (`Backspace`) — goes up one folder in Thumbnail View (also bound to the mouse Back button and `Alt+Up`).
-13. **View Size** (`F11`) — choose or cycle between **Fit 80%** (default), **Fullscreen**, and **Actual Size**.
-14. **Black Background** (`B`) — toggles a solid black vs. transparent background on the single-image screen (works across 80% fit, Fullscreen, and Actual Size, as well as transparent PNGs).
-15. **Sort** (`S`) — choose **Last Modified** (default, newest first) or **Name** (natural order).
-16. **Quit** (`Alt+F4`) — close `epsydo`.
+- **Explorer Command Bar:** `New` (create subfolder), `Rename`, `Delete`, **Sort** (`Last modified` / `Name`), **View** (`Uniform grid` / `Justified gallery`, tile size presets, `Filenames`, `Favorites only`, `Minimal mode`), **Filter** (media type, orientation, dominant-color swatches, clear all), **Tools** (`Find visually similar...`, `Recycle lower-res copies...`, `Find exact duplicates...`, `Move favorites...`), and `Minimal (N)`.
+- **Right-Click Context Menu:** Copy Filename / Path / Image, Open Folder in Windows Explorer, Rename, Image Info, Delete, Check for Duplicates, Favorite controls (`Space`, `[`, `]`, `F`, `M`), Explorer toggles (`Thumbnails`, `Minimal Mode`, `Show Filenames`, `Parent Folder`), View Size & Reset Zoom, Transform (Rotate/Flip), Animation Play/Pause, Slideshow (2s/4s/6s/10s + Shuffle), Black Background, Status Overlay, Sort, and Quit.
 
 ---
 
 ## Supported Formats
 
-`PNG`, `JPG` / `JPEG` (with EXIF auto-orientation), `WEBP` (static & animated via `libwebp`), `GIF` (static & animated), `BMP`, `TGA`, `PSD`, `HDR`, `PIC`, `PNM`, `PGM`, `PPM`.
+- **Images (Image View & Explorer thumbnails):** `PNG`, `JPG` / `JPEG` / `JFIF` (with EXIF auto-orientation), `WEBP` (static & animated via `libwebp`), `GIF` (static & animated), `BMP`, `TGA`, `PSD`, `HDR`, `PIC`, `PNM`, `PGM`, `PPM`.
+- **Video (Explorer in-process `libav*` thumbnails & silent hover previews):** `MP4`, `M4V`, `MOV`, `MKV`, `WEBM`, `AVI`, `WMV`, `FLV`, `MPG`, `MPEG`, `TS`, `M2TS`, `MTS`, `3GP`, `OGV`, `VOB`, `ASF`, `RMVB`, `DIVX`.
+- **Audio (Explorer 2s FFT neon waveform thumbnails & audio-synced hover previews, up to 16 channels):** `MP3`, `WAV`, `FLAC`, `OGG`, `OPUS`, `M4A`, `AAC`, `WMA`, `AIFF`, `AIF`, `ALAC`, `APE`, `WV`, `MKA`, `AMR`.
+- **Documents & Other Files:** `PDF` (native WinRT `Windows.Data.Pdf` page-1 rendering) plus all other file types via STA/SEH-isolated Windows Shell thumbnails and icons.
 
 ---
 
-## Building from Source
+## Architecture & Building from Source
+
+`epsydo` is a native C++20 desktop application sharing a single Vulkan Filament engine across multiple borderless Explorer and Image View windows, with modular platform bindings (`src/platform/win32_*.cpp`), a multi-lane thumbnail pipeline (`src/thumb_cache.cpp`, `src/thumb_generator.cpp`), static in-process FFmpeg decoding (`src/media_decode.cpp`), and a shared glowing FFT waveform renderer (`src/audio_waveform.cpp`).
 
 ### Prerequisites (Windows x64)
 
-- **Visual Studio** (2022 or newer with Desktop development with C++)
+- **Visual Studio** (2022 or newer with *Desktop development with C++*)
 - **CMake 3.24+**
-- **[vcpkg](https://github.com/microsoft/vcpkg)** with the `VCPKG_ROOT` environment variable set to your vcpkg directory (`glfw3`, `stb`, and `libwebp` are installed automatically via `vcpkg.json`)
+- **[vcpkg](https://github.com/microsoft/vcpkg)** with the `VCPKG_ROOT` environment variable set to your vcpkg directory. All manifest dependencies in `vcpkg.json` are installed automatically on configure:
+  - `glfw3`, `stb`, `libwebp`
+  - `freetype`, `harfbuzz`, `icu`, `ms-gsl`, `boost-container-hash` (for Cobbletext text shaping)
+  - `ffmpeg` (`avcodec`, `avformat`, `swscale`, `swresample`, `dav1d`, `zlib`)
 
-Google Filament (`v1.81.1`) is downloaded automatically by CMake via `FetchContent` on the first configure (or set `FILAMENT_ROOT` to reuse an existing Filament Windows SDK).
+**Automatically fetched by CMake (`FetchContent`):**
+- **Google Filament (`v1.81.1`)** — downloaded on first configure (or set `FILAMENT_ROOT` to reuse an existing Filament Windows SDK).
+- **Cobbletext** — fetched and compiled statically for FreeType + HarfBuzz + ICU text layout and glyph atlas rendering.
 
 ### Build on Windows (PowerShell / cmd)
 

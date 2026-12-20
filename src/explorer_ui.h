@@ -3,43 +3,12 @@
 #include "explorer_theme.h"
 #include "platform.h"
 #include "ui_font.h"
+#include "ui_primitives.h"
 
 #include <cstdint>
 #include <filesystem>
 #include <string>
 #include <vector>
-
-struct UiRect {
-    float x0 = 0.0f;
-    float y0 = 0.0f;
-    float x1 = 0.0f;
-    float y1 = 0.0f;
-
-    float width() const { return x1 - x0; }
-    float height() const { return y1 - y0; }
-    bool valid() const { return x1 > x0 && y1 > y0; }
-    bool contains(const float px, const float py) const {
-        return px >= x0 && px < x1 && py >= y0 && py < y1;
-    }
-};
-
-struct UiVertex {
-    float x = 0.0f;
-    float y = 0.0f;
-    float z = 0.0f;
-    float r = 1.0f;
-    float g = 1.0f;
-    float b = 1.0f;
-    float a = 1.0f;
-    float u = 0.0f;
-    float v = 0.0f;
-    float mode = 0.0f;
-    float layer = 0.0f;
-    float halfW = 0.0f;
-    float halfH = 0.0f;
-    float radius = 0.0f;
-    float stroke = 0.0f;
-};
 
 struct ExplorerTabView {
     std::string title;
@@ -51,13 +20,11 @@ struct ExplorerTabView {
 struct ExplorerNavRow {
     uint64_t nodeId = 0;
     std::string label;
-    std::filesystem::path fsPath;
     int depth = 0;
     int iconLayer = -1;
     bool hasChildren = false;
     bool expanded = false;
     bool isPinned = false;
-    bool isVirtualLink = false;
     bool selected = false;
 };
 
@@ -73,7 +40,6 @@ struct ExplorerTileCaption {
     float y1 = 0.0f;
     std::string label;
     bool bottomIsLight = false;
-    bool selected = false;
 };
 
 enum class ExplorerDropdownKind {
@@ -151,12 +117,8 @@ enum class ExplorerActionId {
     CmdViewMenu,
     CmdFilterMenu,
     CmdToolsMenu,
-    CmdToggleSort,
     CmdThumbSmaller,
     CmdThumbLarger,
-    CmdToggleCaptions,
-    CmdToggleFavorites,
-    CmdCheckDuplicates,
     CmdToggleChrome,
     DropdownItem,
     DropdownColorSwatch,
@@ -241,11 +203,13 @@ struct ExplorerRegions {
 
     float navRowHeight = 28.0f;
     float navMaxScrollY = 0.0f;
+    UiScrollbar navScrollbar;
     UiRect navScrollbarUp;
     UiRect navScrollbarDown;
     UiRect navScrollbarTrack;
     UiRect navScrollbarThumb;
 
+    UiScrollbar gridScrollbar;
     UiRect gridScrollbarUp;
     UiRect gridScrollbarDown;
     UiRect gridScrollbarTrack;
@@ -254,6 +218,10 @@ struct ExplorerRegions {
     UiRect statusThumbMinus;
     UiRect statusThumbPlus;
 };
+
+constexpr float EXPLORER_SEARCH_PAD_LEFT_DIP = 11.0f;
+constexpr float EXPLORER_SEARCH_PAD_RIGHT_DIP = 30.0f;
+constexpr float EXPLORER_SEARCH_CARET_MARGIN_DIP = 4.0f;
 
 struct ExplorerUiState {
     bool chromeVisible = true;
@@ -279,6 +247,7 @@ struct ExplorerUiState {
     std::string searchQuery;
     bool searchFocused = false;
     size_t searchCaretPos = 0;
+    size_t searchSelAnchor = 0;
     bool searchCaretVisible = true;
     int navPaneWidthDip = 232;
 
