@@ -549,13 +549,13 @@ std::vector<uint8_t> renderAudioFourierWaveformRgba(const platform::AudioPcmData
     }
 
     // --- Render extracted sine waves into full-res stroke buffer ---
-    const float baseCenterY = static_cast<float>(dim) * 0.50f;
-    const float marginX = static_cast<float>(dim) * 0.075f;
+    const float baseCenterY = static_cast<float>(dim) * 0.48f;
+    const float marginX = static_cast<float>(dim) * 0.02f;
     const float spanW = static_cast<float>(dim) - 2.0f * marginX;
     const int xStart = std::max(0, static_cast<int>(std::floor(marginX)));
     const int xEnd = std::min(dim - 1, static_cast<int>(std::ceil(marginX + spanW)));
     const size_t xCount = static_cast<size_t>(std::max(0, xEnd - xStart + 1));
-    const float maxVisualAmp = static_cast<float>(dim) * 0.35f;
+    const float maxVisualAmp = static_cast<float>(dim) * 0.36f;
 
     // Color palettes: cool electric hues for Left channel, warm neon hues for Right channel.
     struct Rgb { float r, g, b; };
@@ -732,7 +732,7 @@ std::filesystem::path ThumbGenerator::cachePathFor(const std::filesystem::path& 
 
     std::string filename = sanitizeComponentUtf8(utf8FromPath(full.filename()));
     if (filename.empty()) filename = "image";
-    const char* suffix = isSupportedAudioExtension(sourcePath) ? ".sine2sa2.png" : ".thumb512.png";
+    const char* suffix = isSupportedAudioExtension(sourcePath) ? ".sine2sa3.png" : ".thumb512.png";
     out /= pathFromUtf8(filename + suffix);
     return out;
 }

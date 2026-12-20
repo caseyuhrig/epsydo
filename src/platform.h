@@ -234,6 +234,7 @@ Rect monitorWorkAreaAtCursor();
 Rect monitorWorkAreaAtPoint(int screenX, int screenY);
 bool cursorScreenPos(int& outX, int& outY);
 bool isPrimaryMouseButtonDown();
+bool isControlKeyDown();
 bool launchSelfInstance(const std::vector<std::string>& args);
 bool isHiddenDirectory(const std::filesystem::path& dirPath);
 bool isHiddenFile(const std::filesystem::path& filePath);

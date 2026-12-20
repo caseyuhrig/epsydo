@@ -1018,6 +1018,10 @@ bool isPrimaryMouseButtonDown() {
     return (GetAsyncKeyState(vk) & 0x8000) != 0;
 }
 
+bool isControlKeyDown() {
+    return (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+}
+
 bool launchSelfInstance(const std::vector<std::string>& args) {
     std::wstring exeBuf(32768, L'\0');
     const DWORD len = GetModuleFileNameW(nullptr, exeBuf.data(), static_cast<DWORD>(exeBuf.size()));

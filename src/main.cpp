@@ -2020,9 +2020,57 @@ struct ViewerApp {
         if (!thumbnailMode || deltaPx == 0) return;
         const int next = std::clamp(thumbLayout.cellSize + deltaPx, 96, 512);
         if (next == thumbLayout.cellSize) return;
+
+        const int fbW = active().viewportWidth;
+        const int fbH = active().viewportHeight;
+        const int pad = explorerChromeVisible ? 8 : thumbLayout.pageMargin;
+
+        // Keep the tile under the cursor (or top visible tile) anchored in place while scaling
+        // instead of scrolling/jumping back to thumbSelected.
+        std::optional<size_t> anchorIdx;
+        double anchorOffsetFromGridTop = 0.0;
+        if (!thumbFiles.empty() && fbW > 0 && fbH > 0) {
+            const ThumbGridMetrics oldM = computeThumbMetrics(fbW, fbH);
+            if (activeWindow() != nullptr) {
+                double cx = 0.0, cy = 0.0;
+                glfwGetCursorPos(activeWindow(), &cx, &cy);
+                const int hit = hitTestThumbnail(static_cast<int>(cx), static_cast<int>(cy));
+                if (hit >= 0 && static_cast<size_t>(hit) < thumbFiles.size()) {
+                    anchorIdx = static_cast<size_t>(hit);
+                }
+            }
+            if (!anchorIdx.has_value()) {
+                int firstRow = 0, lastRow = -1;
+                oldM.visibleRowRange(thumbScrollY, pad, firstRow, lastRow);
+                if (lastRow >= firstRow) {
+                    size_t rowStart = 0, rowEnd = 0;
+                    oldM.rowRange(firstRow, thumbFiles.size(), rowStart, rowEnd);
+                    if (rowStart < thumbFiles.size()) {
+                        anchorIdx = rowStart;
+                    }
+                }
+            }
+            if (anchorIdx.has_value()) {
+                const ThumbTileBox oldBox = oldM.tileAt(*anchorIdx, thumbLayout.cellSize, pad);
+                anchorOffsetFromGridTop = static_cast<double>(oldBox.y) - thumbScrollY;
+            }
+        }
+
         thumbLayout.cellSize = next;
         saveSettings();
-        ensureSelectedThumbVisible(active().viewportWidth, active().viewportHeight);
+
+        if (!thumbFiles.empty() && fbW > 0 && fbH > 0) {
+            const ThumbGridMetrics newM = computeThumbMetrics(fbW, fbH);
+            if (anchorIdx.has_value()) {
+                const ThumbTileBox newBox = newM.tileAt(*anchorIdx, thumbLayout.cellSize, pad);
+                thumbScrollY = std::clamp(
+                        static_cast<double>(newBox.y) - anchorOffsetFromGridTop,
+                        0.0, newM.maxScrollY);
+            } else {
+                thumbScrollY = std::clamp(thumbScrollY, 0.0, newM.maxScrollY);
+            }
+        }
+
         thumbQueueDirty = true;
         thumbGridDirty = true;
         starDirty = true;
@@ -4172,8 +4220,10 @@ struct ViewerApp {
                                 u1 = std::clamp(cropX0 + side, 0.5f, maxU) * invAtlas;
                                 v1 = std::clamp(cropY0 + side, 0.5f, maxV) * invAtlas;
                             } else {
-                                const float boxMaxW = !isSlotFullFrame ? (innerW * 0.72f) : innerW;
-                                const float boxMaxH = !isSlotFullFrame ? (innerH * 0.72f) : innerH;
+                                const bool isAudioTile =
+                                        !isThumbDirectory(idx) && isSupportedAudioExtension(thumbFiles[idx]);
+                                const float boxMaxW = (!isSlotFullFrame && !isAudioTile) ? (innerW * 0.72f) : innerW;
+                                const float boxMaxH = (!isSlotFullFrame && !isAudioTile) ? (innerH * 0.72f) : innerH;
                                 const double scale = std::min(
                                         static_cast<double>(boxMaxW) / static_cast<double>(srcW),
                                         static_cast<double>(boxMaxH) / static_cast<double>(srcH));
@@ -8933,10 +8983,16 @@ void onScroll(GLFWwindow* window, double, const double yoffset) {
     auto* app = static_cast<ViewerApp*>(glfwGetWindowUserPointer(window));
     if (app == nullptr || app->modalActive || app->transferInProgress || window != app->activeWindow() || yoffset == 0.0) return;
 
-    const bool ctrlHeld = glfwGetKey(window, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS ||
+    const bool ctrlHeld = platform::isControlKeyDown() ||
+            glfwGetKey(window, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS ||
             glfwGetKey(window, GLFW_KEY_RIGHT_CONTROL) == GLFW_PRESS;
 
     if (app->thumbnailMode) {
+        if (ctrlHeld) {
+            app->pendingThumbScrollDelta = 0.0;
+            app->pendingThumbSizeDelta += (yoffset > 0.0) ? 24 : -24;
+            return;
+        }
         double cx = 0.0, cy = 0.0;
         glfwGetCursorPos(window, &cx, &cy);
         if (app->explorerChromeVisible &&
@@ -8953,12 +9009,8 @@ void onScroll(GLFWwindow* window, double, const double yoffset) {
             }
             return;
         }
-        if (ctrlHeld) {
-            app->pendingThumbSizeDelta += (yoffset > 0.0) ? 24 : -24;
-        } else {
-            const int step = std::max(1, app->thumbLayout.cellSize + app->thumbLayout.thumbGap);
-            app->pendingThumbScrollDelta -= yoffset * static_cast<double>(step) * 0.5;
-        }
+        const int step = std::max(1, app->thumbLayout.cellSize + app->thumbLayout.thumbGap);
+        app->pendingThumbScrollDelta -= yoffset * static_cast<double>(step) * 0.5;
         return;
     }
 
