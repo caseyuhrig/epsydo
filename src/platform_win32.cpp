@@ -8,14 +8,22 @@
 #include <windows.h>
 #include <bcrypt.h>
 #include <commctrl.h>
+#include <commoncontrols.h>
 #include <dbghelp.h>
 #include <dwmapi.h>
+#include <roapi.h>
 #include <shellapi.h>
+#include <shcore.h>
 #include <shlobj.h>
 #include <shlwapi.h>
 #include <shobjidl.h>
 #include <mmsystem.h>
 #include <timeapi.h>
+#include <winstring.h>
+#include <wrl/client.h>
+#include <windows.foundation.h>
+#include <windows.storage.streams.h>
+#include <windows.data.pdf.h>
 
 #include <algorithm>
 #include <atomic>
@@ -39,6 +47,9 @@
 
 #ifndef FOFX_RECYCLEONDELETE
 #define FOFX_RECYCLEONDELETE 0x00080000
+#endif
+#ifndef FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
+#define FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS 0x00400000
 #endif
 
 #ifndef DWMWA_WINDOW_CORNER_PREFERENCE
@@ -1386,17 +1397,22 @@ NavNode makeNavNodeFromPidl(
 }
 
 // Leaf SEH-protected helper (no C++ destructors in frame) so buggy/corrupt third-party
-// Windows Shell thumbnail extensions (SVG/AI/EPS/video codecs) can never crash the process.
+// Windows Shell thumbnail extensions (SVG/AI/EPS/PDF/video codecs) can never crash the process.
 bool extractShellHbitmapSeh(
         const wchar_t* fullPath,
         const int maxDim,
-        const bool preferThumbnailOnly,
+        const ShellThumbMode mode,
         HBITMAP* outHbm,
         bool* outIsThumbnail) {
     if (fullPath == nullptr || outHbm == nullptr || outIsThumbnail == nullptr) return false;
     *outHbm = nullptr;
     *outIsThumbnail = false;
     __try {
+        const DWORD attrs = GetFileAttributesW(fullPath);
+        const bool isCloudPlaceholder =
+                (attrs != INVALID_FILE_ATTRIBUTES) &&
+                ((attrs & FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS) != 0);
+
         IShellItemImageFactory* factory = nullptr;
         if (FAILED(SHCreateItemFromParsingName(fullPath, nullptr, IID_PPV_ARGS(&factory))) || factory == nullptr) {
             return false;
@@ -1405,8 +1421,17 @@ bool extractShellHbitmapSeh(
         HBITMAP hbm = nullptr;
         HRESULT hr = E_FAIL;
         bool isThumb = false;
-        if (preferThumbnailOnly) {
-            hr = factory->GetImage(sz, SIIGBF_THUMBNAILONLY | SIIGBF_RESIZETOFIT | SIIGBF_BIGGERSIZEOK, &hbm);
+        const int cacheFlag = (isCloudPlaceholder || mode == ShellThumbMode::CacheOnly)
+                ? SIIGBF_INCACHEONLY
+                : 0;
+
+        if (mode == ShellThumbMode::CacheOnly) {
+            hr = factory->GetImage(
+                    sz, SIIGBF_THUMBNAILONLY | SIIGBF_INCACHEONLY | SIIGBF_RESIZETOFIT | SIIGBF_BIGGERSIZEOK, &hbm);
+            isThumb = SUCCEEDED(hr) && hbm != nullptr;
+        } else if (mode == ShellThumbMode::PreferThumbnail) {
+            hr = factory->GetImage(
+                    sz, SIIGBF_THUMBNAILONLY | SIIGBF_RESIZETOFIT | SIIGBF_BIGGERSIZEOK | cacheFlag, &hbm);
             if (SUCCEEDED(hr) && hbm != nullptr) {
                 isThumb = true;
             } else {
@@ -1415,7 +1440,8 @@ bool extractShellHbitmapSeh(
                 isThumb = false;
             }
         } else {
-            hr = factory->GetImage(sz, SIIGBF_RESIZETOFIT | SIIGBF_BIGGERSIZEOK, &hbm);
+            hr = factory->GetImage(
+                    sz, SIIGBF_RESIZETOFIT | SIIGBF_BIGGERSIZEOK | cacheFlag, &hbm);
             if (SUCCEEDED(hr) && hbm != nullptr) {
                 isThumb = true;
             } else {
@@ -1436,87 +1462,481 @@ bool extractShellHbitmapSeh(
     }
 }
 
-// Single dedicated persistent COM STA thread for Shell thumbnail extraction.
-// Many Shell extensions (D2D/SVG/EPS/AI/video codecs) crash with heap corruption in ntdll.dll
-// when called concurrently from multiple worker threads or subjected to repeated CoUninitialize() teardown.
+RgbaBitmap hiconToRgba(HICON hIcon) {
+    RgbaBitmap out;
+    if (hIcon == nullptr) return out;
+    ICONINFO ii{};
+    if (!GetIconInfo(hIcon, &ii)) return out;
+
+    auto cleanup = [&]() {
+        if (ii.hbmColor != nullptr) DeleteObject(ii.hbmColor);
+        if (ii.hbmMask != nullptr) DeleteObject(ii.hbmMask);
+    };
+
+    if (ii.hbmColor == nullptr) {
+        cleanup();
+        return out;
+    }
+
+    BITMAP bm{};
+    if (GetObjectW(ii.hbmColor, sizeof(bm), &bm) == 0 ||
+        bm.bmWidth <= 0 || bm.bmHeight <= 0 ||
+        bm.bmWidth > 4096 || bm.bmHeight > 4096) {
+        cleanup();
+        return out;
+    }
+
+    const int w = bm.bmWidth;
+    const int h = bm.bmHeight;
+    BITMAPINFO bi{};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = w;
+    bi.bmiHeader.biHeight = -h;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+
+    std::vector<uint8_t> colorBgra(static_cast<size_t>(w) * static_cast<size_t>(h) * 4u, 0);
+    HDC hdc = GetDC(nullptr);
+    if (hdc == nullptr) {
+        cleanup();
+        return out;
+    }
+    const int lines = GetDIBits(hdc, ii.hbmColor, 0, static_cast<UINT>(h), colorBgra.data(), &bi, DIB_RGB_COLORS);
+    std::vector<uint8_t> maskBgra;
+    bool hasAlpha = false;
+    if (lines > 0) {
+        for (size_t i = 3; i < colorBgra.size(); i += 4) {
+            if (colorBgra[i] != 0) {
+                hasAlpha = true;
+                break;
+            }
+        }
+        if (!hasAlpha && ii.hbmMask != nullptr) {
+            maskBgra.resize(colorBgra.size(), 0);
+            if (GetDIBits(hdc, ii.hbmMask, 0, static_cast<UINT>(h), maskBgra.data(), &bi, DIB_RGB_COLORS) == 0) {
+                maskBgra.clear();
+            }
+        }
+    }
+    ReleaseDC(nullptr, hdc);
+    cleanup();
+    if (lines == 0) return out;
+
+    out.width = w;
+    out.height = h;
+    out.rgba.resize(colorBgra.size());
+    int minX = w, minY = h, maxX = -1, maxY = -1;
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            const size_t i = (static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)) * 4u;
+            const uint8_t b = colorBgra[i + 0];
+            const uint8_t g = colorBgra[i + 1];
+            const uint8_t r = colorBgra[i + 2];
+            uint8_t a = 255;
+            if (hasAlpha) {
+                a = colorBgra[i + 3];
+            } else if (!maskBgra.empty()) {
+                a = (maskBgra[i + 0] == 0 && maskBgra[i + 1] == 0 && maskBgra[i + 2] == 0) ? 255 : 0;
+            }
+            out.rgba[i + 0] = r;
+            out.rgba[i + 1] = g;
+            out.rgba[i + 2] = b;
+            out.rgba[i + 3] = a;
+            if (a > 8) {
+                if (x < minX) minX = x;
+                if (y < minY) minY = y;
+                if (x > maxX) maxX = x;
+                if (y > maxY) maxY = y;
+            }
+        }
+    }
+
+    // SHIL_JUMBO (256x256) puts legacy 48x48 icons in the top-left corner surrounded by empty transparency.
+    // Crop tightly to the visible icon box when it occupies less than half of each axis so it renders centered.
+    if (maxX >= minX && maxY >= minY) {
+        const int cw = maxX - minX + 1;
+        const int ch = maxY - minY + 1;
+        if (cw < w / 2 && ch < h / 2 && cw >= 16 && ch >= 16) {
+            const int side = std::max(cw, ch);
+            const int x0 = std::clamp(minX - (side - cw) / 2, 0, w - side);
+            const int y0 = std::clamp(minY - (side - ch) / 2, 0, h - side);
+            std::vector<uint8_t> cropped(static_cast<size_t>(side) * static_cast<size_t>(side) * 4u, 0);
+            for (int y = 0; y < side; y++) {
+                std::memcpy(
+                        cropped.data() + static_cast<size_t>(y) * static_cast<size_t>(side) * 4u,
+                        out.rgba.data() + (static_cast<size_t>(y0 + y) * static_cast<size_t>(w) + static_cast<size_t>(x0)) * 4u,
+                        static_cast<size_t>(side) * 4u);
+            }
+            out.width = side;
+            out.height = side;
+            out.rgba = std::move(cropped);
+        }
+    }
+    return out;
+}
+
+// Persistent COM STA worker for Shell thumbnail extraction with hung-extension detection & recovery.
+// Many Shell extensions (D2D/SVG/EPS/AI/PDF/video codecs) crash with heap corruption in ntdll.dll
+// when called concurrently from multiple threads, so requests normally run one at a time on a single
+// STA thread. If a Shell extension hangs past timeoutMs, the hung STA thread is retired and a fresh
+// replacement STA thread is spawned immediately so queued items (videos, other files) keep moving.
 class ShellThumbStaWorker {
 public:
+    static constexpr int kMaxHungWorkers = 6;
+
     static ShellThumbStaWorker& instance() {
         // Intentionally leaked on process exit so shutdown never deadlocks waiting on COM/loader lock.
         static auto* inst = new ShellThumbStaWorker();
         return *inst;
     }
 
-    RgbaBitmap extract(const std::wstring& fullPath, const int maxDim, const bool preferThumbnailOnly) {
+    ShellThumbResult extract(
+            const std::wstring& fullPath,
+            const int maxDim,
+            const ShellThumbMode mode,
+            const int timeoutMs,
+            const std::function<bool()>& isCancelled) {
+        ShellThumbResult out;
         auto req = std::make_shared<Request>();
         req->fullPath = fullPath;
         req->maxDim = maxDim;
-        req->preferThumbnailOnly = preferThumbnailOnly;
+        req->mode = mode;
+        req->isCancelled = isCancelled;
         {
             const std::lock_guard<std::mutex> lock(mutex_);
+            if (activeWorker_ == nullptr || activeWorker_->retired.load(std::memory_order_acquire)) {
+                spawnWorkerLocked();
+            }
             queue_.push_back(req);
         }
         cv_.notify_one();
+
+        const int clampedTimeoutMs = std::clamp(timeoutMs, 200, 30000);
+        const auto queueWaitLimit = std::chrono::steady_clock::now() +
+                std::chrono::milliseconds(std::max(clampedTimeoutMs * 3, 6000));
+
         std::unique_lock<std::mutex> rlock(req->mutex);
-        req->cv.wait(rlock, [&]() { return req->done; });
-        return std::move(req->result);
+        // Phase 1: wait for the STA thread to dequeue and start this request.
+        while (!req->started && !req->done) {
+            if (isCancelled && isCancelled()) {
+                req->abandoned = true;
+                return out;
+            }
+            if (std::chrono::steady_clock::now() >= queueWaitLimit) {
+                req->abandoned = true;
+                out.timedOut = true;
+                return out;
+            }
+            req->cv.wait_for(rlock, std::chrono::milliseconds(50));
+        }
+
+        // Phase 2: execution has started on the STA thread; enforce timeoutMs on the Shell call itself.
+        const auto execDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(clampedTimeoutMs);
+        while (!req->done) {
+            if (isCancelled && isCancelled()) {
+                // Caller no longer needs the result; don't retire a healthy worker unless it actually hangs.
+                req->abandoned = true;
+                return out;
+            }
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= execDeadline) {
+                req->abandoned = true;
+                rlock.unlock();
+                retireIfStillRunning(req);
+                out.timedOut = true;
+                return out;
+            }
+            const auto remaining = execDeadline - now;
+            const auto step = std::min(
+                    remaining,
+                    std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::milliseconds(50)));
+            req->cv.wait_for(rlock, step);
+        }
+
+        out.bitmap = std::move(req->result);
+        return out;
     }
 
 private:
     struct Request {
         std::wstring fullPath;
         int maxDim = 0;
-        bool preferThumbnailOnly = false;
+        ShellThumbMode mode = ShellThumbMode::Default;
+        std::function<bool()> isCancelled;
         std::mutex mutex;
         std::condition_variable cv;
+        bool started = false;
         bool done = false;
+        bool abandoned = false;
         RgbaBitmap result;
     };
 
+    struct StaWorkerState {
+        std::atomic<bool> retired{false};
+        std::shared_ptr<Request> currentReq;  // guarded by ShellThumbStaWorker::mutex_
+    };
+
     ShellThumbStaWorker() {
-        std::thread([this]() { runLoop(); }).detach();
+        const std::lock_guard<std::mutex> lock(mutex_);
+        spawnWorkerLocked();
     }
 
-    void runLoop() {
+    void spawnWorkerLocked() {
+        auto state = std::make_shared<StaWorkerState>();
+        activeWorker_ = state;
+        std::thread([this, state]() { runLoop(state); }).detach();
+    }
+
+    void retireIfStillRunning(const std::shared_ptr<Request>& hungReq) {
+        {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            if (activeWorker_ != nullptr &&
+                !activeWorker_->retired.load(std::memory_order_acquire) &&
+                activeWorker_->currentReq == hungReq) {
+                activeWorker_->retired.store(true, std::memory_order_release);
+                const int hungCount = hungWorkerCount_.fetch_add(1, std::memory_order_acq_rel) + 1;
+                if (hungCount <= kMaxHungWorkers) {
+                    spawnWorkerLocked();
+                } else {
+                    activeWorker_.reset();
+                }
+            }
+        }
+        cv_.notify_all();
+    }
+
+    void runLoop(std::shared_ptr<StaWorkerState> state) {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
         CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
         for (;;) {
             std::shared_ptr<Request> req;
             {
                 std::unique_lock<std::mutex> lock(mutex_);
-                cv_.wait(lock, [this]() { return !queue_.empty(); });
+                cv_.wait(lock, [&]() {
+                    return state->retired.load(std::memory_order_acquire) || !queue_.empty();
+                });
+                if (state->retired.load(std::memory_order_acquire)) {
+                    state->currentReq.reset();
+                    break;
+                }
                 req = std::move(queue_.front());
                 queue_.pop_front();
+                state->currentReq = req;
             }
 
-            RgbaBitmap bmp;
-            try {
-                HBITMAP hbm = nullptr;
-                bool isThumb = false;
-                if (extractShellHbitmapSeh(
-                        req->fullPath.c_str(), req->maxDim, req->preferThumbnailOnly, &hbm, &isThumb) &&
-                    hbm != nullptr) {
-                    bmp = hbitmapToRgba(hbm);
-                    bmp.isThumbnail = isThumb && !bmp.rgba.empty();
-                    DeleteObject(hbm);
+            bool skip = false;
+            {
+                const std::lock_guard<std::mutex> rlock(req->mutex);
+                if (req->abandoned || (req->isCancelled && req->isCancelled())) {
+                    req->done = true;
+                    skip = true;
+                } else {
+                    req->started = true;
                 }
-            } catch (...) {
-                bmp = {};
+            }
+            req->cv.notify_one();
+
+            if (!skip) {
+                RgbaBitmap bmp;
+                try {
+                    HBITMAP hbm = nullptr;
+                    bool isThumb = false;
+                    if (extractShellHbitmapSeh(
+                            req->fullPath.c_str(), req->maxDim, req->mode, &hbm, &isThumb) &&
+                        hbm != nullptr) {
+                        bmp = hbitmapToRgba(hbm);
+                        bmp.isThumbnail = isThumb && !bmp.rgba.empty();
+                        DeleteObject(hbm);
+                    }
+                } catch (...) {
+                    bmp = {};
+                }
+
+                {
+                    const std::lock_guard<std::mutex> rlock(req->mutex);
+                    if (!req->abandoned) {
+                        req->result = std::move(bmp);
+                    }
+                    req->done = true;
+                }
+                req->cv.notify_one();
             }
 
             {
-                const std::lock_guard<std::mutex> rlock(req->mutex);
-                req->result = std::move(bmp);
-                req->done = true;
+                const std::lock_guard<std::mutex> lock(mutex_);
+                state->currentReq.reset();
             }
-            req->cv.notify_one();
+            if (state->retired.load(std::memory_order_acquire)) {
+                hungWorkerCount_.fetch_sub(1, std::memory_order_acq_rel);
+                break;
+            }
         }
     }
 
     std::mutex mutex_;
     std::condition_variable cv_;
     std::deque<std::shared_ptr<Request>> queue_;
+    std::shared_ptr<StaWorkerState> activeWorker_;
+    std::atomic<int> hungWorkerCount_{0};
 };
+
+// Lightweight WinRT async completion waiter (agile, ref-counted so caller timeouts/cancellations are safe).
+struct WinRtAsyncWaitState {
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool completed = false;
+    ABI::Windows::Foundation::AsyncStatus status = ABI::Windows::Foundation::AsyncStatus::Started;
+};
+
+template <typename HandlerInterface, typename AsyncPtr>
+class WinRtCompletedHandler final : public HandlerInterface, public IAgileObject {
+public:
+    explicit WinRtCompletedHandler(std::shared_ptr<WinRtAsyncWaitState> state)
+        : state_(std::move(state)) {}
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppvObject) override {
+        if (ppvObject == nullptr) return E_POINTER;
+        if (riid == __uuidof(IUnknown) || riid == __uuidof(HandlerInterface)) {
+            *ppvObject = static_cast<HandlerInterface*>(this);
+            AddRef();
+            return S_OK;
+        }
+        if (riid == __uuidof(IAgileObject)) {
+            *ppvObject = static_cast<IAgileObject*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppvObject = nullptr;
+        return E_NOINTERFACE;
+    }
+
+    ULONG STDMETHODCALLTYPE AddRef() override {
+        return refCount_.fetch_add(1, std::memory_order_relaxed) + 1;
+    }
+
+    ULONG STDMETHODCALLTYPE Release() override {
+        const ULONG next = refCount_.fetch_sub(1, std::memory_order_acq_rel) - 1;
+        if (next == 0) delete this;
+        return next;
+    }
+
+    HRESULT STDMETHODCALLTYPE Invoke(AsyncPtr*, ABI::Windows::Foundation::AsyncStatus status) override {
+        {
+            const std::lock_guard<std::mutex> lock(state_->mutex);
+            state_->status = status;
+            state_->completed = true;
+        }
+        state_->cv.notify_all();
+        return S_OK;
+    }
+
+private:
+    std::atomic<ULONG> refCount_{1};
+    std::shared_ptr<WinRtAsyncWaitState> state_;
+};
+
+template <typename AsyncInterface>
+bool waitForWinRtAsync(
+        AsyncInterface* asyncObj,
+        const std::shared_ptr<WinRtAsyncWaitState>& state,
+        const std::chrono::steady_clock::time_point deadline,
+        const std::function<bool()>& isCancelled) {
+    std::unique_lock<std::mutex> lock(state->mutex);
+    while (!state->completed) {
+        if ((isCancelled && isCancelled()) || std::chrono::steady_clock::now() >= deadline) {
+            lock.unlock();
+            Microsoft::WRL::ComPtr<ABI::Windows::Foundation::IAsyncInfo> info;
+            if (SUCCEEDED(asyncObj->QueryInterface(IID_PPV_ARGS(&info))) && info) {
+                info->Cancel();
+            }
+            return false;
+        }
+        const auto remaining = deadline - std::chrono::steady_clock::now();
+        const auto step = std::min(
+                remaining,
+                std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::milliseconds(50)));
+        state->cv.wait_for(lock, step);
+    }
+    return state->status == ABI::Windows::Foundation::AsyncStatus::Completed;
+}
+
+struct WinRtPdfApi {
+    using FnRoInitialize = HRESULT(WINAPI*)(RO_INIT_TYPE);
+    using FnRoUninitialize = void(WINAPI*)();
+    using FnRoGetActivationFactory = HRESULT(WINAPI*)(HSTRING, REFIID, void**);
+    using FnRoActivateInstance = HRESULT(WINAPI*)(HSTRING, IInspectable**);
+    using FnWindowsCreateString = HRESULT(WINAPI*)(PCNZWCH, UINT32, HSTRING*);
+    using FnWindowsDeleteString = HRESULT(WINAPI*)(HSTRING);
+    using FnCreateRasOverStream = HRESULT(WINAPI*)(IStream*, BSOS_OPTIONS, REFIID, void**);
+    using FnCreateStreamOverRas = HRESULT(WINAPI*)(IUnknown*, REFIID, void**);
+
+    FnRoInitialize roInitialize = nullptr;
+    FnRoUninitialize roUninitialize = nullptr;
+    FnRoGetActivationFactory roGetActivationFactory = nullptr;
+    FnRoActivateInstance roActivateInstance = nullptr;
+    FnWindowsCreateString windowsCreateString = nullptr;
+    FnWindowsDeleteString windowsDeleteString = nullptr;
+    FnCreateRasOverStream createRasOverStream = nullptr;
+    FnCreateStreamOverRas createStreamOverRas = nullptr;
+    bool available = false;
+
+    static const WinRtPdfApi& get() {
+        static WinRtPdfApi api = []() {
+            WinRtPdfApi a;
+            HMODULE combase = LoadLibraryW(L"combase.dll");
+            HMODULE shcore = LoadLibraryW(L"shcore.dll");
+            if (combase != nullptr && shcore != nullptr) {
+                a.roInitialize = reinterpret_cast<FnRoInitialize>(GetProcAddress(combase, "RoInitialize"));
+                a.roUninitialize = reinterpret_cast<FnRoUninitialize>(GetProcAddress(combase, "RoUninitialize"));
+                a.roGetActivationFactory =
+                        reinterpret_cast<FnRoGetActivationFactory>(GetProcAddress(combase, "RoGetActivationFactory"));
+                a.roActivateInstance =
+                        reinterpret_cast<FnRoActivateInstance>(GetProcAddress(combase, "RoActivateInstance"));
+                a.windowsCreateString =
+                        reinterpret_cast<FnWindowsCreateString>(GetProcAddress(combase, "WindowsCreateString"));
+                a.windowsDeleteString =
+                        reinterpret_cast<FnWindowsDeleteString>(GetProcAddress(combase, "WindowsDeleteString"));
+                a.createRasOverStream = reinterpret_cast<FnCreateRasOverStream>(
+                        GetProcAddress(shcore, "CreateRandomAccessStreamOverStream"));
+                a.createStreamOverRas = reinterpret_cast<FnCreateStreamOverRas>(
+                        GetProcAddress(shcore, "CreateStreamOverRandomAccessStream"));
+                a.available = a.roInitialize && a.roUninitialize && a.roGetActivationFactory &&
+                              a.roActivateInstance && a.windowsCreateString && a.windowsDeleteString &&
+                              a.createRasOverStream && a.createStreamOverRas;
+            }
+            return a;
+        }();
+        return api;
+    }
+};
+
+class ScopedHString {
+public:
+    ScopedHString(const WinRtPdfApi& api, const wchar_t* str) : api_(api) {
+        if (str != nullptr && api_.windowsCreateString != nullptr) {
+            api_.windowsCreateString(str, static_cast<UINT32>(std::wcslen(str)), &hstr_);
+        }
+    }
+    ~ScopedHString() {
+        if (hstr_ != nullptr && api_.windowsDeleteString != nullptr) {
+            api_.windowsDeleteString(hstr_);
+        }
+    }
+    ScopedHString(const ScopedHString&) = delete;
+    ScopedHString& operator=(const ScopedHString&) = delete;
+    HSTRING get() const { return hstr_; }
+
+private:
+    const WinRtPdfApi& api_;
+    HSTRING hstr_ = nullptr;
+};
+
+std::filesystem::path fastFullPath(const std::filesystem::path& p) {
+    if (p.empty()) return {};
+    if (p.is_absolute()) return p.lexically_normal();
+    return resolveFullPath(p);
+}
 
 std::wstring findFfmpegExecutable() {
     static std::once_flag once;
@@ -1597,13 +2017,288 @@ bool runFfmpegSingleFrame(
 
 }  // namespace
 
-RgbaBitmap extractFileThumbnailRgba(
-        const std::filesystem::path& filePath, const int maxDim, const bool preferThumbnailOnly) {
+ShellThumbResult extractFileThumbnailRgbaEx(
+        const std::filesystem::path& filePath,
+        const int maxDim,
+        const ShellThumbMode mode,
+        const int timeoutMs,
+        const std::function<bool()>& isCancelled) {
     try {
         if (filePath.empty() || maxDim <= 0) return {};
-        const std::filesystem::path full = resolveFullPath(filePath);
+        const std::filesystem::path full = fastFullPath(filePath);
         if (full.empty()) return {};
-        return ShellThumbStaWorker::instance().extract(full.wstring(), maxDim, preferThumbnailOnly);
+        return ShellThumbStaWorker::instance().extract(full.wstring(), maxDim, mode, timeoutMs, isCancelled);
+    } catch (...) {
+        return {};
+    }
+}
+
+RgbaBitmap extractFileThumbnailRgba(
+        const std::filesystem::path& filePath, const int maxDim, const bool preferThumbnailOnly) {
+    return extractFileThumbnailRgbaEx(
+                   filePath,
+                   maxDim,
+                   preferThumbnailOnly ? ShellThumbMode::PreferThumbnail : ShellThumbMode::Default)
+            .bitmap;
+}
+
+RgbaBitmap extractFileTypeIconRgba(
+        const std::filesystem::path& filePath, const bool isDirectory, const int maxDim) {
+    try {
+        if (maxDim <= 0) return {};
+        std::wstring queryName = isDirectory ? L"folder" : filePath.extension().wstring();
+        if (queryName.empty()) queryName = L"file";
+
+        SHFILEINFOW sfi{};
+        const DWORD attrs = isDirectory ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
+        if (SHGetFileInfoW(
+                queryName.c_str(),
+                attrs,
+                &sfi,
+                sizeof(sfi),
+                SHGFI_USEFILEATTRIBUTES | SHGFI_SYSICONINDEX) == 0) {
+            return {};
+        }
+
+        HICON hIcon = nullptr;
+        const int listOrder[2] = {SHIL_JUMBO, SHIL_EXTRALARGE};
+        for (const int listId : listOrder) {
+            Microsoft::WRL::ComPtr<IImageList> iml;
+            if (SUCCEEDED(SHGetImageList(listId, IID_PPV_ARGS(&iml))) && iml) {
+                if (SUCCEEDED(iml->GetIcon(sfi.iIcon, ILD_TRANSPARENT, &hIcon)) && hIcon != nullptr) {
+                    break;
+                }
+            }
+        }
+        if (hIcon == nullptr) {
+            SHFILEINFOW iconInfo{};
+            if (SHGetFileInfoW(
+                    queryName.c_str(),
+                    attrs,
+                    &iconInfo,
+                    sizeof(iconInfo),
+                    SHGFI_USEFILEATTRIBUTES | SHGFI_ICON | SHGFI_LARGEICON) != 0) {
+                hIcon = iconInfo.hIcon;
+            }
+        }
+        if (hIcon == nullptr) return {};
+
+        RgbaBitmap bmp = hiconToRgba(hIcon);
+        DestroyIcon(hIcon);
+        bmp.isThumbnail = false;
+        return bmp;
+    } catch (...) {
+        return {};
+    }
+}
+
+RgbaBitmap renderPdfFirstPageRgba(
+        const std::filesystem::path& pdfPath,
+        const int maxDim,
+        const int timeoutMs,
+        const std::function<bool()>& isCancelled) {
+    RgbaBitmap out;
+    try {
+        if (pdfPath.empty() || maxDim <= 0) return out;
+        if (isCancelled && isCancelled()) return out;
+
+        const WinRtPdfApi& api = WinRtPdfApi::get();
+        if (!api.available) return out;
+
+        const std::filesystem::path full = fastFullPath(pdfPath);
+        if (full.empty()) return out;
+
+        const DWORD attrs = GetFileAttributesW(full.c_str());
+        if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+            return out;
+        }
+        if ((attrs & FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS) != 0) {
+            return out;
+        }
+
+        const HRESULT roHr = api.roInitialize(RO_INIT_MULTITHREADED);
+        const bool shouldUninit = (roHr == S_OK || roHr == S_FALSE);
+        struct RoGuard {
+            const WinRtPdfApi& apiRef;
+            bool uninit = false;
+            ~RoGuard() {
+                if (uninit) apiRef.roUninitialize();
+            }
+        } roGuard{api, shouldUninit};
+
+        if (FAILED(roHr) && roHr != RPC_E_CHANGED_MODE) {
+            return out;
+        }
+
+        const auto deadline = std::chrono::steady_clock::now() +
+                std::chrono::milliseconds(std::clamp(timeoutMs, 1000, 60000));
+
+        Microsoft::WRL::ComPtr<IStream> fileStream;
+        if (FAILED(SHCreateStreamOnFileEx(
+                full.c_str(),
+                STGM_READ | STGM_SHARE_DENY_NONE,
+                FILE_ATTRIBUTE_NORMAL,
+                FALSE,
+                nullptr,
+                &fileStream)) ||
+            !fileStream) {
+            return out;
+        }
+
+        Microsoft::WRL::ComPtr<ABI::Windows::Storage::Streams::IRandomAccessStream> inputRas;
+        if (FAILED(api.createRasOverStream(
+                fileStream.Get(), BSOS_DEFAULT, IID_PPV_ARGS(&inputRas))) ||
+            !inputRas) {
+            return out;
+        }
+
+        ScopedHString pdfDocClass(api, RuntimeClass_Windows_Data_Pdf_PdfDocument);
+        Microsoft::WRL::ComPtr<ABI::Windows::Data::Pdf::IPdfDocumentStatics> pdfStatics;
+        if (FAILED(api.roGetActivationFactory(pdfDocClass.get(), IID_PPV_ARGS(&pdfStatics))) || !pdfStatics) {
+            return out;
+        }
+
+        using LoadOp = ABI::Windows::Foundation::IAsyncOperation<ABI::Windows::Data::Pdf::PdfDocument*>;
+        using LoadHandler = WinRtCompletedHandler<
+                ABI::Windows::Foundation::IAsyncOperationCompletedHandler<ABI::Windows::Data::Pdf::PdfDocument*>,
+                LoadOp>;
+
+        Microsoft::WRL::ComPtr<LoadOp> loadOp;
+        if (FAILED(pdfStatics->LoadFromStreamAsync(inputRas.Get(), &loadOp)) || !loadOp) {
+            return out;
+        }
+
+        auto loadState = std::make_shared<WinRtAsyncWaitState>();
+        Microsoft::WRL::ComPtr<LoadHandler> loadHandler;
+        loadHandler.Attach(new LoadHandler(loadState));
+        if (FAILED(loadOp->put_Completed(loadHandler.Get()))) {
+            return out;
+        }
+        if (!waitForWinRtAsync(loadOp.Get(), loadState, deadline, isCancelled)) {
+            return out;
+        }
+
+        Microsoft::WRL::ComPtr<ABI::Windows::Data::Pdf::IPdfDocument> pdfDoc;
+        if (FAILED(loadOp->GetResults(&pdfDoc)) || !pdfDoc) {
+            return out;
+        }
+
+        UINT32 pageCount = 0;
+        if (FAILED(pdfDoc->get_PageCount(&pageCount)) || pageCount == 0) {
+            return out;
+        }
+
+        Microsoft::WRL::ComPtr<ABI::Windows::Data::Pdf::IPdfPage> page;
+        if (FAILED(pdfDoc->GetPage(0, &page)) || !page) {
+            return out;
+        }
+
+        auto closeClosable = [](IUnknown* obj) {
+            if (obj == nullptr) return;
+            Microsoft::WRL::ComPtr<ABI::Windows::Foundation::IClosable> closable;
+            if (SUCCEEDED(obj->QueryInterface(IID_PPV_ARGS(&closable))) && closable) {
+                closable->Close();
+            }
+        };
+
+        ABI::Windows::Foundation::Size pageSize{};
+        if (FAILED(page->get_Size(&pageSize)) || pageSize.Width <= 0.0f || pageSize.Height <= 0.0f) {
+            closeClosable(page.Get());
+            return out;
+        }
+
+        const double scale = std::min(
+                static_cast<double>(maxDim) / static_cast<double>(pageSize.Width),
+                static_cast<double>(maxDim) / static_cast<double>(pageSize.Height));
+        const int dstW = std::clamp(static_cast<int>(std::lround(pageSize.Width * scale)), 1, maxDim);
+        const int dstH = std::clamp(static_cast<int>(std::lround(pageSize.Height * scale)), 1, maxDim);
+
+        ScopedHString optionsClass(api, RuntimeClass_Windows_Data_Pdf_PdfPageRenderOptions);
+        Microsoft::WRL::ComPtr<IInspectable> optionsInsp;
+        Microsoft::WRL::ComPtr<ABI::Windows::Data::Pdf::IPdfPageRenderOptions> options;
+        if (FAILED(api.roActivateInstance(optionsClass.get(), &optionsInsp)) ||
+            !optionsInsp ||
+            FAILED(optionsInsp.As(&options)) ||
+            !options) {
+            closeClosable(page.Get());
+            return out;
+        }
+
+        options->put_DestinationWidth(static_cast<UINT32>(dstW));
+        options->put_DestinationHeight(static_cast<UINT32>(dstH));
+        ABI::Windows::UI::Color white{255, 255, 255, 255};
+        options->put_BackgroundColor(white);
+
+        ScopedHString memStreamClass(api, RuntimeClass_Windows_Storage_Streams_InMemoryRandomAccessStream);
+        Microsoft::WRL::ComPtr<IInspectable> memInsp;
+        Microsoft::WRL::ComPtr<ABI::Windows::Storage::Streams::IRandomAccessStream> outRas;
+        if (FAILED(api.roActivateInstance(memStreamClass.get(), &memInsp)) ||
+            !memInsp ||
+            FAILED(memInsp.As(&outRas)) ||
+            !outRas) {
+            closeClosable(page.Get());
+            return out;
+        }
+
+        using RenderAction = ABI::Windows::Foundation::IAsyncAction;
+        using RenderHandler = WinRtCompletedHandler<
+                ABI::Windows::Foundation::IAsyncActionCompletedHandler,
+                RenderAction>;
+
+        Microsoft::WRL::ComPtr<RenderAction> renderAction;
+        if (FAILED(page->RenderWithOptionsToStreamAsync(outRas.Get(), options.Get(), &renderAction)) ||
+            !renderAction) {
+            closeClosable(outRas.Get());
+            closeClosable(page.Get());
+            return out;
+        }
+
+        auto renderState = std::make_shared<WinRtAsyncWaitState>();
+        Microsoft::WRL::ComPtr<RenderHandler> renderHandler;
+        renderHandler.Attach(new RenderHandler(renderState));
+        if (FAILED(renderAction->put_Completed(renderHandler.Get())) ||
+            !waitForWinRtAsync(renderAction.Get(), renderState, deadline, isCancelled)) {
+            closeClosable(outRas.Get());
+            closeClosable(page.Get());
+            return out;
+        }
+
+        Microsoft::WRL::ComPtr<IStream> outStream;
+        if (SUCCEEDED(api.createStreamOverRas(outRas.Get(), IID_PPV_ARGS(&outStream))) && outStream) {
+            LARGE_INTEGER zero{};
+            if (SUCCEEDED(outStream->Seek(zero, STREAM_SEEK_SET, nullptr))) {
+                std::vector<uint8_t> pngBytes;
+                uint8_t chunk[16384];
+                constexpr size_t kMaxPngBytes = 16u * 1024u * 1024u;
+                for (;;) {
+                    ULONG bytesRead = 0;
+                    const HRESULT rhr = outStream->Read(chunk, sizeof(chunk), &bytesRead);
+                    if (FAILED(rhr) || bytesRead == 0) break;
+                    if (pngBytes.size() + bytesRead > kMaxPngBytes) {
+                        pngBytes.clear();
+                        break;
+                    }
+                    pngBytes.insert(pngBytes.end(), chunk, chunk + bytesRead);
+                }
+                if (!pngBytes.empty()) {
+                    LoadedImage decoded = decodeImageMemory(pngBytes.data(), pngBytes.size());
+                    if (decoded.pixels != nullptr && decoded.width > 0 && decoded.height > 0) {
+                        out.width = decoded.width;
+                        out.height = decoded.height;
+                        const size_t bytes =
+                                static_cast<size_t>(decoded.width) * static_cast<size_t>(decoded.height) * 4u;
+                        out.rgba.resize(bytes);
+                        std::memcpy(out.rgba.data(), decoded.pixels, bytes);
+                        out.isThumbnail = true;
+                    }
+                }
+            }
+        }
+
+        closeClosable(outRas.Get());
+        closeClosable(page.Get());
+        closeClosable(inputRas.Get());
+        return out;
     } catch (...) {
         return {};
     }
@@ -1616,7 +2311,7 @@ bool extractVideoThumbnailPng(
         const std::wstring ffmpegExe = findFfmpegExecutable();
         if (ffmpegExe.empty()) return false;
 
-        const std::filesystem::path fullVideo = resolveFullPath(videoPath);
+        const std::filesystem::path fullVideo = fastFullPath(videoPath);
         if (fullVideo.empty()) return false;
 
         std::error_code ec;
@@ -1647,6 +2342,186 @@ bool extractVideoThumbnailPng(
         return true;
     } catch (...) {
         return false;
+    }
+}
+
+AudioPcmData extractAudioPcm(
+        const std::filesystem::path& audioPath,
+        const double maxSeconds,
+        const int targetSampleRate,
+        const int timeoutMs,
+        const std::function<bool()>& isCancelled) {
+    AudioPcmData out;
+    try {
+        if (audioPath.empty() || maxSeconds <= 0.0 || targetSampleRate < 8000) return out;
+        if (isCancelled && isCancelled()) return out;
+
+        const std::wstring ffmpegExe = findFfmpegExecutable();
+        if (ffmpegExe.empty()) return out;
+
+        const std::filesystem::path fullAudio = fastFullPath(audioPath);
+        if (fullAudio.empty()) return out;
+
+        const DWORD attrs = GetFileAttributesW(fullAudio.c_str());
+        if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) return out;
+        if ((attrs & FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS) != 0) return out;
+
+        const int sr = std::clamp(targetSampleRate, 8000, 48000);
+        const double clampedSec = std::clamp(maxSeconds, 1.0, 20.0);
+        const size_t maxBytes =
+                static_cast<size_t>(std::ceil(clampedSec * static_cast<double>(sr))) * 2u * sizeof(float) + 65536u;
+
+        SECURITY_ATTRIBUTES sa{};
+        sa.nLength = sizeof(sa);
+        sa.bInheritHandle = TRUE;
+
+        HANDLE stdoutRead = nullptr;
+        HANDLE stdoutWrite = nullptr;
+        if (!CreatePipe(&stdoutRead, &stdoutWrite, &sa, 0)) {
+            return out;
+        }
+        SetHandleInformation(stdoutRead, HANDLE_FLAG_INHERIT, 0);
+
+        HANDLE nulHandle = CreateFileW(
+                L"NUL",
+                GENERIC_READ | GENERIC_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                &sa,
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                nullptr);
+
+        wchar_t durBuf[32];
+        std::swprintf(durBuf, std::size(durBuf), L"%.2f", clampedSec);
+
+        std::wstring cmd;
+        cmd.reserve(ffmpegExe.size() + fullAudio.wstring().size() + 256);
+        cmd += L"\"";
+        cmd += ffmpegExe;
+        cmd += L"\" -hide_banner -loglevel quiet -nostdin -vn -sn -dn -i \"";
+        cmd += fullAudio.wstring();
+        cmd += L"\" -t ";
+        cmd += durBuf;
+        cmd += L" -ar ";
+        cmd += std::to_wstring(sr);
+        cmd += L" -ac 2 -f f32le pipe:1";
+
+        std::vector<wchar_t> cmdBuf(cmd.begin(), cmd.end());
+        cmdBuf.push_back(L'\0');
+
+        STARTUPINFOW si{};
+        si.cb = sizeof(si);
+        si.dwFlags = STARTF_USESHOWWINDOW | STARTF_USESTDHANDLES;
+        si.wShowWindow = SW_HIDE;
+        si.hStdInput = (nulHandle != INVALID_HANDLE_VALUE) ? nulHandle : nullptr;
+        si.hStdError = (nulHandle != INVALID_HANDLE_VALUE) ? nulHandle : nullptr;
+        si.hStdOutput = stdoutWrite;
+
+        PROCESS_INFORMATION pi{};
+        const BOOL ok = CreateProcessW(
+                ffmpegExe.c_str(),
+                cmdBuf.data(),
+                nullptr,
+                nullptr,
+                TRUE,
+                CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS,
+                nullptr,
+                nullptr,
+                &si,
+                &pi);
+
+        CloseHandle(stdoutWrite);
+        if (nulHandle != INVALID_HANDLE_VALUE) {
+            CloseHandle(nulHandle);
+        }
+        if (!ok) {
+            CloseHandle(stdoutRead);
+            return out;
+        }
+
+        const auto deadline = std::chrono::steady_clock::now() +
+                std::chrono::milliseconds(std::clamp(timeoutMs, 500, 30000));
+        std::vector<uint8_t> rawBytes;
+        rawBytes.reserve(std::min<size_t>(maxBytes, 2u * 1024u * 1024u));
+        uint8_t chunk[32768];
+        bool aborted = false;
+
+        auto drainAvailable = [&]() -> bool {
+            for (;;) {
+                DWORD avail = 0;
+                if (!PeekNamedPipe(stdoutRead, nullptr, 0, nullptr, &avail, nullptr)) {
+                    return false;  // Pipe closed / EOF
+                }
+                if (avail == 0) return true;
+                const DWORD toRead = std::min<DWORD>(avail, static_cast<DWORD>(sizeof(chunk)));
+                DWORD nRead = 0;
+                if (!ReadFile(stdoutRead, chunk, toRead, &nRead, nullptr) || nRead == 0) {
+                    return false;
+                }
+                const size_t remain = (rawBytes.size() < maxBytes) ? (maxBytes - rawBytes.size()) : 0u;
+                const size_t take = std::min<size_t>(nRead, remain);
+                if (take > 0) {
+                    rawBytes.insert(rawBytes.end(), chunk, chunk + take);
+                }
+                if (rawBytes.size() >= maxBytes) {
+                    return false;
+                }
+            }
+        };
+
+        for (;;) {
+            if (!drainAvailable()) break;
+            if ((isCancelled && isCancelled()) || std::chrono::steady_clock::now() >= deadline) {
+                aborted = true;
+                break;
+            }
+            const DWORD waitRes = WaitForSingleObject(pi.hProcess, 15);
+            if (waitRes == WAIT_OBJECT_0) {
+                drainAvailable();
+                break;
+            }
+        }
+
+        if (aborted) {
+            TerminateProcess(pi.hProcess, 1);
+            WaitForSingleObject(pi.hProcess, 300);
+        }
+        CloseHandle(stdoutRead);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+
+        if (aborted || rawBytes.size() < 2u * sizeof(float) * 64u) {
+            return out;
+        }
+
+        const size_t frameCount = rawBytes.size() / (2u * sizeof(float));
+        std::vector<float> stereo(frameCount * 2u);
+        std::memcpy(stereo.data(), rawBytes.data(), frameCount * 2u * sizeof(float));
+
+        // Detect mono tracks (ffmpeg duplicates mono into identical L/R with -ac 2).
+        bool isMono = true;
+        const size_t checkStep = std::max<size_t>(1u, frameCount / 2048u);
+        for (size_t i = 0; i < frameCount; i += checkStep) {
+            if (std::abs(stereo[i * 2u] - stereo[i * 2u + 1u]) > 1e-4f) {
+                isMono = false;
+                break;
+            }
+        }
+
+        out.sampleRate = sr;
+        if (isMono) {
+            out.channels = 1;
+            out.samples.resize(frameCount);
+            for (size_t i = 0; i < frameCount; i++) {
+                out.samples[i] = stereo[i * 2u];
+            }
+        } else {
+            out.channels = 2;
+            out.samples = std::move(stereo);
+        }
+        return out;
+    } catch (...) {
+        return {};
     }
 }
 
@@ -1719,7 +2594,7 @@ bool VideoPreviewStream::start(
         const std::wstring ffmpegExe = findFfmpegExecutable();
         if (ffmpegExe.empty()) return false;
 
-        const std::filesystem::path fullVideo = resolveFullPath(videoPath);
+        const std::filesystem::path fullVideo = fastFullPath(videoPath);
         if (fullVideo.empty()) return false;
 
         const int w = std::clamp(frameWidth & ~1, 16, 512);

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "thumb_generator.h"
+
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
@@ -11,34 +13,14 @@
 #include <unordered_set>
 #include <vector>
 
-struct ThumbMipLevel {
-    int width = 0;
-    int height = 0;
-    std::vector<uint8_t> rgba;
-};
-
-struct CompletedThumb {
-    uint64_t folderGeneration = 0;
-    size_t fileIndex = 0;
-    int width = 0;
-    int height = 0;
-    std::vector<uint8_t> rgba;
-    std::vector<ThumbMipLevel> mips;
-    bool bottomIsLight = false;
-    bool isFullFrameThumb = false;
-    uint16_t colorMask = 0;
-    bool failed = false;
-};
-
 // Multi-threaded SIMD-accelerated thumbnail loader and disk cache.
-// Stores generated PNG thumbnails under ~/.epsydo/thumbs/<path>/<filename>.thumb512.png.
+// Uses a fast worker pool plus a dedicated heavy-file worker lane (large PDFs, uncached videos,
+// huge files) backed by ThumbGenerator so slow/large items never starve fast thumbnails.
 class ThumbCache {
 public:
-    static constexpr int MAX_THUMB_DIM = 512;
-    static constexpr uint8_t THUMB_MIP_LEVELS = 4;  // 512, 256, 128, 64
+    static constexpr int MAX_THUMB_DIM = ThumbGenerator::MAX_THUMB_DIM;
+    static constexpr uint8_t THUMB_MIP_LEVELS = ThumbGenerator::THUMB_MIP_LEVELS;
 
-    // Builds an edge-padded sRGB-correct mipmap chain (THUMB_MIP_LEVELS levels) safe for
-    // sub-rect SAMPLER_2D_ARRAY uploads with LINEAR_MIPMAP_LINEAR filtering.
     static std::vector<ThumbMipLevel> buildMipChain(
             const uint8_t* rgba, int width, int height, bool opaqueEdgeClamp);
 
@@ -68,21 +50,29 @@ public:
     // Drains up to maxCount completed thumbnails for GPU upload (non-blocking).
     size_t pollCompleted(std::vector<CompletedThumb>& out, size_t maxCount);
 
-    // Returns true if worker threads still have pending or in-flight thumbnails.
+    // Returns true if worker threads still have pending or in-flight thumbnails (fast or heavy).
     bool hasPendingWork() const;
+
+    // Returns true if fast-lane workers still have pending, in-flight, or ready-to-upload thumbnails
+    // (excludes heavy-lane jobs so initial window presentation never stalls waiting on big PDFs/audio/video).
+    bool hasFastPendingWork() const;
 
     // Computes ~/.epsydo/thumbs/<path>/<filename>.thumb512.png for a resolved source path.
     static std::filesystem::path cachePathFor(const std::filesystem::path& sourcePath);
 
 private:
     bool isCancelled(uint64_t folderGeneration, uint64_t workToken) const;
+    void ensureHeavyWorkersStartedLocked();
     void workerLoop();
-    CompletedThumb loadOrGenerate(
-            uint64_t folderGeneration, uint64_t workToken, size_t fileIndex,
-            const std::filesystem::path& sourcePath) const;
+    void heavyWorkerLoop();
+    void runAndPublishJob(
+            uint64_t jobGen, uint64_t jobToken, size_t jobIndex, const std::filesystem::path& jobPath, bool isFastWorker);
+
+    ThumbGenerator generator_;
 
     mutable std::mutex mutex_;
     std::condition_variable cv_;
+    std::condition_variable heavyCv_;
     bool running_ = false;
     bool stopping_ = false;
     std::atomic<bool> stoppingAtomic_{false};
@@ -93,8 +83,12 @@ private:
     uint64_t folderGeneration_ = 0;
     std::vector<std::filesystem::path> files_;
     std::deque<size_t> pending_;
+    std::deque<size_t> heavyPending_;
+    std::unordered_set<size_t> heavyPendingSet_;
     std::unordered_map<size_t, uint64_t> inFlight_;
+    size_t fastInFlightCount_ = 0;
     std::unordered_set<size_t> completedIndices_;
     std::deque<CompletedThumb> completed_;
     std::vector<std::thread> workers_;
+    std::vector<std::thread> heavyWorkers_;
 };

@@ -163,6 +163,7 @@ add_executable(epsydo
     src/modal_dialog.cpp
     src/settings.cpp
     src/thumb_cache.cpp
+    src/thumb_generator.cpp
     src/ui_font.cpp
     ${EPSYDO_PLATFORM_SOURCES}
     ${MATERIAL_INCLUDES}

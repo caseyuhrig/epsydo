@@ -455,6 +455,35 @@ LoadedImage decodeImageFile(const std::filesystem::path& filePath, const bool de
     }
 }
 
+LoadedImage decodeImageMemory(const uint8_t* data, const size_t size) {
+    LoadedImage result;
+    if (data == nullptr || size == 0 || size > static_cast<size_t>(std::numeric_limits<int>::max())) {
+        result.error = "Invalid image memory buffer";
+        return result;
+    }
+    try {
+        if (isWebpHeader(data, size)) {
+            return decodeWebpBuffer(data, size, "<memory>", false);
+        }
+        int channels = 0;
+        stbi_set_flip_vertically_on_load(false);
+        result.pixels = stbi_load_from_memory(
+                data, static_cast<int>(size), &result.width, &result.height, &channels, 4);
+        result.allocator = LoadedImage::PixelAllocator::Stbi;
+        if (result.pixels == nullptr || result.width <= 0 || result.height <= 0 ||
+            result.width > 65536 || result.height > 65536) {
+            result.release();
+            const char* reason = stbi_failure_reason();
+            result.error = reason ? std::string(reason) : "Could not decode image buffer";
+        }
+        return result;
+    } catch (...) {
+        result.release();
+        result.error = "Image memory decode exception";
+        return result;
+    }
+}
+
 std::vector<uint8_t> resizeRgbaSrgb(
         const unsigned char* srcPixels, const int srcWidth, const int srcHeight,
         const int dstWidth, const int dstHeight) {
@@ -595,6 +624,17 @@ bool isSupportedVideoExtension(const std::filesystem::path& p) {
            ext == ".mpg" || ext == ".mpeg" || ext == ".ts" || ext == ".m2ts" ||
            ext == ".mts" || ext == ".3gp" || ext == ".ogv" || ext == ".vob" ||
            ext == ".asf" || ext == ".rmvb" || ext == ".divx";
+}
+
+bool isSupportedAudioExtension(const std::filesystem::path& p) {
+    std::string ext = p.extension().string();
+    for (char& ch : ext) {
+        if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+    }
+    return ext == ".mp3" || ext == ".wav" || ext == ".flac" || ext == ".ogg" ||
+           ext == ".opus" || ext == ".m4a" || ext == ".aac" || ext == ".wma" ||
+           ext == ".aiff" || ext == ".aif" || ext == ".alac" || ext == ".ape" ||
+           ext == ".wv" || ext == ".mka" || ext == ".amr";
 }
 
 PerceptualHash computePerceptualDHash(const uint8_t* rgba, const int width, const int height) {

@@ -40,6 +40,7 @@ private:
     void* dirHandle_ = nullptr;
     std::thread worker_;
 
+    std::atomic<bool> running_{false};
     std::atomic<bool> pendingChange_{false};
     std::atomic<int64_t> lastEventSteadyMs_{0};
 };

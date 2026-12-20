@@ -81,6 +81,9 @@ std::filesystem::path resolveFullPath(const std::filesystem::path& filePath);
 // all frames of animated GIF/WebP files into result.animation.
 LoadedImage decodeImageFile(const std::filesystem::path& filePath, bool decodeAnimation = false);
 
+// Decodes an encoded image (PNG/JPEG/WebP/etc.) already in memory into tightly packed RGBA8 pixels.
+LoadedImage decodeImageMemory(const uint8_t* data, size_t size);
+
 // Resizes RGBA8 sRGB pixels using SIMD-accelerated stb_image_resize2 into a new tightly packed RGBA8 vector.
 std::vector<uint8_t> resizeRgbaSrgb(
         const unsigned char* srcPixels, int srcWidth, int srcHeight, int dstWidth, int dstHeight);
@@ -88,8 +91,9 @@ std::vector<uint8_t> resizeRgbaSrgb(
 // Writes RGBA8 pixels to a PNG file atomically (via temporary file + rename).
 bool writePngFileAtomic(const std::filesystem::path& targetPath, const uint8_t* rgba, int width, int height);
 
-// Shared video extension classifier (used by ffmpeg thumbnailer and Filter -> Videos only).
+// Shared video & audio extension classifiers.
 bool isSupportedVideoExtension(const std::filesystem::path& filePath);
+bool isSupportedAudioExtension(const std::filesystem::path& filePath);
 
 // Dual 128-bit perceptual difference hash (horizontal + vertical dHash) for visual similarity / near-duplicates.
 struct PerceptualHash {

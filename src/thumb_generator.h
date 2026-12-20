@@ -1,0 +1,71 @@
+#pragma once
+
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <vector>
+
+struct ThumbMipLevel {
+    int width = 0;
+    int height = 0;
+    std::vector<uint8_t> rgba;
+};
+
+struct CompletedThumb {
+    uint64_t folderGeneration = 0;
+    size_t fileIndex = 0;
+    int width = 0;
+    int height = 0;
+    std::vector<uint8_t> rgba;
+    std::vector<ThumbMipLevel> mips;
+    bool bottomIsLight = false;
+    bool isFullFrameThumb = false;
+    uint16_t colorMask = 0;
+    bool failed = false;
+};
+
+// Custom thumbnail generator with per-type & file-size dispatch, hung-Shell recovery,
+// native page-1 PDF rendering (for large PDFs and Shell fallbacks), and disk caching
+// under ~/.epsydo/thumbs/<path>/<filename>.thumb512.png.
+class ThumbGenerator {
+public:
+    static constexpr int MAX_THUMB_DIM = 512;
+    static constexpr uint8_t THUMB_MIP_LEVELS = 4;  // 512, 256, 128, 64
+
+    // PDFs larger than 20 MB bypass Windows Shell and render page 1 natively to avoid
+    // slow/hanging third-party Shell PDF handlers.
+    static constexpr uint64_t LARGE_PDF_THRESHOLD_BYTES = 20ull * 1024ull * 1024ull;
+    static constexpr uint64_t LARGE_IMAGE_THRESHOLD_BYTES = 25ull * 1024ull * 1024ull;
+    static constexpr uint64_t LARGE_SHELL_FILE_THRESHOLD_BYTES = 50ull * 1024ull * 1024ull;
+
+    static constexpr int SHELL_TIMEOUT_MS = 2500;
+    static constexpr int SHELL_CACHE_ONLY_TIMEOUT_MS = 1000;
+    static constexpr int PDF_RENDER_TIMEOUT_MS = 15000;
+
+    static bool isPdfExtension(const std::filesystem::path& path);
+
+    // Computes ~/.epsydo/thumbs/<path>/<filename>.thumb512.png for a resolved source path.
+    static std::filesystem::path cachePathFor(const std::filesystem::path& sourcePath);
+
+    static bool isThumbCacheFresh(
+            const std::filesystem::path& thumbPath, const std::filesystem::path& sourcePath);
+
+    // Builds an edge-padded sRGB-correct mipmap chain (THUMB_MIP_LEVELS levels) safe for
+    // sub-rect SAMPLER_2D_ARRAY uploads with LINEAR_MIPMAP_LINEAR filtering.
+    static std::vector<ThumbMipLevel> buildMipChain(
+            const uint8_t* rgba, int width, int height, bool opaqueEdgeClamp);
+
+    // Classifies whether generating a thumbnail for sourcePath is potentially slow/heavy
+    // (e.g. uncached >20 MB PDF, uncached video, huge image/file) so ThumbCache can route it
+    // to a dedicated heavy-file worker lane without starving fast thumbnails.
+    static bool isHeavyJob(const std::filesystem::path& sourcePath);
+
+    CompletedThumb generate(
+            uint64_t folderGeneration,
+            size_t fileIndex,
+            const std::filesystem::path& sourcePath,
+            uint8_t bgR,
+            uint8_t bgG,
+            uint8_t bgB,
+            const std::function<bool()>& isCancelled) const;
+};

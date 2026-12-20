@@ -2446,9 +2446,12 @@ struct ViewerApp {
                     pureBlack ? float3{0.0f, 0.0f, 0.0f} : float3{CLEAR_LINEAR, CLEAR_LINEAR, CLEAR_LINEAR});
         }
         if (thumbMaterialInstance != nullptr) {
-            const float cr = std::pow(explorerTheme.contentBg.rf(), 2.2f);
-            const float cg = std::pow(explorerTheme.contentBg.gf(), 2.2f);
-            const float cb = std::pow(explorerTheme.contentBg.bf(), 2.2f);
+            auto srgbToLinearExact = [](const float s) -> float {
+                return (s <= 0.04045f) ? (s / 12.92f) : std::pow((s + 0.055f) / 1.055f, 2.4f);
+            };
+            const float cr = srgbToLinearExact(explorerTheme.contentBg.rf());
+            const float cg = srgbToLinearExact(explorerTheme.contentBg.gf());
+            const float cb = srgbToLinearExact(explorerTheme.contentBg.bf());
             thumbMaterialInstance->setParameter("background", float3{cr, cg, cb});
         }
         thumbCache.setBackdropRgb(explorerTheme.contentBg.r, explorerTheme.contentBg.g, explorerTheme.contentBg.b);
@@ -3586,7 +3589,7 @@ struct ViewerApp {
                 // Drain all completed items immediately.
             }
             if (allVisibleThumbsReady(fbWidth, fbHeight)) break;
-            if (!thumbCache.hasPendingWork()) break;
+            if (!thumbCache.hasFastPendingWork()) break;
             if (std::chrono::steady_clock::now() >= deadline) break;
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }

@@ -44,7 +44,8 @@ void FolderWatcher::watch(const std::filesystem::path& dirPath) {
     const std::filesystem::path resolved = resolveFullPath(dirPath);
     {
         const std::lock_guard<std::mutex> lock(mutex_);
-        if (!watchedDir_.empty() && normalizeDirKey(watchedDir_) == normalizeDirKey(resolved) && worker_.joinable()) {
+        if (!watchedDir_.empty() && normalizeDirKey(watchedDir_) == normalizeDirKey(resolved) &&
+            worker_.joinable() && running_.load(std::memory_order_acquire)) {
             return;
         }
     }
@@ -62,13 +63,20 @@ void FolderWatcher::watch(const std::filesystem::path& dirPath) {
     }
     pendingChange_.store(false, std::memory_order_relaxed);
     lastEventSteadyMs_.store(0, std::memory_order_relaxed);
+    running_.store(true, std::memory_order_release);
 
-    worker_ = std::thread([this, resolved]() {
-        try {
-            runLoop(resolved);
-        } catch (...) {
-        }
-    });
+    try {
+        worker_ = std::thread([this, resolved]() {
+            try {
+                runLoop(resolved);
+            } catch (...) {
+            }
+            running_.store(false, std::memory_order_release);
+        });
+    } catch (...) {
+        running_.store(false, std::memory_order_release);
+        throw;
+    }
 #endif
 }
 
@@ -96,6 +104,7 @@ void FolderWatcher::stop() {
     if (worker_.joinable()) {
         worker_.join();
     }
+    running_.store(false, std::memory_order_release);
     {
         const std::lock_guard<std::mutex> lock(mutex_);
         if (stopEvent_ != nullptr) {

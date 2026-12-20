@@ -258,10 +258,46 @@ bool copyRgbaImageToClipboard(GLFWwindow* window, const uint8_t* rgba, int width
 void revealInFileManager(const std::filesystem::path& filePath);
 bool openFileWithDefaultApp(const std::filesystem::path& filePath);
 std::optional<std::filesystem::path> createNewSubfolder(const std::filesystem::path& parentDir);
+enum class ShellThumbMode {
+    Default,          // SIIGBF_RESIZETOFIT -> icon fallback
+    PreferThumbnail,  // SIIGBF_THUMBNAILONLY -> icon fallback
+    CacheOnly,        // SIIGBF_THUMBNAILONLY | SIIGBF_INCACHEONLY (instant check; no icon fallback)
+};
+
+struct ShellThumbResult {
+    RgbaBitmap bitmap;
+    bool timedOut = false;
+};
+
+ShellThumbResult extractFileThumbnailRgbaEx(
+        const std::filesystem::path& filePath,
+        int maxDim,
+        ShellThumbMode mode = ShellThumbMode::Default,
+        int timeoutMs = 2500,
+        const std::function<bool()>& isCancelled = {});
 RgbaBitmap extractFileThumbnailRgba(
         const std::filesystem::path& filePath, int maxDim, bool preferThumbnailOnly = false);
+RgbaBitmap extractFileTypeIconRgba(
+        const std::filesystem::path& filePath, bool isDirectory, int maxDim);
+RgbaBitmap renderPdfFirstPageRgba(
+        const std::filesystem::path& pdfPath,
+        int maxDim,
+        int timeoutMs = 15000,
+        const std::function<bool()>& isCancelled = {});
+struct AudioPcmData {
+    int sampleRate = 0;
+    int channels = 0;  // 1 (mono) or 2 (stereo)
+    std::vector<float> samples;  // interleaved float32 samples in [-1, 1]
+};
+
 bool extractVideoThumbnailPng(
         const std::filesystem::path& videoPath, const std::filesystem::path& outPngPath, int maxDim);
+AudioPcmData extractAudioPcm(
+        const std::filesystem::path& audioPath,
+        double maxSeconds = 8.0,
+        int targetSampleRate = 22050,
+        int timeoutMs = 5000,
+        const std::function<bool()>& isCancelled = {});
 
 // Streams silent decoded RGBA video frames from an external decoder (ffmpeg) on a background
 // thread for hover-to-play video thumbnails.
