@@ -189,7 +189,7 @@ add_executable(epsydo
     ${MATERIAL_INCLUDES}
 )
 target_compile_features(epsydo PRIVATE cxx_std_20)
-target_include_directories(epsydo PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+target_include_directories(epsydo PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_include_directories(epsydo SYSTEM PRIVATE "${FILAMENT_ROOT}/include" "${STB_INCLUDE}" ${FFMPEG_INCLUDE_DIRS})
 target_link_libraries(epsydo PRIVATE
     glfw

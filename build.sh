@@ -83,6 +83,21 @@ if [[ "$STAGE/source/assets/epsydo.ico" -nt "$STAGE/source/assets/epsydo.rc" ]];
     touch "$STAGE/source/assets/epsydo.rc"
 fi
 
+# MSBuild's CL.read.1.tlog omits staged project headers under source/src/, so header edits
+# (e.g. struct layout changes) can leave stale .obj files behind and cause ABI crashes.
+# Invalidate epsydo's .obj directory whenever any staged header is at least as new as any .obj.
+OBJ_DIR="$STAGE/build/epsydo.dir/Release"
+if [[ -d "$OBJ_DIR" ]]; then
+    NEWEST_HDR="$(find "$STAGE/source/src" -type f \( -name '*.h' -o -name '*.hpp' \) -printf '%T@ %p\n' | sort -nr | head -n 1 | cut -d' ' -f2-)"
+    if [[ -n "$NEWEST_HDR" ]]; then
+        STALE_OBJS="$(find "$OBJ_DIR" -maxdepth 1 -type f -name '*.obj' ! -newer "$NEWEST_HDR")"
+        if [[ -n "$STALE_OBJS" ]]; then
+            echo "Header changed ($(basename "$NEWEST_HDR")); invalidating stale epsydo .obj files..."
+            rm -rf "$OBJ_DIR"
+        fi
+    fi
+fi
+
 CONFIGURE_ARGS=(
     -S "$STAGE_WIN/source"
     -B "$STAGE_WIN/build"
