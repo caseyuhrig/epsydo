@@ -11,6 +11,15 @@
 namespace thumb_disk_cache {
 namespace {
 
+// The "created" date of every stamped thumbnail: January 1, 2000. No older thumbnail has it.
+constexpr uint64_t STAMPED = 125911584000000000;
+
+bool stamp(const std::filesystem::path& thumbPath, const std::filesystem::file_time_type sourceTime) {
+    std::error_code ec;
+    std::filesystem::last_write_time(thumbPath, sourceTime, ec);
+    return !ec && platform::setCreationTime(thumbPath, STAMPED);
+}
+
 std::string sanitizeComponentUtf8(std::string text) {
     while (!text.empty() && (text.front() == '\\' || text.front() == '/')) {
         text.erase(text.begin());
@@ -66,15 +75,17 @@ std::filesystem::path pathFor(const std::filesystem::path& sourcePath) {
 
 bool isFresh(const std::filesystem::path& thumbPath, const std::filesystem::path& sourcePath) {
     const SourceTime thumbTime = sourceTimeOf(thumbPath);
-    return thumbTime.has_value() && thumbTime == sourceTimeOf(sourcePath);
+    const SourceTime sourceTime = sourceTimeOf(sourcePath);
+    if (!thumbTime.has_value() || !sourceTime.has_value()) return false;
+    if (platform::queryFileTimes(thumbPath).creationTicks == STAMPED) return *thumbTime == *sourceTime;
+    if (*thumbTime < *sourceTime) return false;
+    stamp(thumbPath, *sourceTime);
+    return true;
 }
 
 bool save(const std::filesystem::path& thumbPath, const SourceTime& sourceTime,
         const uint8_t* rgba, const int width, const int height) {
-    if (!sourceTime.has_value() || !writePngFileAtomic(thumbPath, rgba, width, height)) return false;
-    std::error_code ec;
-    std::filesystem::last_write_time(thumbPath, *sourceTime, ec);
-    return !ec;
+    return sourceTime.has_value() && writePngFileAtomic(thumbPath, rgba, width, height) && stamp(thumbPath, *sourceTime);
 }
 
 }  // namespace thumb_disk_cache

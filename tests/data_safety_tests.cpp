@@ -481,6 +481,45 @@ void savedThumbnailsFollowTheirFile() {
     CHECK(!thumb_disk_cache::save(thumb, thumb_disk_cache::sourceTimeOf(photo), pixels.data(), 4, 4));
 }
 
+void olderThumbnailsAreKept() {
+    using std::chrono::hours;
+    const fs::path photo = gRoot / "old-thumbs" / "photo.png";
+    const fs::path thumb = thumb_disk_cache::pathFor(photo);
+    writeText(photo, "photo");
+    const auto now = fs::last_write_time(photo);
+    const auto thumbText = [&]() {
+        std::ifstream in(thumb, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+
+    // Older versions saved a thumbnail without a stamp, so it is newer than its photo.
+    fs::last_write_time(photo, now - hours(48));
+    writeText(thumb, "made by an older version");
+    CHECK(thumb_disk_cache::isFresh(thumb, photo));
+    CHECK(thumb_disk_cache::isFresh(thumb, photo));
+    CHECK(thumbText() == "made by an older version");
+
+    // From then on it follows the photo like any other.
+    fs::last_write_time(photo, now - hours(72));
+    CHECK(!thumb_disk_cache::isFresh(thumb, photo));
+    fs::last_write_time(photo, now + hours(1));
+    CHECK(!thumb_disk_cache::isFresh(thumb, photo));
+
+    // The photo changed after an older version made its thumbnail.
+    fs::remove(thumb);
+    writeText(thumb, "made by an older version");
+    CHECK(!thumb_disk_cache::isFresh(thumb, photo));
+
+    // Folders have thumbnails too.
+    const fs::path folder = gRoot / "old-thumbs" / "folder";
+    fs::create_directories(folder);
+    fs::last_write_time(folder, now - hours(48));
+    const fs::path folderThumb = thumb_disk_cache::pathFor(folder);
+    writeText(folderThumb, "made by an older version");
+    CHECK(thumb_disk_cache::isFresh(folderThumb, folder));
+    CHECK(thumb_disk_cache::isFresh(folderThumb, folder));
+}
+
 ThumbGpuSlot slotInfo(const std::string& key) {
     ThumbGpuSlot info;
     info.key = key;
@@ -663,6 +702,7 @@ int main() {
             {"similar cleanup keeps the best copy", similarCleanupKeepsTheBestCopy},
             {"similar ignores bad hashes and different shapes", similarIgnoresBadHashesAndDifferentShapes},
             {"saved thumbnails follow their file", savedThumbnailsFollowTheirFile},
+            {"thumbnails from older versions are kept", olderThumbnailsAreKept},
             {"loaded thumbnails stay with their file", loadedThumbnailsStayWithTheirFile},
             {"preloading never pushes out what is on screen", preloadingNeverPushesOutWhatIsOnScreen},
             {"thumbnail texture stays within limits", thumbnailTextureStaysWithinLimits},

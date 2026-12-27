@@ -6,8 +6,10 @@
 
 // Thumbnail pictures saved under ~/.epsydo/thumbs/.
 //
-// Each saved thumbnail gets the same "modified" time as its source file, and is only used while the two match.
+// Each saved thumbnail is stamped with the "modified" time of its source file, and is only used while the two match.
 // That way any other file that takes over the path, older or newer, gets its own thumbnail.
+//
+// Thumbnails from before there were stamps are kept: one that is not older than its source file is used and stamped.
 namespace thumb_disk_cache {
 
 using SourceTime = std::optional<std::filesystem::file_time_type>;
@@ -19,6 +21,7 @@ SourceTime sourceTimeOf(const std::filesystem::path& sourcePath);
 // .folder512v4.png (folders).
 std::filesystem::path pathFor(const std::filesystem::path& sourcePath);
 
+// Whether the thumbnail can be used for the file. Stamps it if it has no stamp yet.
 bool isFresh(const std::filesystem::path& thumbPath, const std::filesystem::path& sourcePath);
 
 bool save(const std::filesystem::path& thumbPath, const SourceTime& sourceTime,

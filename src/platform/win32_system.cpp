@@ -522,6 +522,14 @@ FileTimes queryFileTimes(const std::filesystem::path& filePath) {
     return result;
 }
 
+bool setCreationTime(const std::filesystem::path& filePath, const uint64_t creationTicks) {
+    const win32_internal::UniqueHandle file(CreateFileW(filePath.c_str(), FILE_WRITE_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr));
+    if (!file) return false;
+    const FILETIME created{static_cast<DWORD>(creationTicks), static_cast<DWORD>(creationTicks >> 32)};
+    return SetFileTime(file.get(), &created, nullptr, nullptr) != FALSE;
+}
+
 bool isCloudOnlyFile(const std::filesystem::path& filePath) {
     const DWORD attrs = GetFileAttributesW(filePath.c_str());
     return attrs != INVALID_FILE_ATTRIBUTES &&

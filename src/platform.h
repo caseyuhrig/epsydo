@@ -235,6 +235,7 @@ bool isHiddenDirectory(const std::filesystem::path& dirPath);
 bool isHiddenFile(const std::filesystem::path& filePath);
 bool replaceFileAtomic(const std::filesystem::path& tempPath, const std::filesystem::path& targetPath);
 FileTimes queryFileTimes(const std::filesystem::path& filePath);
+bool setCreationTime(const std::filesystem::path& filePath, uint64_t creationTicks);
 
 // True for OneDrive/Dropbox files that are only in the cloud. Reading one downloads it.
 bool isCloudOnlyFile(const std::filesystem::path& filePath);
