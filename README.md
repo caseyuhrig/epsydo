@@ -194,3 +194,11 @@ The compiled executable is written to `build\Release\epsydo.exe`.
 `build.sh` stages the source to `%LOCALAPPDATA%\epsydo-build`, reads `VCPKG_ROOT` from your WSL2 or Windows environment, builds with Windows `cmake.exe`, and copies `epsydo.exe` to the repository root.
 
 `./build.sh --test` builds and runs the data-safety tests (selecting, deleting, links, favorites, settings, PATH and similar-image cleanup). They use a temporary profile, but each run leaves a few tiny `epsydo-test-*` items in your Recycle Bin.
+
+### Git hooks
+
+Run this once in each new clone. The hook removes `Co-authored-by` lines from commit messages.
+
+```bash
+git config core.hooksPath scripts/git-hooks
+```

@@ -1,0 +1,17 @@
+#!/bin/sh
+
+MESSAGE_FILE="$1"
+
+awk '
+{
+    line = tolower($0)
+
+    if (line ~ /^[[:space:]]*co-authored-by:/) {
+        next
+    }
+
+    print
+}
+' "$MESSAGE_FILE" > "$MESSAGE_FILE.tmp"
+
+mv "$MESSAGE_FILE.tmp" "$MESSAGE_FILE"
