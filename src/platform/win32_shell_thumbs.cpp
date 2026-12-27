@@ -794,7 +794,9 @@ RgbaBitmap renderPdfFirstPageRgba(
         if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
             return out;
         }
-        if (isCloudOnlyFile(full)) return out;
+        if ((attrs & FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS) != 0) {
+            return out;
+        }
 
         const HRESULT roHr = api.roInitialize(RO_INIT_MULTITHREADED);
         const bool shouldUninit = (roHr == S_OK || roHr == S_FALSE);

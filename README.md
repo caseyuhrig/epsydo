@@ -22,11 +22,11 @@
 
 ### Image & Media Viewer
 - **Separate lightweight Image View windows** — opening an image from Explorer spawns an independent borderless Image View window on top while keeping Explorer open underneath; opening a file directly launches straight into Image View.
-- **Hardware-accelerated Vulkan rendering** — Filament rendering with mipmaps, accurate linear-to-sRGB output (no tone-mapping distortion), double-buffered window swaps, and DWM VBlank sync for flicker-free resizing. When the graphics card is full, textures go in normal memory instead.
+- **Hardware-accelerated Vulkan rendering** — Filament rendering with mipmaps, accurate linear-to-sRGB output (no tone-mapping distortion), double-buffered window swaps, and DWM VBlank sync for flicker-free resizing.
 - **Floating window scaling & pixel zoom** — in windowed mode, scrolling the mouse wheel smoothly scales the floating borderless window up to monitor bounds before transitioning into cursor-anchored inner pixel zoom (`100%`–`1600%`, or `25%`–`1600%` on a solid black backdrop), with drag-to-pan and `0` / middle-click reset.
 - **View modes, transforms & animation** — cycle **80% Fit → Fullscreen → Actual Size (1:1)** via `F11` / `Alt+Enter`, toggle **Black Background** (`B`) vs. transparent Fullscreen'ish margins, rotate (`R` / `Shift+R`), flip (`H` / `V`), automatic **EXIF orientation**, background neighbor pre-decoding, and **animated GIF / WebP** playback with play/pause (`K`) and single-frame stepping (`,` / `.`).
 - **Slideshow, HUD & 5-tone Vulkan toasts** — press `P` for Slideshow (configurable 2s/4s/6s/10s interval + shuffle), `Tab` to pin/unpin the status pill, auto-hiding cursor after 3 s of stillness, and animated **5-tone Vulkan toast notifications** (Info, Positive, Warning, Danger, Custom) with distinct chimes.
-- **Multi-threaded 512px sRGB-mipmapped thumbnails** — single-draw-call Vulkan `SAMPLER_2D_ARRAY` grid (sized to the window, with room to preload the next screen, and edge-padded sRGB mipmaps) backed by fast + dedicated heavy-file worker lanes and disk caching under `~/.epsydo/thumbs/`, with native **WinRT PDF page-1 rendering**, in-process **`libav*` video frame thumbnails**, **2-second FFT neon audio waveform thumbnails** (up to 16 discrete channels), **folder collage thumbnails**, and **STA/SEH-isolated Windows Shell thumbnails/icons**.
+- **Multi-threaded 512px sRGB-mipmapped thumbnails** — single-draw-call Vulkan `SAMPLER_2D_ARRAY` grid (512 GPU slots with 4-level edge-padded sRGB mipmaps) backed by fast + dedicated heavy-file worker lanes and disk caching under `~/.epsydo/thumbs/`, with native **WinRT PDF page-1 rendering**, in-process **`libav*` video frame thumbnails**, **2-second FFT neon audio waveform thumbnails** (up to 16 discrete channels), **folder collage thumbnails**, and **STA/SEH-isolated Windows Shell thumbnails/icons**.
 - **In-process video & audio hover previews** — hover over any video tile for silent 24 fps in-process playback, or hover over any audio tile for live audio playback (`waveOut`) synced with flowing 30 fps neon FFT waveforms (up to 16 discrete channels) — powered by statically linked FFmpeg (`libav*`) with zero child processes.
 
 ### Handy File Utilities
@@ -168,7 +168,7 @@ You can also **drag and drop** an image file or folder directly onto any `epsydo
 - **Visual Studio** (2022 or newer with *Desktop development with C++*)
 - **CMake 3.24+**
 - **[vcpkg](https://github.com/microsoft/vcpkg)** with the `VCPKG_ROOT` environment variable set to your vcpkg directory. All manifest dependencies in `vcpkg.json` are installed automatically on configure:
-  - `glfw3`, `stb`, `libwebp`, `vulkan-headers`
+  - `glfw3`, `stb`, `libwebp`
   - `freetype`, `harfbuzz`, `icu`, `ms-gsl`, `boost-container-hash` (for Cobbletext text shaping)
   - `ffmpeg` (`avcodec`, `avformat`, `swscale`, `swresample`, `dav1d`, `zlib`)
 

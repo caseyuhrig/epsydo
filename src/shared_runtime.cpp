@@ -1,7 +1,6 @@
 #include "shared_runtime.h"
 
 #include "filament_helpers.h"
-#include "gpu_memory.h"
 #include "image_io.h"
 #include "settings.h"
 #include "viewer_app.h"
@@ -80,7 +79,6 @@ void SharedRuntime::initEngineAndMaterials() {
     if (engine == nullptr) {
         throw std::runtime_error("Filament Vulkan engine could not be started");
     }
-    useNormalMemoryWhenGpuIsFull(*engine);
     log("Filament Vulkan engine initialized");
 
     imageMaterial = filament::Material::Builder()

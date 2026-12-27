@@ -30,7 +30,6 @@
 #include <utils/Entity.h>
 
 #include <array>
-#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -98,7 +97,7 @@ struct ViewerApp {
 
     // Thumbnail grid rendering resources (single draw call via SAMPLER_2D_ARRAY).
     filament::MaterialInstance* thumbMaterialInstance = nullptr;
-    ThumbAtlas thumbAtlas;
+    filament::Texture* thumbArrayTexture = nullptr;
     DynamicRenderableMesh<ThumbVertex, uint32_t> thumbGridMesh;
 
     // Favorite star overlay rendering resources (transparent SDF star rendered on top).
@@ -281,16 +280,12 @@ struct ViewerApp {
     uint64_t thumbFolderGen = 0;
     uint64_t thumbLruTick = 0;
     std::vector<std::filesystem::path> thumbFiles;
-    std::vector<std::string> thumbKeys;          // contentKey() of each of thumbFiles.
-    FolderIndex::WriteTimes folderWriteTimes;    // Of everything in the folder.
     size_t thumbDirCount = 0;
     size_t thumbSelected = 0;       // The focused item: where the arrow keys move from.
     ItemSelection thumbSelection;   // The selected items. Usually just the focused one.
     double thumbScrollY = 0.0;
-    size_t thumbVisibleBegin = 0;      // The files on screen when thumbnails were last scheduled.
-    size_t thumbVisibleEnd = 0;
-    uint64_t thumbVisibleTick = 0;     // Newer than thumbLookaheadTick, so what is on screen is kept longest.
-    uint64_t thumbLookaheadTick = 0;
+    std::array<ThumbGpuSlot, THUMB_GPU_SLOTS> thumbGpuSlots{};
+    std::unordered_map<size_t, uint32_t> thumbFileToSlot;
     std::unordered_set<size_t> thumbFailedIndices;
     size_t lastClickedThumb = static_cast<size_t>(-1);
     std::chrono::steady_clock::time_point lastClickTime{};
@@ -399,7 +394,7 @@ struct ViewerApp {
     bool isSelectedThumbRendering() const {
         return thumbnailMode &&
                thumbSelected < thumbFiles.size() &&
-               !thumbAtlas.slots.find(thumbSelected).has_value() &&
+               thumbFileToSlot.find(thumbSelected) == thumbFileToSlot.end() &&
                thumbFailedIndices.find(thumbSelected) == thumbFailedIndices.end();
     }
 
@@ -519,10 +514,8 @@ struct ViewerApp {
             uint8_t bgR, uint8_t bgG, uint8_t bgB,
             uint8_t borderR, uint8_t borderG, uint8_t borderB,
             uint8_t textR, uint8_t textG, uint8_t textB);
-    void uploadThumbPicture(uint32_t slot, std::vector<ThumbMipLevel> mips);
-    // Makes the thumbnail texture if there is none that suits the window and tile size. Returns whether it made a
-    // new one, which starts out empty. `tilesOnScreen` is estimated from the window size when left out.
-    bool ensureThumbResourcesInitialized(size_t tilesOnScreen = 0);
+    void uploadThumbPlaceholderLayer(uint32_t layer, const std::vector<uint8_t>& rgba);
+    void ensureThumbResourcesInitialized();
     static WindowRect defaultExplorerWindowRect(const MonitorBounds& monitor);
     void syncUiFontTextureIfNeeded();
     void ensureNavTreeLoaded();
@@ -569,26 +562,8 @@ struct ViewerApp {
     void rebuildThumbGridMesh(int fbWidth, int fbHeight);
     static bool filenameMatchesQuery(const std::filesystem::path& p, const std::string& lowerQuery);
     static bool isAnimatedCandidateExtension(const std::filesystem::path& p);
-    // Both read every image in the folder in the background, and return false if the user canceled.
-    bool ensureOrientationsCachedForFolder();
-    bool ensureColorMasksCachedForFolder();
-    void applyOrientationFilter(ExplorerOrientationFilter filter);
-    void applyColorFilter(int color);
-    // Identifies a file as it is now: its path and modified time. Loaded thumbnails, shapes and colors are kept
-    // under this key, so they are never reused for another file that takes over the path.
-    std::string contentKey(const std::filesystem::path& path) const;
-    // Fills the grid from folderIndex. A slow folder shows "Loading folder..." and fills in when it has been read.
-    void showFolderWhenRead(const std::optional<std::filesystem::path>& focusPath, std::optional<double> scrollY);
-    void beginAsyncFolderLoad(const std::optional<std::filesystem::path>& focusPath, std::optional<double> scrollY);
-    void copyThumbGridTo(ViewerApp& target);
-    // Runs fn(index, cancelRequested) for each file on background threads, with a progress window.
-    // Returns false if the user canceled.
-    bool scanFilesInBackground(
-            const std::string& title,
-            const std::string& verb,
-            const std::vector<std::filesystem::path>& files,
-            const std::function<void(size_t, const std::atomic<bool>&)>& fn,
-            int showProgressAfterMs = 0);
+    void ensureOrientationsCachedForFolder();
+    void ensureColorMasksCachedForFolder();
     void applyActiveFiltersAndRefresh(bool resetScroll = true);
     void clearAllFilters(bool refresh = true);
     void syncThumbFilesFromFolderIndex(

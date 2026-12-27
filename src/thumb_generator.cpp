@@ -5,7 +5,6 @@
 #include "image_io.h"
 #include "media_decode.h"
 #include "platform.h"
-#include "thumb_disk_cache.h"
 
 #include <algorithm>
 #include <array>
@@ -109,6 +108,21 @@ bool computeBottomStripIsLight(
         }
     }
     return count > 0 && (lumSum / static_cast<double>(count)) > 0.50;
+}
+
+std::string sanitizeComponentUtf8(std::string text) {
+    while (!text.empty() && (text.front() == '\\' || text.front() == '/')) {
+        text.erase(text.begin());
+    }
+    if (text.size() == 2 && text[1] == ':') {
+        text.pop_back();
+    }
+    for (char& ch : text) {
+        if (ch == ':' || ch == '*' || ch == '?' || ch == '"' || ch == '<' || ch == '>' || ch == '|') {
+            ch = '_';
+        }
+    }
+    return text;
 }
 
 float sdRoundBox(const float px, const float py, const float cx, const float cy,
@@ -409,7 +423,6 @@ struct ThumbRequestCtx {
     std::filesystem::path sourcePath;
     bool isDirectory = false;
     file_utils::MediaKind mediaKind = file_utils::MediaKind::Unknown;
-    thumb_disk_cache::SourceTime sourceTime;
     const std::function<bool()>* isCancelled = nullptr;
 
     static ThumbRequestCtx make(
@@ -417,7 +430,6 @@ struct ThumbRequestCtx {
             const std::function<bool()>* cancelFn = nullptr) {
         ThumbRequestCtx ctx;
         ctx.sourcePath = path;
-        ctx.sourceTime = thumb_disk_cache::sourceTimeOf(path);
         std::error_code ec;
         ctx.isDirectory = std::filesystem::is_directory(path, ec) && !ec;
         if (!ctx.isDirectory) {
@@ -448,7 +460,7 @@ bool loadCachedThumbRgba(
         int& outW,
         int& outH,
         std::vector<uint8_t>& outRgba) {
-    if (!thumb_disk_cache::isFresh(cachedPath, sourcePath)) return false;
+    if (!ThumbGenerator::isThumbCacheFresh(cachedPath, sourcePath)) return false;
     LoadedImage cached = decodeImageFile(cachedPath);
     if (cached.pixels == nullptr ||
         cached.width <= 0 || cached.height <= 0 ||
@@ -522,7 +534,6 @@ bool decodeAndFitImageRgba(
         int& outH,
         std::vector<uint8_t>& outRgba) {
     if (isCancelled && isCancelled()) return false;
-    if (platform::isCloudOnlyFile(imagePath)) return false;  // Reading it would download it.
     LoadedImage source = decodeImageFile(imagePath);
     if (source.pixels == nullptr || source.width <= 0 || source.height <= 0) {
         return false;
@@ -561,7 +572,6 @@ VideoPreviewOutcome extractVideoPreviewBitmap(
         const int libavTimeoutMs,
         const std::function<bool()>& isCancelled) {
     VideoPreviewOutcome out;
-    const thumb_disk_cache::SourceTime sourceTime = thumb_disk_cache::sourceTimeOf(vidPath);
     auto cancelled = [&]() -> bool { return isCancelled && isCancelled(); };
     if (cancelled()) return out;
 
@@ -600,7 +610,8 @@ VideoPreviewOutcome extractVideoPreviewBitmap(
         }
         if (!cancelled() && vidBmp.width <= ThumbGenerator::MAX_THUMB_DIM &&
             vidBmp.height <= ThumbGenerator::MAX_THUMB_DIM) {
-            thumb_disk_cache::save(thumb_disk_cache::pathFor(vidPath), sourceTime, vidBmp.rgba.data(), vidBmp.width, vidBmp.height);
+            const std::filesystem::path vidCache = ThumbGenerator::cachePathFor(vidPath);
+            writePngFileAtomic(vidCache, vidBmp.rgba.data(), vidBmp.width, vidBmp.height);
         }
         out.bitmap = std::move(vidBmp);
         out.fromLibav = true;
@@ -628,16 +639,14 @@ std::vector<uint8_t> generateAudioWaveformRgba(
     auto cancelled = [&]() -> bool { return isCancelled && isCancelled(); };
     if (cancelled()) return {};
 
-    const thumb_disk_cache::SourceTime sourceTime = thumb_disk_cache::sourceTimeOf(audioPath);
     const media::AudioPcmData pcm = media::extractAudioPcm(
             audioPath, /*maxSeconds=*/3.0, /*targetSampleRate=*/16000, timeoutMs, isCancelled);
     if (cancelled() || pcm.samples.empty()) return {};
 
     std::vector<uint8_t> waveRgba = renderAudioFourierWaveformRgba(pcm, ThumbGenerator::MAX_THUMB_DIM);
     if (!waveRgba.empty() && !cancelled()) {
-        thumb_disk_cache::save(
-                thumb_disk_cache::pathFor(audioPath),
-                sourceTime,
+        writePngFileAtomic(
+                ThumbGenerator::cachePathFor(audioPath),
                 waveRgba.data(),
                 ThumbGenerator::MAX_THUMB_DIM,
                 ThumbGenerator::MAX_THUMB_DIM);
@@ -664,7 +673,7 @@ std::vector<MiniThumb> collectFolderMiniThumbs(
 
     auto tryLoadCached = [&](const std::filesystem::path& p) -> bool {
         MiniThumb mt;
-        if (!loadCachedThumbRgba(p, thumb_disk_cache::pathFor(p), mt.width, mt.height, mt.rgba)) {
+        if (!loadCachedThumbRgba(p, ThumbGenerator::cachePathFor(p), mt.width, mt.height, mt.rgba)) {
             return false;
         }
         out.push_back(std::move(mt));
@@ -998,15 +1007,15 @@ public:
     bool isHeavy(const ThumbRequestCtx& ctx) const override {
         // Cached folder collages load in <1ms on the fast lane; uncached folders build their
         // mini-thumbnail collage on the heavy lane so app launch stays instant.
-        return !thumb_disk_cache::isFresh(
-                thumb_disk_cache::pathFor(ctx.sourcePath), ctx.sourcePath);
+        return !ThumbGenerator::isThumbCacheFresh(
+                ThumbGenerator::cachePathFor(ctx.sourcePath), ctx.sourcePath);
     }
 
     bool generate(
             const ThumbRequestCtx& ctx,
             ThumbGenerationResult& result,
             std::vector<uint8_t>& rgba) const override {
-        const std::filesystem::path folderThumbPath = thumb_disk_cache::pathFor(ctx.sourcePath);
+        const std::filesystem::path folderThumbPath = ThumbGenerator::cachePathFor(ctx.sourcePath);
         if (loadCachedThumbForProvider(ctx, folderThumbPath, /*fullFrame=*/false, result, rgba)) {
             return true;
         }
@@ -1023,7 +1032,7 @@ public:
                 result.isFullFrameThumb = false;
                 rgba = std::move(collageRgba);
                 if (!ctx.cancelled()) {
-                    thumb_disk_cache::save(folderThumbPath, ctx.sourceTime, rgba.data(), result.width, result.height);
+                    writePngFileAtomic(folderThumbPath, rgba.data(), result.width, result.height);
                 }
                 return true;
             }
@@ -1048,6 +1057,191 @@ public:
         result.isFullFrameThumb = false;
         rgba = renderFolderTileRgba(ctx.sourcePath, ThumbGenerator::MAX_THUMB_DIM);
         return !rgba.empty();
+    }
+};
+
+class ImageThumbProvider final : public IThumbProvider {
+public:
+    bool matches(const ThumbRequestCtx& ctx) const override {
+        return !ctx.isDirectory && ctx.mediaKind == file_utils::MediaKind::Image;
+    }
+
+    bool isHeavy(const ThumbRequestCtx& ctx) const override {
+        if (ThumbGenerator::isThumbCacheFresh(
+                ThumbGenerator::cachePathFor(ctx.sourcePath), ctx.sourcePath)) {
+            return false;
+        }
+        return safeFileSize(ctx.sourcePath) > ThumbGenerator::LARGE_IMAGE_THRESHOLD_BYTES;
+    }
+
+    bool generate(
+            const ThumbRequestCtx& ctx,
+            ThumbGenerationResult& result,
+            std::vector<uint8_t>& rgba) const override {
+        const std::filesystem::path thumbPath = ThumbGenerator::cachePathFor(ctx.sourcePath);
+        if (loadCachedThumbForProvider(ctx, thumbPath, /*fullFrame=*/true, result, rgba)) {
+            return true;
+        }
+        if (ctx.cancelled()) return false;
+
+        if (!decodeAndFitImageRgba(
+                ctx.sourcePath,
+                ThumbGenerator::MAX_THUMB_DIM,
+                ctx.cancelCallback(),
+                result.width,
+                result.height,
+                rgba)) {
+            return false;
+        }
+        result.isFullFrameThumb = true;
+        if (!ctx.cancelled()) {
+            writePngFileAtomic(thumbPath, rgba.data(), result.width, result.height);
+        }
+        return true;
+    }
+};
+
+class PdfThumbProvider final : public IThumbProvider {
+public:
+    bool matches(const ThumbRequestCtx& ctx) const override {
+        return !ctx.isDirectory && ctx.mediaKind == file_utils::MediaKind::Pdf;
+    }
+
+    bool isHeavy(const ThumbRequestCtx& ctx) const override {
+        if (ThumbGenerator::isThumbCacheFresh(
+                ThumbGenerator::cachePathFor(ctx.sourcePath), ctx.sourcePath)) {
+            return false;
+        }
+        return safeFileSize(ctx.sourcePath) > ThumbGenerator::LARGE_PDF_THRESHOLD_BYTES;
+    }
+
+    bool generate(
+            const ThumbRequestCtx& ctx,
+            ThumbGenerationResult& result,
+            std::vector<uint8_t>& rgba) const override {
+        const std::filesystem::path pdfThumbPath = ThumbGenerator::cachePathFor(ctx.sourcePath);
+        if (loadCachedThumbForProvider(ctx, pdfThumbPath, /*fullFrame=*/true, result, rgba)) {
+            return true;
+        }
+        if (ctx.cancelled()) return false;
+
+        const std::function<bool()> cancelCb = ctx.cancelCallback();
+        const uint64_t fileSize = safeFileSize(ctx.sourcePath);
+        platform::RgbaBitmap fallbackIcon;
+
+        if (fileSize <= ThumbGenerator::LARGE_PDF_THRESHOLD_BYTES) {
+            platform::ShellThumbResult shellRes = platform::extractFileThumbnailRgbaEx(
+                    ctx.sourcePath,
+                    ThumbGenerator::MAX_THUMB_DIM,
+                    platform::ShellThumbMode::PreferThumbnail,
+                    ThumbGenerator::SHELL_TIMEOUT_MS,
+                    cancelCb);
+            if (ctx.cancelled()) return false;
+            if (!shellRes.timedOut && shellRes.bitmap.isThumbnail &&
+                applyRgbaBitmap(shellRes.bitmap, false, result, rgba)) {
+                if (result.isFullFrameThumb && !ctx.cancelled()) {
+                    writePngFileAtomic(pdfThumbPath, rgba.data(), result.width, result.height);
+                }
+                return true;
+            }
+            if (!shellRes.timedOut && !shellRes.bitmap.rgba.empty()) {
+                fallbackIcon = std::move(shellRes.bitmap);
+            }
+        }
+
+        if (ctx.cancelled()) return false;
+
+        // Large PDF (>20 MB), or Shell timed out / returned only a generic icon:
+        // render page 1 natively with Windows.Data.Pdf and persist to disk cache.
+        platform::RgbaBitmap pdfPage = renderPdfPreviewBitmap(
+                ctx.sourcePath,
+                ThumbGenerator::MAX_THUMB_DIM,
+                ThumbGenerator::PDF_RENDER_TIMEOUT_MS,
+                cancelCb);
+        if (ctx.cancelled()) return false;
+        if (applyRgbaBitmap(pdfPage, false, result, rgba, /*forceFullFrame=*/true)) {
+            if (!ctx.cancelled()) {
+                writePngFileAtomic(pdfThumbPath, rgba.data(), result.width, result.height);
+            }
+            return true;
+        }
+
+        if (applyRgbaBitmap(fallbackIcon, false, result, rgba)) {
+            return true;
+        }
+        return applyFileTypeIconFallback(ctx, result, rgba);
+    }
+};
+
+class VideoThumbProvider final : public IThumbProvider {
+public:
+    bool matches(const ThumbRequestCtx& ctx) const override {
+        return !ctx.isDirectory && ctx.mediaKind == file_utils::MediaKind::Video;
+    }
+
+    bool isHeavy(const ThumbRequestCtx& ctx) const override {
+        return !ThumbGenerator::isThumbCacheFresh(
+                ThumbGenerator::cachePathFor(ctx.sourcePath), ctx.sourcePath);
+    }
+
+    bool generate(
+            const ThumbRequestCtx& ctx,
+            ThumbGenerationResult& result,
+            std::vector<uint8_t>& rgba) const override {
+        const std::filesystem::path videoThumbPath = ThumbGenerator::cachePathFor(ctx.sourcePath);
+        if (loadCachedThumbForProvider(ctx, videoThumbPath, /*fullFrame=*/true, result, rgba)) {
+            return true;
+        }
+        if (ctx.cancelled()) return false;
+
+        VideoPreviewOutcome preview = extractVideoPreviewBitmap(
+                ctx.sourcePath,
+                ThumbGenerator::MAX_THUMB_DIM,
+                ThumbGenerator::SHELL_CACHE_ONLY_TIMEOUT_MS,
+                /*libavTimeoutMs=*/6000,
+                ctx.cancelCallback());
+        if (ctx.cancelled()) return false;
+        if (applyRgbaBitmap(preview.bitmap, false, result, rgba, /*forceFullFrame=*/preview.fromLibav)) {
+            return true;
+        }
+
+        return applyFileTypeIconFallback(ctx, result, rgba);
+    }
+};
+
+class AudioThumbProvider final : public IThumbProvider {
+public:
+    bool matches(const ThumbRequestCtx& ctx) const override {
+        return !ctx.isDirectory && ctx.mediaKind == file_utils::MediaKind::Audio;
+    }
+
+    bool isHeavy(const ThumbRequestCtx& ctx) const override {
+        return !ThumbGenerator::isThumbCacheFresh(
+                ThumbGenerator::cachePathFor(ctx.sourcePath), ctx.sourcePath);
+    }
+
+    bool generate(
+            const ThumbRequestCtx& ctx,
+            ThumbGenerationResult& result,
+            std::vector<uint8_t>& rgba) const override {
+        const std::filesystem::path audioThumbPath = ThumbGenerator::cachePathFor(ctx.sourcePath);
+        if (loadCachedThumbForProvider(ctx, audioThumbPath, /*fullFrame=*/false, result, rgba)) {
+            return true;
+        }
+        if (ctx.cancelled()) return false;
+
+        std::vector<uint8_t> waveRgba = generateAudioWaveformRgba(
+                ctx.sourcePath, /*timeoutMs=*/5000, ctx.cancelCallback());
+        if (ctx.cancelled()) return false;
+        if (!waveRgba.empty()) {
+            result.width = ThumbGenerator::MAX_THUMB_DIM;
+            result.height = ThumbGenerator::MAX_THUMB_DIM;
+            result.isFullFrameThumb = false;
+            rgba = std::move(waveRgba);
+            return true;
+        }
+
+        return applyFileTypeIconFallback(ctx, result, rgba);
     }
 };
 
@@ -1098,195 +1292,6 @@ public:
     }
 };
 
-class ImageThumbProvider final : public IThumbProvider {
-public:
-    bool matches(const ThumbRequestCtx& ctx) const override {
-        return !ctx.isDirectory && ctx.mediaKind == file_utils::MediaKind::Image;
-    }
-
-    bool isHeavy(const ThumbRequestCtx& ctx) const override {
-        if (thumb_disk_cache::isFresh(
-                thumb_disk_cache::pathFor(ctx.sourcePath), ctx.sourcePath)) {
-            return false;
-        }
-        return safeFileSize(ctx.sourcePath) > ThumbGenerator::LARGE_IMAGE_THRESHOLD_BYTES;
-    }
-
-    bool generate(
-            const ThumbRequestCtx& ctx,
-            ThumbGenerationResult& result,
-            std::vector<uint8_t>& rgba) const override {
-        const std::filesystem::path thumbPath = thumb_disk_cache::pathFor(ctx.sourcePath);
-        if (loadCachedThumbForProvider(ctx, thumbPath, /*fullFrame=*/true, result, rgba)) {
-            return true;
-        }
-        if (ctx.cancelled()) return false;
-
-        if (!decodeAndFitImageRgba(
-                ctx.sourcePath,
-                ThumbGenerator::MAX_THUMB_DIM,
-                ctx.cancelCallback(),
-                result.width,
-                result.height,
-                rgba)) {
-            // Cloud-only images show Windows' own thumbnail if it has one, or else the file type icon.
-            return platform::isCloudOnlyFile(ctx.sourcePath) && shellProvider_.generate(ctx, result, rgba);
-        }
-        result.isFullFrameThumb = true;
-        if (!ctx.cancelled()) {
-            thumb_disk_cache::save(thumbPath, ctx.sourceTime, rgba.data(), result.width, result.height);
-        }
-        return true;
-    }
-
-private:
-    ShellThumbProvider shellProvider_;
-};
-
-class PdfThumbProvider final : public IThumbProvider {
-public:
-    bool matches(const ThumbRequestCtx& ctx) const override {
-        return !ctx.isDirectory && ctx.mediaKind == file_utils::MediaKind::Pdf;
-    }
-
-    bool isHeavy(const ThumbRequestCtx& ctx) const override {
-        if (thumb_disk_cache::isFresh(
-                thumb_disk_cache::pathFor(ctx.sourcePath), ctx.sourcePath)) {
-            return false;
-        }
-        return safeFileSize(ctx.sourcePath) > ThumbGenerator::LARGE_PDF_THRESHOLD_BYTES;
-    }
-
-    bool generate(
-            const ThumbRequestCtx& ctx,
-            ThumbGenerationResult& result,
-            std::vector<uint8_t>& rgba) const override {
-        const std::filesystem::path pdfThumbPath = thumb_disk_cache::pathFor(ctx.sourcePath);
-        if (loadCachedThumbForProvider(ctx, pdfThumbPath, /*fullFrame=*/true, result, rgba)) {
-            return true;
-        }
-        if (ctx.cancelled()) return false;
-
-        const std::function<bool()> cancelCb = ctx.cancelCallback();
-        const uint64_t fileSize = safeFileSize(ctx.sourcePath);
-        platform::RgbaBitmap fallbackIcon;
-
-        if (fileSize <= ThumbGenerator::LARGE_PDF_THRESHOLD_BYTES) {
-            platform::ShellThumbResult shellRes = platform::extractFileThumbnailRgbaEx(
-                    ctx.sourcePath,
-                    ThumbGenerator::MAX_THUMB_DIM,
-                    platform::ShellThumbMode::PreferThumbnail,
-                    ThumbGenerator::SHELL_TIMEOUT_MS,
-                    cancelCb);
-            if (ctx.cancelled()) return false;
-            if (!shellRes.timedOut && shellRes.bitmap.isThumbnail &&
-                applyRgbaBitmap(shellRes.bitmap, false, result, rgba)) {
-                if (result.isFullFrameThumb && !ctx.cancelled()) {
-                    thumb_disk_cache::save(pdfThumbPath, ctx.sourceTime, rgba.data(), result.width, result.height);
-                }
-                return true;
-            }
-            if (!shellRes.timedOut && !shellRes.bitmap.rgba.empty()) {
-                fallbackIcon = std::move(shellRes.bitmap);
-            }
-        }
-
-        if (ctx.cancelled()) return false;
-
-        // Large PDF (>20 MB), or Shell timed out / returned only a generic icon:
-        // render page 1 natively with Windows.Data.Pdf and persist to disk cache.
-        platform::RgbaBitmap pdfPage = renderPdfPreviewBitmap(
-                ctx.sourcePath,
-                ThumbGenerator::MAX_THUMB_DIM,
-                ThumbGenerator::PDF_RENDER_TIMEOUT_MS,
-                cancelCb);
-        if (ctx.cancelled()) return false;
-        if (applyRgbaBitmap(pdfPage, false, result, rgba, /*forceFullFrame=*/true)) {
-            if (!ctx.cancelled()) {
-                thumb_disk_cache::save(pdfThumbPath, ctx.sourceTime, rgba.data(), result.width, result.height);
-            }
-            return true;
-        }
-
-        if (applyRgbaBitmap(fallbackIcon, false, result, rgba)) {
-            return true;
-        }
-        return applyFileTypeIconFallback(ctx, result, rgba);
-    }
-};
-
-class VideoThumbProvider final : public IThumbProvider {
-public:
-    bool matches(const ThumbRequestCtx& ctx) const override {
-        return !ctx.isDirectory && ctx.mediaKind == file_utils::MediaKind::Video;
-    }
-
-    bool isHeavy(const ThumbRequestCtx& ctx) const override {
-        return !thumb_disk_cache::isFresh(
-                thumb_disk_cache::pathFor(ctx.sourcePath), ctx.sourcePath);
-    }
-
-    bool generate(
-            const ThumbRequestCtx& ctx,
-            ThumbGenerationResult& result,
-            std::vector<uint8_t>& rgba) const override {
-        const std::filesystem::path videoThumbPath = thumb_disk_cache::pathFor(ctx.sourcePath);
-        if (loadCachedThumbForProvider(ctx, videoThumbPath, /*fullFrame=*/true, result, rgba)) {
-            return true;
-        }
-        if (ctx.cancelled()) return false;
-
-        VideoPreviewOutcome preview = extractVideoPreviewBitmap(
-                ctx.sourcePath,
-                ThumbGenerator::MAX_THUMB_DIM,
-                ThumbGenerator::SHELL_CACHE_ONLY_TIMEOUT_MS,
-                /*libavTimeoutMs=*/6000,
-                ctx.cancelCallback());
-        if (ctx.cancelled()) return false;
-        if (applyRgbaBitmap(preview.bitmap, false, result, rgba, /*forceFullFrame=*/preview.fromLibav)) {
-            return true;
-        }
-
-        return applyFileTypeIconFallback(ctx, result, rgba);
-    }
-};
-
-class AudioThumbProvider final : public IThumbProvider {
-public:
-    bool matches(const ThumbRequestCtx& ctx) const override {
-        return !ctx.isDirectory && ctx.mediaKind == file_utils::MediaKind::Audio;
-    }
-
-    bool isHeavy(const ThumbRequestCtx& ctx) const override {
-        return !thumb_disk_cache::isFresh(
-                thumb_disk_cache::pathFor(ctx.sourcePath), ctx.sourcePath);
-    }
-
-    bool generate(
-            const ThumbRequestCtx& ctx,
-            ThumbGenerationResult& result,
-            std::vector<uint8_t>& rgba) const override {
-        const std::filesystem::path audioThumbPath = thumb_disk_cache::pathFor(ctx.sourcePath);
-        if (loadCachedThumbForProvider(ctx, audioThumbPath, /*fullFrame=*/false, result, rgba)) {
-            return true;
-        }
-        if (ctx.cancelled()) return false;
-
-        std::vector<uint8_t> waveRgba = generateAudioWaveformRgba(
-                ctx.sourcePath, /*timeoutMs=*/5000, ctx.cancelCallback());
-        if (ctx.cancelled()) return false;
-        if (!waveRgba.empty()) {
-            result.width = ThumbGenerator::MAX_THUMB_DIM;
-            result.height = ThumbGenerator::MAX_THUMB_DIM;
-            result.isFullFrameThumb = false;
-            rgba = std::move(waveRgba);
-            return true;
-        }
-
-        return applyFileTypeIconFallback(ctx, result, rgba);
-    }
-};
-
 // Single ordered provider registry defining the 6-way media type dispatch used by both
 // ThumbGenerator::isHeavyJob() and ThumbGenerator::generate().
 const std::array<const IThumbProvider*, 6>& thumbProviders() {
@@ -1320,6 +1325,49 @@ const IThumbProvider* resolveThumbProvider(const ThumbRequestCtx& ctx) {
 
 bool ThumbGenerator::isPdfExtension(const std::filesystem::path& path) {
     return file_utils::isPdfPath(path);
+}
+
+std::filesystem::path ThumbGenerator::cachePathFor(const std::filesystem::path& sourcePath) {
+    std::error_code dirEc;
+    const bool isDir = std::filesystem::is_directory(sourcePath, dirEc) && !dirEc;
+
+    // Avoid expensive Windows weakly_canonical() kernel calls when sourcePath is already absolute.
+    const std::filesystem::path full = sourcePath.is_absolute()
+            ? sourcePath.lexically_normal()
+            : resolveFullPath(sourcePath);
+    std::filesystem::path out = platform::epsydoHomeDir() / "thumbs";
+
+    const std::filesystem::path parent = full.parent_path();
+    for (const std::filesystem::path& part : parent) {
+        std::string utf8 = file_utils::utf8FromPath(part);
+        if (utf8.empty() || utf8 == "/" || utf8 == "\\" || utf8 == ".") continue;
+        std::string clean = sanitizeComponentUtf8(std::move(utf8));
+        if (!clean.empty()) {
+            out /= pathFromUtf8(clean);
+        }
+    }
+
+    std::string filename = sanitizeComponentUtf8(file_utils::utf8FromPath(full.filename()));
+    if (filename.empty()) filename = isDir ? "folder" : "image";
+    const char* suffix = ".thumb512.png";
+    if (isDir) {
+        suffix = ".folder512v4.png";
+    } else if (file_utils::isAudioPath(sourcePath)) {
+        suffix = ".sine2sa4.png";
+    }
+    out /= pathFromUtf8(filename + suffix);
+    return out;
+}
+
+bool ThumbGenerator::isThumbCacheFresh(
+        const std::filesystem::path& thumbPath, const std::filesystem::path& sourcePath) {
+    std::error_code ec1;
+    std::error_code ec2;
+    if (!std::filesystem::is_regular_file(thumbPath, ec1) || ec1) return false;
+    const auto thumbTime = std::filesystem::last_write_time(thumbPath, ec1);
+    const auto srcTime = std::filesystem::last_write_time(sourcePath, ec2);
+    if (ec1 || ec2) return false;
+    return thumbTime >= srcTime;
 }
 
 std::vector<ThumbMipLevel> ThumbGenerator::buildMipChain(

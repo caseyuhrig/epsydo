@@ -112,7 +112,6 @@ int perceptualHashDistance(const PerceptualHash& a, const PerceptualHash& b);
 uint16_t computeDominantColorMask(const uint8_t* rgba, int width, int height);
 
 // Reads image dimensions and channel count from headers without full pixel decode.
-// Returns false for cloud-only files, because reading them would download them.
 bool probeImageDimensions(const std::filesystem::path& filePath, int& width, int& height, int& channels);
 
 // Inflates a zlib-compressed stream (e.g., PNG zTXt / compressed iTXt chunks) using stb_image.

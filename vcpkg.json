@@ -5,7 +5,6 @@
     "glfw3",
     "stb",
     "libwebp",
-    "vulkan-headers",
     "freetype",
     "harfbuzz",
     "icu",

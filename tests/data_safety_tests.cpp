@@ -1,5 +1,5 @@
-// Tests for the code that can lose user data (selecting, deleting, favorites, settings, PATH edits and
-// similar-image cleanup), and for the thumbnail caches, GIF limits and folder scanner.
+// Tests for the code that can lose user data: selecting, deleting, favorites, settings, PATH edits and
+// similar-image cleanup.
 // Build and run with `./build.sh --test`.
 //
 // USERPROFILE and HKEY_CURRENT_USER are redirected first, so your real ~/.epsydo and registry are not touched.
@@ -9,18 +9,12 @@
 #include "../src/delete_plan.h"
 #include "../src/favorites.h"
 #include "../src/file_utils.h"
-#include "../src/folder_index.h"
-#include "../src/image_io.h"
 #include "../src/item_selection.h"
 #include "../src/settings.h"
 #include "../src/similar_images.h"
-#include "../src/thumb_disk_cache.h"
-#include "../src/thumb_slots.h"
 
 // Included as source to reach the PATH functions, which are private to this file.
 #include "../src/install.cpp"
-
-#include <psapi.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -453,212 +447,6 @@ void similarIgnoresBadHashesAndDifferentShapes() {
     CHECK(groupSimilarImages({}).empty());
 }
 
-void savedThumbnailsFollowTheirFile() {
-    const fs::path photo = gRoot / "thumbs" / "photo.png";
-    const fs::path thumb = thumb_disk_cache::pathFor(photo);
-    const std::vector<uint8_t> pixels(4 * 4 * 4, 200);
-    writeText(photo, "first");
-    const auto time = fs::last_write_time(photo);
-
-    CHECK(!thumb_disk_cache::isFresh(thumb, photo));
-    CHECK(thumb_disk_cache::save(thumb, thumb_disk_cache::sourceTimeOf(photo), pixels.data(), 4, 4));
-    CHECK(thumb_disk_cache::isFresh(thumb, photo));
-
-    fs::last_write_time(photo, time + std::chrono::hours(1));
-    CHECK(!thumb_disk_cache::isFresh(thumb, photo));
-    // An older file that takes over the path must not get the old picture either.
-    fs::last_write_time(photo, time - std::chrono::hours(24));
-    CHECK(!thumb_disk_cache::isFresh(thumb, photo));
-
-    // The file changed while its thumbnail was being made.
-    const auto before = thumb_disk_cache::sourceTimeOf(photo);
-    fs::last_write_time(photo, time);
-    CHECK(thumb_disk_cache::save(thumb, before, pixels.data(), 4, 4));
-    CHECK(!thumb_disk_cache::isFresh(thumb, photo));
-
-    fs::remove(photo);
-    CHECK(!thumb_disk_cache::isFresh(thumb, photo));
-    CHECK(!thumb_disk_cache::save(thumb, thumb_disk_cache::sourceTimeOf(photo), pixels.data(), 4, 4));
-}
-
-void olderThumbnailsAreKept() {
-    using std::chrono::hours;
-    const fs::path photo = gRoot / "old-thumbs" / "photo.png";
-    const fs::path thumb = thumb_disk_cache::pathFor(photo);
-    writeText(photo, "photo");
-    const auto now = fs::last_write_time(photo);
-    const auto thumbText = [&]() {
-        std::ifstream in(thumb, std::ios::binary);
-        return std::string(std::istreambuf_iterator<char>(in), {});
-    };
-
-    // Older versions saved a thumbnail without a stamp, so it is newer than its photo.
-    fs::last_write_time(photo, now - hours(48));
-    writeText(thumb, "made by an older version");
-    CHECK(thumb_disk_cache::isFresh(thumb, photo));
-    CHECK(thumb_disk_cache::isFresh(thumb, photo));
-    CHECK(thumbText() == "made by an older version");
-
-    // From then on it follows the photo like any other.
-    fs::last_write_time(photo, now - hours(72));
-    CHECK(!thumb_disk_cache::isFresh(thumb, photo));
-    fs::last_write_time(photo, now + hours(1));
-    CHECK(!thumb_disk_cache::isFresh(thumb, photo));
-
-    // The photo changed after an older version made its thumbnail.
-    fs::remove(thumb);
-    writeText(thumb, "made by an older version");
-    CHECK(!thumb_disk_cache::isFresh(thumb, photo));
-
-    // Folders have thumbnails too.
-    const fs::path folder = gRoot / "old-thumbs" / "folder";
-    fs::create_directories(folder);
-    fs::last_write_time(folder, now - hours(48));
-    const fs::path folderThumb = thumb_disk_cache::pathFor(folder);
-    writeText(folderThumb, "made by an older version");
-    CHECK(thumb_disk_cache::isFresh(folderThumb, folder));
-    CHECK(thumb_disk_cache::isFresh(folderThumb, folder));
-}
-
-ThumbGpuSlot slotInfo(const std::string& key) {
-    ThumbGpuSlot info;
-    info.key = key;
-    return info;
-}
-
-void loadedThumbnailsStayWithTheirFile() {
-    ThumbSlots slots;
-    slots.reset(4);
-    slots.setFiles({"a|1", "b|1", "c|1"}, 1);
-    const auto a = slots.place(0, slotInfo("a|1"), 2);
-    const auto b = slots.place(1, slotInfo("b|1"), 2);
-    CHECK(a.has_value() && b.has_value() && a != b);
-
-    // The list changes order: the pictures move along with their files.
-    slots.setFiles({"c|1", "b|1", "a|1"}, 3);
-    CHECK(slots.find(2) == a && slots.find(1) == b && !slots.find(0).has_value());
-
-    // Another file took over a's path. Its old picture must not be used.
-    slots.setFiles({"c|1", "b|1", "a|2"}, 4);
-    CHECK(!slots.find(2).has_value() && slots.find(1) == b);
-
-    // Going to another folder and back finds the pictures again.
-    slots.setFiles({"x|1"}, 5);
-    CHECK(!slots.find(0).has_value());
-    slots.setFiles({"b|1"}, 6);
-    CHECK(slots.find(0) == b);
-
-    slots.forgetCurrentFolder();
-    CHECK(!slots.find(0).has_value());
-}
-
-void preloadingNeverPushesOutWhatIsOnScreen() {
-    ThumbSlots slots;
-    slots.reset(3);
-    slots.setFiles({"old"}, 1);
-    CHECK(slots.place(0, slotInfo("old"), 1).has_value());
-    slots.setFiles({"a", "b", "c", "d", "e"}, 2);
-    const uint64_t preload = 3, onScreen = 4;
-    CHECK(slots.place(0, slotInfo("a"), onScreen).has_value());
-    CHECK(slots.place(1, slotInfo("b"), onScreen).has_value());
-    CHECK(slots.place(2, slotInfo("c"), preload).has_value());  // Replaces the other folder's picture.
-    CHECK(!slots.place(3, slotInfo("d"), preload).has_value());
-    CHECK(slots.find(0).has_value() && slots.find(1).has_value() && slots.find(2).has_value());
-
-    CHECK(slots.place(3, slotInfo("d"), onScreen).has_value());  // Needed on screen: the preloaded one makes room.
-    CHECK(!slots.find(2).has_value());
-    CHECK(!slots.place(4, slotInfo("e"), onScreen).has_value());
-    CHECK(slots.find(0).has_value() && slots.find(1).has_value() && slots.find(3).has_value());
-}
-
-void thumbnailTextureStaysWithinLimits() {
-    const ThumbAtlasSize normal = ThumbAtlasSize::choose(216, 117);
-    CHECK(normal.firstMip == 0 && normal.slots() == 240);
-    const ThumbAtlasSize smallTiles = ThumbAtlasSize::choose(96, 960);
-    CHECK(smallTiles.firstMip > 0 && smallTiles.slots() >= 960 * 5 / 4);
-
-    for (int cell = 64; cell <= 512; cell++) {
-        for (const auto& [width, height] : {std::pair{1920, 1080}, std::pair{3840, 2160}, std::pair{7680, 4320}}) {
-            const size_t onScreen = static_cast<size_t>(width / cell) * (height / cell + 2);
-            const ThumbAtlasSize size = ThumbAtlasSize::choose(cell, onScreen);
-            CHECK(size.layers > 0 && size.layers <= 255);  // Filament can't handle more.
-            CHECK(size.slots() >= onScreen + ThumbAtlasSize::FIXED_SLOTS);
-            CHECK(size.bytes() <= ThumbAtlasSize::MAX_BYTES * 3 / 2);
-        }
-    }
-}
-
-// A GIF where each frame draws one pixel.
-void writeGif(const fs::path& path, const int width, const int height, const int frames) {
-    std::string gif = "GIF89a";
-    const auto u16 = [&gif](const int v) {
-        gif += static_cast<char>(v & 0xFF);
-        gif += static_cast<char>(v >> 8);
-    };
-    u16(width);
-    u16(height);
-    gif += std::string("\x80\x00\x00", 3);                      // Two colors:
-    gif += std::string("\x00\x00\x00\xFF\xFF\xFF", 6);          // black and white.
-    for (int i = 0; i < frames; i++) {
-        gif += std::string("\x21\xF9\x04\x00\x05\x00\x00\x00", 8);  // 50 ms.
-        gif += std::string("\x2C\x00\x00\x00\x00\x01\x00\x01\x00\x00", 10);
-        gif += std::string("\x02\x02\x44\x01\x00", 5);
-    }
-    gif += '\x3B';
-    writeText(path, gif);
-}
-
-uint64_t peakMemory() {
-    PROCESS_MEMORY_COUNTERS counters{};
-    GetProcessMemoryInfo(GetCurrentProcess(), &counters, sizeof counters);
-    return counters.PeakPagefileUsage;
-}
-
-void hugeGifsShowOnlyTheirFirstFrame() {
-    const fs::path gif = gRoot / "gif" / "test.gif";
-    writeGif(gif, 20, 10, 5);
-    const LoadedImage normal = decodeImageFile(gif, /*decodeAnimation=*/true);
-    CHECK(normal.pixels != nullptr && normal.width == 20 && normal.height == 10);
-    CHECK(normal.animation.has_value() && normal.animation->frames.size() == 5);
-
-    writeGif(gif, 20, 10, 601);
-    const LoadedImage many = decodeImageFile(gif, true);
-    CHECK(many.pixels != nullptr && !many.animation.has_value());
-
-    writeGif(gif, 3000, 3000, 40);  // 1.4 GB when every frame is decoded.
-    const uint64_t before = peakMemory();
-    const LoadedImage big = decodeImageFile(gif, true);
-    CHECK(big.pixels != nullptr && big.width == 3000 && !big.animation.has_value());
-    CHECK(peakMemory() - before < 300ull * 1024 * 1024);
-
-    // Cut off in the middle, and not a GIF at all after the header.
-    writeText(gif, readText(gif).substr(0, 40));
-    decodeImageFile(gif, true);
-    writeText(gif, "GIF89a" + std::string(200, '\x21'));
-    decodeImageFile(gif, true);
-}
-
-void folderScannerSwitchesFolders() {
-    const fs::path one = gRoot / "scan" / "one", two = gRoot / "scan" / "two";
-    writeText(one / "a.png", "a");
-    writeText(one / "note.txt", "n");
-    writeText(two / "b.png", "b");
-    FolderIndex index;
-    for (int i = 0; i < 50; i++) {  // The last folder wins, however the scans overlap.
-        index.setDirectory(one);
-        index.setDirectory(two);
-    }
-    CHECK(index.waitUntilReady(std::chrono::seconds(10)));
-    CHECK(index.allFiles().size() == 1 && index.allFiles()[0].filename() == "b.png");
-
-    index.setDirectory(one);
-    const FolderIndex::WriteTimes times = index.writeTimes();
-    CHECK(times.size() == 2);
-    const auto it = times.find(index.allFiles().at(0).native());
-    CHECK(it != times.end() && it->second == fs::last_write_time(one / "a.png"));
-    index.stop();
-}
-
 }  // namespace
 
 int main() {
@@ -701,13 +489,6 @@ int main() {
             {"similar cleanup only takes direct matches", similarCleanupOnlyTakesDirectMatches},
             {"similar cleanup keeps the best copy", similarCleanupKeepsTheBestCopy},
             {"similar ignores bad hashes and different shapes", similarIgnoresBadHashesAndDifferentShapes},
-            {"saved thumbnails follow their file", savedThumbnailsFollowTheirFile},
-            {"thumbnails from older versions are kept", olderThumbnailsAreKept},
-            {"loaded thumbnails stay with their file", loadedThumbnailsStayWithTheirFile},
-            {"preloading never pushes out what is on screen", preloadingNeverPushesOutWhatIsOnScreen},
-            {"thumbnail texture stays within limits", thumbnailTextureStaysWithinLimits},
-            {"huge GIFs show only their first frame", hugeGifsShowOnlyTheirFirstFrame},
-            {"folder scanner switches folders", folderScannerSwitchesFolders},
     };
     for (const Test& test : tests) {
         std::printf("%s\n", test.name);
