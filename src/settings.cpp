@@ -1,13 +1,13 @@
 #include "settings.h"
 
 #include "file_utils.h"
+#include "logging.h"
 #include "platform.h"
 
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
 #include <cstdlib>
-#include <fstream>
 #include <mutex>
 #include <sstream>
 #include <string>
@@ -189,13 +189,25 @@ const AppSettings& resolveProfileSettings(const SettingsConfig& cfg, const std::
     return kFallback;
 }
 
-SettingsConfig loadConfigUnlocked() {
-    SettingsConfig cfg;
+// Returns false if settings.ini exists but could not be read. cfg then holds plain defaults, which are fine
+// to display but must never be saved over the real file.
+bool loadConfigUnlocked(SettingsConfig& cfg) {
+    cfg = SettingsConfig{};
     cfg.defaultProfile = SettingsConfig::kDefaultProfileNormal;
     cfg.defaults[SettingsConfig::kDefaultProfileNormal] = AppSettings{};
 
-    std::ifstream in(SettingsStore::filePath());
-    if (!in) return cfg;
+    std::string content;
+    switch (file_utils::readTextFile(SettingsStore::filePath(), content)) {
+        case file_utils::ReadFileStatus::Ok:
+            break;
+        case file_utils::ReadFileStatus::Missing:
+            return true;
+        case file_utils::ReadFileStatus::Failed:
+            app_log::logError("Could not read settings; leaving the file alone: "
+                    + file_utils::utf8FromPath(SettingsStore::filePath()));
+            return false;
+    }
+    std::istringstream in(content);
 
     struct RawSection {
         enum class Kind { LegacyRoot, App, DefaultsProfile, Folder } kind = Kind::LegacyRoot;
@@ -207,18 +219,7 @@ SettingsConfig loadConfigUnlocked() {
     sections.push_back({RawSection::Kind::LegacyRoot, {}, {}});
 
     std::string line;
-    bool firstLine = true;
     while (std::getline(in, line)) {
-        if (firstLine) {
-            firstLine = false;
-            // Strip UTF-8 BOM if a user edited settings.ini in Notepad.
-            if (line.size() >= 3 &&
-                static_cast<unsigned char>(line[0]) == 0xEF &&
-                static_cast<unsigned char>(line[1]) == 0xBB &&
-                static_cast<unsigned char>(line[2]) == 0xBF) {
-                line.erase(0, 3);
-            }
-        }
         line = trimWhitespace(std::move(line));
         if (line.empty() || line[0] == '#' || line[0] == ';') continue;
 
@@ -315,7 +316,7 @@ SettingsConfig loadConfigUnlocked() {
         cfg.folders[key] = std::move(entry);
     }
 
-    return cfg;
+    return true;
 }
 
 bool saveConfigUnlocked(const SettingsConfig& inputCfg) {
@@ -354,7 +355,11 @@ bool saveConfigUnlocked(const SettingsConfig& inputCfg) {
         writeAppSettingsBody(out, entry.settings);
     }
 
-    return file_utils::writeFileAtomic(SettingsStore::filePath(), out.str());
+    if (!file_utils::writeFileAtomic(SettingsStore::filePath(), out.str())) {
+        app_log::logError("Could not save settings: " + file_utils::utf8FromPath(SettingsStore::filePath()));
+        return false;
+    }
+    return true;
 }
 
 }  // namespace
@@ -367,7 +372,8 @@ AppSettings SettingsStore::loadForFolder(
         const std::filesystem::path& folderPath,
         const std::string& fallbackProfile) {
     const std::lock_guard<std::mutex> lock(settingsIoMutex());
-    const SettingsConfig cfg = loadConfigUnlocked();
+    SettingsConfig cfg;
+    loadConfigUnlocked(cfg);
     const std::string key = normalizeFolderKey(folderPath);
     if (!key.empty()) {
         if (const auto it = cfg.folders.find(key); it != cfg.folders.end()) {
@@ -382,7 +388,8 @@ bool SettingsStore::saveForFolder(
         const AppSettings& settings,
         const std::string& profile) {
     const std::lock_guard<std::mutex> lock(settingsIoMutex());
-    SettingsConfig cfg = loadConfigUnlocked();
+    SettingsConfig cfg;
+    if (!loadConfigUnlocked(cfg)) return false;
     const std::string display = formatFolderDisplayPath(folderPath);
     const std::string key = normalizeFolderKeyFromString(display);
     if (key.empty()) {
@@ -408,13 +415,15 @@ bool SettingsStore::saveForFolder(
 
 int SettingsStore::loadAudioHoverVolume() {
     const std::lock_guard<std::mutex> lock(settingsIoMutex());
-    const SettingsConfig cfg = loadConfigUnlocked();
+    SettingsConfig cfg;
+    loadConfigUnlocked(cfg);
     return std::clamp(cfg.audioHoverVolume, 0, 100);
 }
 
 bool SettingsStore::saveAudioHoverVolume(const int volumePercent) {
     const std::lock_guard<std::mutex> lock(settingsIoMutex());
-    SettingsConfig cfg = loadConfigUnlocked();
+    SettingsConfig cfg;
+    if (!loadConfigUnlocked(cfg)) return false;
     cfg.audioHoverVolume = std::clamp(volumePercent, 0, 100);
     return saveConfigUnlocked(cfg);
 }

@@ -30,10 +30,10 @@
 - **In-process video & audio hover previews** — hover over any video tile for silent 24 fps in-process playback, or hover over any audio tile for live audio playback (`waveOut`) synced with flowing 30 fps neon FFT waveforms (up to 16 discrete channels) — powered by statically linked FFmpeg (`libav*`) with zero child processes.
 
 ### Handy File Utilities
-- **Visual Similarity & lower-res cleanup** — `Tools → Find visually similar` clusters resized copies, format duplicates, and near-identical images using multi-threaded 128-bit perceptual dHash into a grouped review view with one-click Recycle Bin cleanup of lower-resolution copies.
+- **Visual Similarity & lower-res cleanup** — `Tools → Find visually similar` clusters resized copies, format duplicates, and near-identical images using multi-threaded 128-bit perceptual dHash into a grouped review view with one-click Recycle Bin cleanup of lower-resolution copies. A copy is only cleaned up if it directly matches an image that is kept.
 - **Exact Duplicate finder** — multi-core size-grouped SHA-256 checksum scan with batched Recycle Bin cleanup (keeping the oldest copy).
 - **Favorites & batch Move** — press `Space` to favorite (`~/.epsydo/favorites.txt`), `[` / `]` to jump between favorites, and `M` to move the current folder's favorites in insertion order while preserving original timestamps.
-- **Inline file actions & live Metadata viewer** — themed Vulkan modals for Rename (`F2`), Delete to Recycle Bin (`D` / `Del`), and New Folder, plus a dark-mode-aware **Image Info / Metadata viewer (`I`)** displaying file details, PNG text/AI chunks (`tEXt`, `zTXt`, `iTXt`, `eXIf`), JPEG/WebP EXIF/GPS/XMP/`UserComment`, GIF comments, and BMP headers, updating live as you browse.
+- **Inline file actions & live Metadata viewer** — themed Vulkan modals for Rename (`F2`), Delete to Recycle Bin (`D` / `Del`; never deletes for good where there is no Recycle Bin, and deletes a link rather than its target), and New Folder, plus a dark-mode-aware **Image Info / Metadata viewer (`I`)** displaying file details, PNG text/AI chunks (`tEXt`, `zTXt`, `iTXt`, `eXIf`), JPEG/WebP EXIF/GPS/XMP/`UserComment`, GIF comments, and BMP headers, updating live as you browse.
 - **Single standalone executable** — built-in `install` and `uninstall` commands with PATH and Windows Explorer integration.
 
 ---
@@ -189,3 +189,5 @@ The compiled executable is written to `build\Release\epsydo.exe`.
 ```
 
 `build.sh` stages the source to `%LOCALAPPDATA%\epsydo-build`, reads `VCPKG_ROOT` from your WSL2 or Windows environment, builds with Windows `cmake.exe`, and copies `epsydo.exe` to the repository root.
+
+`./build.sh --test` builds and runs the data-safety tests (deleting, favorites, settings, PATH and similar-image cleanup). They use a temporary profile, but each run leaves a few tiny `epsydo-test-*` items in your Recycle Bin.

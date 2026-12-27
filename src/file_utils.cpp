@@ -5,8 +5,12 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <fstream>
+#include <iterator>
+#include <thread>
+#include <utility>
 
 namespace file_utils {
 namespace {
@@ -96,6 +100,70 @@ MediaKind classifyPath(const std::filesystem::path& p) {
     if (isAudioLowerExt(ext)) return MediaKind::Audio;
     if (isPdfLowerExt(ext)) return MediaKind::Pdf;
     return MediaKind::Unknown;
+}
+
+std::filesystem::path resolveFullPath(const std::filesystem::path& p) {
+    std::error_code ec;
+    std::filesystem::path full = std::filesystem::weakly_canonical(p, ec);
+    if (!ec && !full.empty()) return full;
+    ec.clear();
+    full = std::filesystem::absolute(p, ec);
+    if (!ec && !full.empty()) return full.lexically_normal();
+    return p.lexically_normal();
+}
+
+std::filesystem::path resolveFullPathKeepLink(const std::filesystem::path& p) {
+    if (p.empty()) return {};
+    std::error_code ec;
+    std::filesystem::path full = std::filesystem::absolute(p, ec);
+    full = (ec || full.empty()) ? p.lexically_normal() : full.lexically_normal();
+    if (full.filename().empty() && full.has_relative_path()) {
+        full = full.parent_path();  // Drop a trailing slash: "link/" means the target, "link" the link.
+    }
+    if (!isLinkPath(full)) return resolveFullPath(p);
+    return resolveFullPath(full.parent_path()) / full.filename();
+}
+
+bool isLinkPath(const std::filesystem::path& p) {
+    std::error_code ec;
+    const std::filesystem::file_type type = std::filesystem::symlink_status(p, ec).type();
+#ifdef _MSC_VER
+    if (type == std::filesystem::file_type::junction) return true;
+#endif
+    return type == std::filesystem::file_type::symlink;
+}
+
+bool pathEntryExists(const std::filesystem::path& p) {
+    std::error_code ec;
+    return std::filesystem::symlink_status(p, ec).type() != std::filesystem::file_type::not_found;
+}
+
+ReadFileStatus readTextFile(const std::filesystem::path& p, std::string& out) {
+    out.clear();
+    constexpr int kAttempts = 4;
+    for (int attempt = 0; attempt < kAttempts; attempt++) {
+        if (attempt > 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        }
+        if (!pathEntryExists(p)) return ReadFileStatus::Missing;
+
+        std::ifstream in(p, std::ios::binary);
+        if (!in) continue;
+        std::string bytes{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+        if (in.bad()) continue;
+
+        // A short read must not pass for the whole file.
+        std::error_code ec;
+        const auto size = std::filesystem::file_size(p, ec);
+        if (ec || size != bytes.size()) continue;
+
+        if (bytes.starts_with("\xEF\xBB\xBF")) {
+            bytes.erase(0, 3);
+        }
+        out = std::move(bytes);
+        return ReadFileStatus::Ok;
+    }
+    return ReadFileStatus::Failed;
 }
 
 std::filesystem::path makeUniqueTempPath(const std::filesystem::path& targetPath) {

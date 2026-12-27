@@ -1,6 +1,8 @@
 #include "viewer_app.h"
+#include "file_utils.h"
 #include "metadata.h"
 #include "progress_task.h"
+#include "similar_images.h"
 
 #include <GLFW/glfw3.h>
 
@@ -18,6 +20,19 @@
 #include <unordered_set>
 #include <utility>
 #include <vector>
+
+namespace {
+
+// Images to compare when looking for copies. Links are left out: a link always matches the file it points
+// to, and "keeping" the link while recycling the real file would lose the image.
+std::vector<std::filesystem::path> withoutLinks(std::vector<std::filesystem::path> files) {
+    std::erase_if(files, [](const std::filesystem::path& p) { return file_utils::isLinkPath(p); });
+    return files;
+}
+
+constexpr const char* NO_RECYCLE_BIN_TEXT = "The Recycle Bin isn't available here, so nothing was deleted.";
+
+}  // namespace
 
 void ViewerApp::deleteCurrentImage() {
     if (transferInProgress) return;
@@ -47,9 +62,14 @@ bool ViewerApp::confirmAndRecyclePath(
     }
 
     std::string err;
-    if (!platform::recycleFileToTrash(activeWindow(), target, err)) {
+    const platform::RecycleOutcome outcome = platform::recycleFileToTrash(activeWindow(), target, err);
+    if (outcome != platform::RecycleOutcome::Recycled) {
         log(err);
-        showToast("Delete Failed", "Could not delete " + outItemName, ModalTone::Danger, 3000);
+        if (outcome == platform::RecycleOutcome::NoRecycleBin) {
+            showToast("Not Deleted", NO_RECYCLE_BIN_TEXT, ModalTone::Warning, 4500);
+        } else {
+            showToast("Delete Failed", "Could not delete " + outItemName, ModalTone::Danger, 3000);
+        }
         return false;
     }
 
@@ -120,15 +140,16 @@ void ViewerApp::renameCurrentFile() {
         return;
     }
 
-    const std::filesystem::path resolvedNew = resolveFullPath(newPath);
+    const std::filesystem::path resolvedNew = resolveFullPathKeepLink(newPath);
     if (!isDir) {
         favorites.rename(target, resolvedNew);
         invalidateFavoritesCache();
         for (auto& p : similarGroupedPaths) {
             if (pathsEqual(p, target)) p = resolvedNew;
         }
-        for (auto& p : similarLowerResPaths) {
-            if (pathsEqual(p, target)) p = resolvedNew;
+        for (auto& item : similarLowerRes) {
+            if (pathsEqual(item.path, target)) item.path = resolvedNew;
+            if (pathsEqual(item.keptPath, target)) item.keptPath = resolvedNew;
         }
     }
     if (!isDir && FolderIndex::isSupportedImageExtension(target) && FolderIndex::isSupportedImageExtension(resolvedNew)) {
@@ -428,7 +449,7 @@ void ViewerApp::moveFavorites() {
 void ViewerApp::checkForDuplicates() {
     if (transferInProgress || showingEmptyMessage) return;
 
-    const std::vector<std::filesystem::path> files = folderIndex.allFiles();
+    const std::vector<std::filesystem::path> files = withoutLinks(folderIndex.allFiles());
     log("Check for Duplicates started (images=" + std::to_string(files.size()) + ")");
     if (files.size() < 2) {
         showConfirmModal(ModalTone::Info, "Check for Duplicates",
@@ -609,7 +630,7 @@ void ViewerApp::checkForDuplicates() {
     struct RecycledEvent {
         std::filesystem::path path;
         std::filesystem::path keptPath;
-        bool ok = false;
+        platform::RecycleOutcome outcome = platform::RecycleOutcome::Failed;
         std::string error;
     };
 
@@ -627,6 +648,7 @@ void ViewerApp::checkForDuplicates() {
     size_t delProcessed = 0;
     int deletedCount = 0;
     int failedCount = 0;
+    bool noRecycleBin = false;
     size_t lastDelDisp = 0;
     bool pendingThumbRender = false;
     auto lastThumbRenderTime = std::chrono::steady_clock::now();
@@ -651,9 +673,9 @@ void ViewerApp::checkForDuplicates() {
                     delStarted.fetch_add(1, std::memory_order_relaxed);
                 };
                 cb.onItemFinished = [&](const size_t idx, const std::filesystem::path& path,
-                                        const bool ok, const std::string& err) {
+                                        const platform::RecycleOutcome outcome, const std::string& err) {
                     const std::lock_guard<std::mutex> lock(delMutex);
-                    delEvents.push_back({path, duplicates[idx].keptPath, ok, err});
+                    delEvents.push_back({path, duplicates[idx].keptPath, outcome, err});
                 };
                 platform::recycleFilesToTrash(nullptr, dupPaths, cb);
             },
@@ -670,8 +692,9 @@ void ViewerApp::checkForDuplicates() {
                 succeededPaths.reserve(batch.size());
                 for (const RecycledEvent& ev : batch) {
                     delProcessed++;
-                    if (!ev.ok) {
+                    if (ev.outcome != platform::RecycleOutcome::Recycled) {
                         failedCount++;
+                        noRecycleBin = noRecycleBin || ev.outcome == platform::RecycleOutcome::NoRecycleBin;
                         log(ev.error);
                         continue;
                     }
@@ -762,6 +785,8 @@ void ViewerApp::checkForDuplicates() {
                 (failedCount > 0 ? (" (" + std::to_string(failedCount) + " failed)") : "");
         showToast("Duplicates Removed", msg,
                 failedCount > 0 ? ModalTone::Warning : ModalTone::Positive, 2800);
+    } else if (noRecycleBin) {
+        showToast("Not Deleted", NO_RECYCLE_BIN_TEXT, ModalTone::Warning, 4500);
     } else if (failedCount > 0) {
         showToast("Delete Failed", "Could not remove " + std::to_string(failedCount) + " duplicate(s).",
                 ModalTone::Danger, 3000);
@@ -775,7 +800,7 @@ void ViewerApp::checkForDuplicates() {
 void ViewerApp::checkForSimilarImages() {
     if (transferInProgress || showingEmptyMessage) return;
 
-    const std::vector<std::filesystem::path> files = folderIndex.allFiles();
+    const std::vector<std::filesystem::path> files = withoutLinks(folderIndex.allFiles());
     log("Find Visually Similar started (images=" + std::to_string(files.size()) + ")");
     if (files.size() < 2) {
         showConfirmModal(ModalTone::Info, "Find Visually Similar",
@@ -792,17 +817,7 @@ void ViewerApp::checkForSimilarImages() {
         return;
     }
 
-    struct VisualMeta {
-        std::filesystem::path path;
-        PerceptualHash hash;
-        int origW = 0;
-        int origH = 0;
-        float aspect = 1.0f;
-        uint64_t fileSize = 0;
-        uint64_t lastWriteTime = UINT64_MAX;
-    };
-
-    std::vector<VisualMeta> metas(files.size());
+    std::vector<SimilarCandidate> metas(files.size());
     std::mutex scanMutex;
     std::string scanFilename;
     std::atomic<size_t> nextIdx{0};
@@ -839,8 +854,7 @@ void ViewerApp::checkForSimilarImages() {
                                     scanFilename = utf8FromPath(p.filename());
                                 }
 
-                                VisualMeta vm;
-                                vm.path = p;
+                                SimilarCandidate vm;
                                 const platform::FileTimes ft = platform::queryFileTimes(p);
                                 if (ft.valid) {
                                     vm.fileSize = ft.sizeBytes;
@@ -848,9 +862,8 @@ void ViewerApp::checkForSimilarImages() {
                                 }
                                 int pw = 0, ph = 0, pch = 0;
                                 if (probeImageDimensions(p, pw, ph, pch) && pw > 0 && ph > 0) {
-                                    vm.origW = pw;
-                                    vm.origH = ph;
-                                    vm.aspect = static_cast<float>(pw) / static_cast<float>(ph);
+                                    vm.width = pw;
+                                    vm.height = ph;
                                 }
 
                                 // Fast path: reuse cached thumbnail PNG from ~/.epsydo/thumbs/ when fresh!
@@ -866,18 +879,16 @@ void ViewerApp::checkForSimilarImages() {
                                 }
                                 if (img.pixels == nullptr) {
                                     img = decodeImageFile(p);
-                                    if (img.pixels != nullptr && vm.origW == 0 && img.width > 0 && img.height > 0) {
-                                        vm.origW = img.width;
-                                        vm.origH = img.height;
-                                        vm.aspect = static_cast<float>(img.width) / static_cast<float>(img.height);
+                                    if (img.pixels != nullptr && vm.width == 0 && img.width > 0 && img.height > 0) {
+                                        vm.width = img.width;
+                                        vm.height = img.height;
                                     }
                                 }
                                 if (img.pixels != nullptr && img.width >= 4 && img.height >= 4) {
                                     vm.hash = computePerceptualDHash(img.pixels, img.width, img.height);
-                                    if (vm.origW == 0) {
-                                        vm.origW = img.width;
-                                        vm.origH = img.height;
-                                        vm.aspect = static_cast<float>(img.width) / static_cast<float>(img.height);
+                                    if (vm.width == 0) {
+                                        vm.width = img.width;
+                                        vm.height = img.height;
                                     }
                                 }
                                 metas[i] = std::move(vm);
@@ -920,68 +931,18 @@ void ViewerApp::checkForSimilarImages() {
         return;
     }
 
-    // Union-Find clustering across 128-bit dual perceptual dHash (distance <= 14 & compatible aspect ratio).
-    const size_t n = metas.size();
-    std::vector<size_t> parent(n);
-    for (size_t i = 0; i < n; i++) parent[i] = i;
-    auto findRoot = [&](size_t x) {
-        while (parent[x] != x) {
-            parent[x] = parent[parent[x]];
-            x = parent[x];
-        }
-        return x;
-    };
-    auto unite = [&](size_t a, size_t b) {
-        a = findRoot(a);
-        b = findRoot(b);
-        if (a != b) parent[b] = a;
-    };
-
-    constexpr int MAX_DHASH_DIST = 14;  // Out of 128 bits (~89%+ structural similarity)
-    for (size_t i = 0; i < n; i++) {
-        if (!metas[i].hash.valid) continue;
-        for (size_t j = i + 1; j < n; j++) {
-            if (!metas[j].hash.valid) continue;
-            const float arRatio = std::max(metas[i].aspect, metas[j].aspect) /
-                                  std::max(0.01f, std::min(metas[i].aspect, metas[j].aspect));
-            if (arRatio > 1.25f) continue;
-            if (perceptualHashDistance(metas[i].hash, metas[j].hash) <= MAX_DHASH_DIST) {
-                unite(i, j);
-            }
-        }
-    }
-
-    std::unordered_map<size_t, std::vector<size_t>> clusters;
-    for (size_t i = 0; i < n; i++) {
-        if (!metas[i].hash.valid) continue;
-        clusters[findRoot(i)].push_back(i);
-    }
-
+    const std::vector<SimilarGroup> groups = groupSimilarImages(metas);
+    const size_t groupCount = groups.size();
     std::vector<std::filesystem::path> grouped;
-    std::vector<std::filesystem::path> lowerRes;
-    size_t groupCount = 0;
+    std::vector<SimilarLowerRes> lowerRes;
     uint64_t lowerBytes = 0;
-
-    for (auto& [root, members] : clusters) {
-        if (members.size() < 2) continue;
-        groupCount++;
-        // Rank best copy first: highest pixel count, then largest file size, then oldest timestamp.
-        std::sort(members.begin(), members.end(), [&](const size_t a, const size_t b) {
-            const uint64_t pxA = static_cast<uint64_t>(std::max(0, metas[a].origW)) *
-                                 static_cast<uint64_t>(std::max(0, metas[a].origH));
-            const uint64_t pxB = static_cast<uint64_t>(std::max(0, metas[b].origW)) *
-                                 static_cast<uint64_t>(std::max(0, metas[b].origH));
-            if (pxA != pxB) return pxA > pxB;
-            if (metas[a].fileSize != metas[b].fileSize) return metas[a].fileSize > metas[b].fileSize;
-            return metas[a].lastWriteTime < metas[b].lastWriteTime;
-        });
-        for (size_t k = 0; k < members.size(); k++) {
-            const VisualMeta& vm = metas[members[k]];
-            grouped.push_back(vm.path);
-            if (k > 0) {
-                lowerRes.push_back(vm.path);
-                lowerBytes += vm.fileSize;
-            }
+    for (const SimilarGroup& group : groups) {
+        for (const size_t idx : group.members) {
+            grouped.push_back(files[idx]);
+        }
+        for (const SimilarGroup::Redundant& item : group.redundant) {
+            lowerRes.push_back({files[item.index], files[item.keptIndex]});
+            lowerBytes += metas[item.index].fileSize;
         }
     }
 
@@ -1005,7 +966,7 @@ void ViewerApp::checkForSimilarImages() {
 
     similarReviewActive = true;
     similarGroupedPaths = std::move(grouped);
-    similarLowerResPaths = std::move(lowerRes);
+    similarLowerRes = std::move(lowerRes);
     similarGroupCount = groupCount;
     if (!thumbnailMode) {
         enterThumbnailMode();
@@ -1017,29 +978,34 @@ void ViewerApp::checkForSimilarImages() {
 }
 
 void ViewerApp::recycleSimilarLowerRes() {
-    if (!similarReviewActive || similarLowerResPaths.empty() || transferInProgress) return;
+    if (!similarReviewActive || similarLowerRes.empty() || transferInProgress) return;
 
     std::vector<std::filesystem::path> targets;
     uint64_t totalBytes = 0;
-    std::error_code ec;
-    for (const auto& p : similarLowerResPaths) {
-        if (std::filesystem::exists(p, ec) && !ec) {
-            targets.push_back(p);
-            const auto ft = platform::queryFileTimes(p);
-            if (ft.valid) totalBytes += ft.sizeBytes;
+    size_t skippedNoKeptCopy = 0;
+    for (const SimilarLowerRes& item : similarLowerRes) {
+        const platform::FileTimes ft = platform::queryFileTimes(item.path);
+        if (!ft.valid) continue;
+        // The better copy may have been deleted or moved during the review. Then this one is worth keeping.
+        if (!platform::queryFileTimes(item.keptPath).valid) {
+            skippedNoKeptCopy++;
+            continue;
         }
-        ec.clear();
+        targets.push_back(item.path);
+        totalBytes += ft.sizeBytes;
     }
     if (targets.empty()) {
         showConfirmModal(ModalTone::Info, "Similar Cleanup",
-                "All lower-resolution copies have already been removed.", "OK", "");
+                skippedNoKeptCopy > 0
+                        ? "Nothing to clean up. The better copies are gone, so the remaining ones were kept."
+                        : "All lower-resolution copies have already been removed.", "OK", "");
         return;
     }
 
     const std::string prompt =
             "Send " + std::to_string(targets.size()) +
             (targets.size() == 1 ? " lower-resolution copy (" : " lower-resolution copies (") +
-            formatBytes(totalBytes) + ") to the Recycle Bin? The highest-resolution copy in each group will be kept.";
+            formatBytes(totalBytes) + ") to the Recycle Bin? The best copy of each will be kept.";
     if (!showConfirmModal(ModalTone::Danger, "Recycle Lower-Res Copies?", prompt, "Recycle", "Cancel")) {
         return;
     }
@@ -1047,6 +1013,7 @@ void ViewerApp::recycleSimilarLowerRes() {
     std::mutex delMutex;
     std::vector<std::filesystem::path> succeeded;
     int failedCount = 0;
+    bool noRecycleBin = false;
     std::atomic<size_t> delStarted{0};
     std::string delName;
     size_t lastDisp = 0;
@@ -1070,10 +1037,16 @@ void ViewerApp::recycleSimilarLowerRes() {
                     }
                     delStarted.fetch_add(1, std::memory_order_relaxed);
                 };
-                cb.onItemFinished = [&](const size_t, const std::filesystem::path& path, const bool ok, const std::string&) {
+                cb.onItemFinished = [&](const size_t, const std::filesystem::path& path,
+                                        const platform::RecycleOutcome outcome, const std::string& err) {
                     const std::lock_guard<std::mutex> lock(delMutex);
-                    if (ok) succeeded.push_back(path);
-                    else failedCount++;
+                    if (outcome == platform::RecycleOutcome::Recycled) {
+                        succeeded.push_back(path);
+                        return;
+                    }
+                    failedCount++;
+                    noRecycleBin = noRecycleBin || outcome == platform::RecycleOutcome::NoRecycleBin;
+                    log(err);
                 };
                 platform::recycleFilesToTrash(nullptr, targets, cb);
             },
@@ -1112,6 +1085,8 @@ void ViewerApp::recycleSimilarLowerRes() {
                 std::to_string(succeeded.size()) +
                 (succeeded.size() == 1 ? " image moved to Recycle Bin" : " images moved to Recycle Bin"),
                 failedCount > 0 ? ModalTone::Warning : ModalTone::Positive, 2800);
+    } else if (noRecycleBin) {
+        showToast("Not Deleted", NO_RECYCLE_BIN_TEXT, ModalTone::Warning, 4500);
     } else if (failedCount > 0) {
         showToast("Recycle Failed", "Could not recycle " + std::to_string(failedCount) + " image(s).",
                 ModalTone::Danger, 3000);

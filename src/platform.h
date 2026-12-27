@@ -295,10 +295,16 @@ RgbaBitmap extractNavNodeIconRgba(const NavNode& node, int iconPx);
 std::optional<std::filesystem::path> pickFolderDialog(
         GLFWwindow* ownerWindow, const std::string& title, const std::string& okButtonLabel);
 
+enum class RecycleOutcome {
+    Recycled,      // In the Recycle Bin, already gone, or deleted after the user agreed to a Windows warning.
+    NoRecycleBin,  // Windows would have deleted it for good, so it was left alone.
+    Failed,
+};
+
 struct BatchRecycleCallbacks {
     const std::atomic<bool>* cancelRequested = nullptr;
     std::function<void(size_t index, const std::filesystem::path& path)> onItemStarting;
-    std::function<void(size_t index, const std::filesystem::path& path, bool succeeded, const std::string& error)> onItemFinished;
+    std::function<void(size_t index, const std::filesystem::path& path, RecycleOutcome outcome, const std::string& error)> onItemFinished;
 };
 
 MoveFileOutcome moveFilePreservingTimestamps(
@@ -307,7 +313,10 @@ MoveFileOutcome moveFilePreservingTimestamps(
         std::filesystem::path& finalDest,
         std::string& errorOut,
         MoveProgressCallbacks* progress = nullptr);
-bool recycleFileToTrash(GLFWwindow* ownerWindow, const std::filesystem::path& filePath, std::string& errorOut);
+// Both send items to the Recycle Bin and never delete for good without Windows asking the user first.
+// A symlink or junction is recycled itself; what it points to is not touched.
+RecycleOutcome recycleFileToTrash(
+        GLFWwindow* ownerWindow, const std::filesystem::path& filePath, std::string& errorOut);
 void recycleFilesToTrash(
         GLFWwindow* ownerWindow,
         const std::vector<std::filesystem::path>& filePaths,

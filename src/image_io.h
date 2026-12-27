@@ -72,10 +72,11 @@ struct LoadedImage {
     void release();
 };
 
-// Path conversion helpers (utf8FromPath forwards to file_utils::utf8FromPath).
+// Path conversion helpers (all but pathFromUtf8 forward to file_utils).
 std::filesystem::path pathFromUtf8(const std::string& utf8);
 std::string utf8FromPath(const std::filesystem::path& path);
 std::filesystem::path resolveFullPath(const std::filesystem::path& filePath);
+std::filesystem::path resolveFullPathKeepLink(const std::filesystem::path& filePath);
 
 // Decodes any supported image file (stb_image formats + WebP, with EXIF auto-orientation)
 // into tightly packed 4-channel RGBA8 pixels. When decodeAnimation is true, also decodes

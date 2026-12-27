@@ -55,18 +55,8 @@ bool naturalLessUtf8(const std::string_view a, const std::string_view b) {
     return a < b;
 }
 
-std::filesystem::path normalizePath(const std::filesystem::path& filePath) {
-    std::error_code ec;
-    std::filesystem::path normalized = std::filesystem::weakly_canonical(filePath, ec);
-    if (!ec && !normalized.empty()) return normalized;
-    ec.clear();
-    normalized = std::filesystem::absolute(filePath, ec);
-    if (!ec && !normalized.empty()) return normalized.lexically_normal();
-    return filePath.lexically_normal();
-}
-
 std::filesystem::path normalizeDirectoryPath(const std::filesystem::path& dirPath) {
-    std::filesystem::path normalized = normalizePath(dirPath);
+    std::filesystem::path normalized = file_utils::resolveFullPath(dirPath);
     // Strip trailing empty filename component caused by a trailing slash (e.g. "../contrib/").
     if (normalized.filename().empty() && normalized.has_parent_path() && normalized.parent_path() != normalized) {
         normalized = normalized.parent_path();
@@ -189,7 +179,7 @@ void FolderIndex::setSortOrder(
 }
 
 void FolderIndex::setCurrentFile(const std::filesystem::path& filePath) {
-    const std::filesystem::path normalized = normalizePath(filePath);
+    const std::filesystem::path normalized = file_utils::resolveFullPathKeepLink(filePath);
     const std::filesystem::path dir = normalizeDirectoryPath(normalized.parent_path());
 
     {
@@ -545,8 +535,8 @@ bool FolderIndex::renameFile(const std::filesystem::path& oldPath, const std::fi
     readyCv_.wait(lock, [this]() { return ready_ || stopping_; });
     if (stopping_ || entries_.empty() || directory_.empty()) return false;
 
-    const std::filesystem::path normOld = normalizePath(oldPath);
-    const std::filesystem::path normNew = normalizePath(newPath);
+    const std::filesystem::path normOld = file_utils::resolveFullPathKeepLink(oldPath);
+    const std::filesystem::path normNew = file_utils::resolveFullPathKeepLink(newPath);
     const std::filesystem::path oldDir = normalizeDirectoryPath(normOld.parent_path());
     if (!sameDirectory(directory_, oldDir)) return false;
 

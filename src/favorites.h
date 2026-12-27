@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -13,10 +14,12 @@ public:
 
     void load();
     void reloadIfChanged();
-    bool save() const;
+    // Refuses to write (returns false) while the last load failed, so unread favorites are never overwritten.
+    bool save();
 
     bool contains(const std::filesystem::path& path) const;
-    bool toggle(const std::filesystem::path& path);
+    // Returns the new state, or nullopt if nothing changed because favorites could not be read.
+    std::optional<bool> toggle(const std::filesystem::path& path);
     bool remove(const std::filesystem::path& path);
     size_t removeBatch(const std::vector<std::filesystem::path>& paths);
     bool rename(const std::filesystem::path& oldPath, const std::filesystem::path& newPath);
@@ -29,4 +32,5 @@ private:
     std::unordered_set<std::string> lookup_;
     std::filesystem::file_time_type lastWriteTime_{};
     bool hasLastWriteTime_ = false;
+    bool loadFailed_ = false;
 };

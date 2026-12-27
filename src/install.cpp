@@ -106,23 +106,27 @@ bool regSetEmptyNone(HKEY root, const std::wstring& subKey, const wchar_t* value
     return status == ERROR_SUCCESS;
 }
 
-bool regReadString(HKEY root, const std::wstring& subKey, const wchar_t* valueName, std::wstring& outValue) {
+// Returns ERROR_SUCCESS, ERROR_FILE_NOT_FOUND if the key or value does not exist, or another error if the
+// value may be there but could not be read as text.
+LSTATUS regQueryString(HKEY root, const std::wstring& subKey, const wchar_t* valueName, std::wstring& outValue) {
     platform::win32_internal::UniqueRegKey key;
-    if (RegOpenKeyExW(root, subKey.c_str(), 0, KEY_READ, key.put()) != ERROR_SUCCESS) {
-        return false;
-    }
+    LSTATUS status = RegOpenKeyExW(root, subKey.c_str(), 0, KEY_READ, key.put());
+    if (status != ERROR_SUCCESS) return status;
     DWORD type = 0;
     DWORD bytes = 0;
-    LONG status = RegQueryValueExW(key.get(), valueName, nullptr, &type, nullptr, &bytes);
-    if (status != ERROR_SUCCESS || (type != REG_SZ && type != REG_EXPAND_SZ)) {
-        return false;
-    }
+    status = RegQueryValueExW(key.get(), valueName, nullptr, &type, nullptr, &bytes);
+    if (status != ERROR_SUCCESS) return status;
+    if (type != REG_SZ && type != REG_EXPAND_SZ) return ERROR_INVALID_DATATYPE;
     std::wstring buf(bytes / sizeof(wchar_t) + 1, L'\0');
     status = RegQueryValueExW(key.get(), valueName, nullptr, &type, reinterpret_cast<BYTE*>(buf.data()), &bytes);
-    if (status != ERROR_SUCCESS) return false;
+    if (status != ERROR_SUCCESS) return status;
     while (!buf.empty() && buf.back() == L'\0') buf.pop_back();
     outValue = std::move(buf);
-    return true;
+    return ERROR_SUCCESS;
+}
+
+bool regReadString(HKEY root, const std::wstring& subKey, const wchar_t* valueName, std::wstring& outValue) {
+    return regQueryString(root, subKey, valueName, outValue) == ERROR_SUCCESS;
 }
 
 void regDeleteTreeQuiet(HKEY root, const std::wstring& subKey) {
@@ -139,7 +143,10 @@ void regDeleteValueQuiet(HKEY root, const std::wstring& subKey, const wchar_t* v
 bool ensureInUserPath(const std::filesystem::path& binDir, bool& addedNew) {
     addedNew = false;
     std::wstring currentPath;
-    regReadString(HKEY_CURRENT_USER, L"Environment", L"Path", currentPath);
+    const LSTATUS readStatus = regQueryString(HKEY_CURRENT_USER, L"Environment", L"Path", currentPath);
+    if (readStatus != ERROR_SUCCESS && readStatus != ERROR_FILE_NOT_FOUND) {
+        return false;  // There may be a PATH we could not read. Writing now would replace it with only ours.
+    }
 
     const std::wstring targetNorm = normalizeDirForPathCompare(binDir.wstring());
     std::vector<std::wstring> kept;
@@ -446,7 +453,7 @@ InstallResult runInstall() {
 
     bool addedToPath = false;
     if (!ensureInUserPath(binDir, addedToPath)) {
-        result.summary = "Installed exe, but failed to update user PATH in HKCU\\Environment.";
+        result.summary = "Installed exe, but could not read or update your user PATH, so it was left unchanged.";
         return result;
     }
     out << (addedToPath ? "Added to user PATH: " : "Already in user PATH: ") << utf8FromPath(binDir) << "\n";

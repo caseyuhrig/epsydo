@@ -1,4 +1,5 @@
 #include "../platform.h"
+#include "../file_utils.h"
 #include "../image_io.h"
 #include "win32_internal.h"
 #include "win32_raii.h"
@@ -136,6 +137,14 @@ std::wstring normalizeWinPathKey(std::wstring s) {
     return s;
 }
 
+std::string recycleErrorText(const RecycleOutcome outcome, const std::filesystem::path& path) {
+    if (outcome == RecycleOutcome::Recycled) return {};
+    if (outcome == RecycleOutcome::NoRecycleBin) {
+        return "Not deleted, because the Recycle Bin is not available for: " + utf8FromPath(path);
+    }
+    return "Could not move to Recycle Bin: " + utf8FromPath(path);
+}
+
 class RecycleProgressSink final : public IFileOperationProgressSink {
 public:
     RecycleProgressSink(
@@ -189,8 +198,14 @@ public:
         return isCancelled() ? E_ABORT : S_OK;
     }
 
-    IFACEMETHODIMP PreDeleteItem(DWORD, IShellItem* psiItem) override {
+    IFACEMETHODIMP PreDeleteItem(const DWORD flags, IShellItem* psiItem) override {
         if (isCancelled()) return E_ABORT;
+        if ((flags & TSF_DELETE_RECYCLE_IF_POSSIBLE) == 0) {
+            // Windows clears this flag when the item can't be recycled and would be deleted for good.
+            // Returning an error stops this item and everything queued after it.
+            blockedPermanentDelete_ = true;
+            return E_ABORT;
+        }
         const size_t idx = resolveIndex(psiItem);
         if (idx < originalPaths_.size() && callbacks_.onItemStarting) {
             callbacks_.onItemStarting(idx, originalPaths_[idx]);
@@ -198,35 +213,33 @@ public:
         return S_OK;
     }
 
-    IFACEMETHODIMP PostDeleteItem(
-            DWORD, IShellItem* psiItem, const HRESULT hrDelete, IShellItem* psiNewlyCreated) override {
+    IFACEMETHODIMP PostDeleteItem(DWORD, IShellItem* psiItem, const HRESULT hrDelete, IShellItem*) override {
         const size_t idx = resolveIndex(psiItem);
         if (idx < originalPaths_.size() && !reported_[idx]) {
             reported_[idx] = 1;
-            bool ok = false;
-            if (SUCCEEDED(hrDelete)) {
-                if (psiNewlyCreated != nullptr) {
-                    ok = true;
-                } else {
-                    std::error_code ec;
-                    ok = !std::filesystem::exists(resolvedPaths_[idx], ec);
-                }
-            }
+            const RecycleOutcome outcome =
+                    SUCCEEDED(hrDelete) ? outcomeFor(resolvedPaths_[idx]) : failureOutcome();
             if (callbacks_.onItemFinished) {
-                std::string err;
-                if (!ok) {
-                    err = "Could not move file to Recycle Bin: " + utf8FromPath(resolvedPaths_[idx]);
-                }
-                callbacks_.onItemFinished(idx, originalPaths_[idx], ok, err);
+                callbacks_.onItemFinished(
+                        idx, originalPaths_[idx], outcome, recycleErrorText(outcome, resolvedPaths_[idx]));
             }
         }
         return isCancelled() ? E_ABORT : S_OK;
+    }
+
+    // What happened to an item, judged by whether it is still there.
+    RecycleOutcome outcomeFor(const std::filesystem::path& path) const {
+        return file_utils::pathEntryExists(path) ? failureOutcome() : RecycleOutcome::Recycled;
     }
 
 private:
     bool isCancelled() const {
         return callbacks_.cancelRequested != nullptr &&
                callbacks_.cancelRequested->load(std::memory_order_relaxed);
+    }
+
+    RecycleOutcome failureOutcome() const {
+        return blockedPermanentDelete_ ? RecycleOutcome::NoRecycleBin : RecycleOutcome::Failed;
     }
 
     size_t resolveIndex(IShellItem* psiItem) const {
@@ -243,6 +256,7 @@ private:
     }
 
     std::atomic<long> refCount_{1};
+    bool blockedPermanentDelete_ = false;
     const std::vector<std::filesystem::path>& originalPaths_;
     const std::vector<std::filesystem::path>& resolvedPaths_;
     const std::unordered_map<std::wstring, size_t>& pathToIndex_;
@@ -463,48 +477,18 @@ MoveFileOutcome moveFilePreservingTimestamps(
     return MoveFileOutcome::Moved;
 }
 
-bool recycleFileToTrash(GLFWwindow* ownerWindow, const std::filesystem::path& filePath, std::string& errorOut) {
-    if (filePath.empty()) return false;
-    const std::filesystem::path full = resolveFullPath(filePath);
-    std::error_code ec;
-    if (!std::filesystem::exists(full, ec) || ec) {
-        return true;
-    }
-
-    ScopedComSta com;
-    if (!com.ok()) {
-        errorOut = "CoInitializeEx failed while recycling file";
-        return false;
-    }
-
-    bool recycled = false;
-    ComPtr<IFileOperation> op;
-    HRESULT hr = CoCreateInstance(CLSID_FileOperation, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&op));
-    if (SUCCEEDED(hr) && op) {
-        op->SetOwnerWindow(win32_internal::hwndOf(ownerWindow));
-        op->SetOperationFlags(
-                FOF_ALLOWUNDO | FOFX_RECYCLEONDELETE | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI);
-
-        ComPtr<IShellItem> item;
-        hr = SHCreateItemFromParsingName(full.c_str(), nullptr, IID_PPV_ARGS(&item));
-        if (SUCCEEDED(hr) && item) {
-            hr = op->DeleteItem(item.Get(), nullptr);
-            if (SUCCEEDED(hr)) {
-                hr = op->PerformOperations();
-                BOOL aborted = FALSE;
-                op->GetAnyOperationsAborted(&aborted);
-                if (SUCCEEDED(hr) && !aborted) {
-                    std::error_code checkEc;
-                    recycled = !std::filesystem::exists(full, checkEc);
-                }
-            }
-        }
-    }
-
-    if (!recycled) {
-        errorOut = "Could not move file to Recycle Bin: " + utf8FromPath(full);
-    }
-    return recycled;
+RecycleOutcome recycleFileToTrash(
+        GLFWwindow* ownerWindow, const std::filesystem::path& filePath, std::string& errorOut) {
+    RecycleOutcome result = RecycleOutcome::Failed;
+    if (filePath.empty()) return result;
+    BatchRecycleCallbacks callbacks;
+    callbacks.onItemFinished = [&](size_t, const std::filesystem::path&, const RecycleOutcome outcome,
+                                   const std::string& error) {
+        result = outcome;
+        errorOut = error;
+    };
+    recycleFilesToTrash(ownerWindow, {filePath}, callbacks);
+    return result;
 }
 
 void recycleFilesToTrash(
@@ -523,6 +507,7 @@ void recycleFilesToTrash(
     std::vector<uint8_t> reported(total, 0);
     std::unordered_map<std::wstring, size_t> pathToIndex;
     pathToIndex.reserve(total);
+    bool hasDirectory = false;
 
     // Group existing files by parent directory so each folder becomes a single IShellItemArray.
     struct DirGroup {
@@ -534,15 +519,16 @@ void recycleFilesToTrash(
 
     for (size_t i = 0; i < total; i++) {
         if (isCancelled()) return;
-        resolvedPaths[i] = resolveFullPath(filePaths[i]);
-        std::error_code ec;
-        if (resolvedPaths[i].empty() || !std::filesystem::exists(resolvedPaths[i], ec) || ec) {
+        resolvedPaths[i] = resolveFullPathKeepLink(filePaths[i]);
+        if (resolvedPaths[i].empty() || !file_utils::pathEntryExists(resolvedPaths[i])) {
             reported[i] = 1;
             if (callbacks.onItemFinished) {
-                callbacks.onItemFinished(i, filePaths[i], true, {});
+                callbacks.onItemFinished(i, filePaths[i], RecycleOutcome::Recycled, {});
             }
             continue;
         }
+        std::error_code ec;
+        hasDirectory = hasDirectory || std::filesystem::is_directory(resolvedPaths[i], ec);
         pathToIndex[normalizeWinPathKey(resolvedPaths[i].wstring())] = i;
         const std::filesystem::path parent = resolvedPaths[i].parent_path();
         const std::wstring dirKey = normalizeWinPathKey(parent.wstring());
@@ -556,6 +542,9 @@ void recycleFilesToTrash(
 
     if (groups.empty() || isCancelled()) return;
 
+    ComPtr<RecycleProgressSink> sink;
+    sink.Attach(new RecycleProgressSink(filePaths, resolvedPaths, pathToIndex, reported, callbacks));
+
     {
         ScopedComSta com;
         if (!com.ok()) {
@@ -563,7 +552,8 @@ void recycleFilesToTrash(
                 if (!reported[i]) {
                     reported[i] = 1;
                     if (callbacks.onItemFinished) {
-                        callbacks.onItemFinished(i, filePaths[i], false, "CoInitializeEx failed while recycling files");
+                        callbacks.onItemFinished(
+                                i, filePaths[i], RecycleOutcome::Failed, "CoInitializeEx failed while recycling files");
                     }
                 }
             }
@@ -574,11 +564,9 @@ void recycleFilesToTrash(
         if (SUCCEEDED(CoCreateInstance(CLSID_FileOperation, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&op))) && op) {
             op->SetOwnerWindow(win32_internal::hwndOf(ownerWindow));
             op->SetOperationFlags(
-                    FOF_ALLOWUNDO | FOFX_RECYCLEONDELETE | FOF_NOCONFIRMATION |
-                    FOF_SILENT | FOF_NOERRORUI | FOF_NORECURSION);
+                    FOF_ALLOWUNDO | FOFX_RECYCLEONDELETE | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING |
+                    FOF_SILENT | FOF_NOERRORUI | (hasDirectory ? 0 : FOF_NORECURSION));
 
-            ComPtr<RecycleProgressSink> sink;
-            sink.Attach(new RecycleProgressSink(filePaths, resolvedPaths, pathToIndex, reported, callbacks));
             DWORD cookie = 0;
             const bool advised = SUCCEEDED(op->Advise(sink.Get(), &cookie));
 
@@ -661,7 +649,8 @@ void recycleFilesToTrash(
                 }
             }
 
-            if (queuedAny && !isCancelled()) {
+            // The sink is what blocks permanent deletes, so never run without it.
+            if (advised && queuedAny && !isCancelled()) {
                 op->PerformOperations();
             }
 
@@ -676,12 +665,10 @@ void recycleFilesToTrash(
         for (size_t i = 0; i < total; i++) {
             if (!reported[i]) {
                 reported[i] = 1;
-                std::error_code ec;
-                const bool gone = !std::filesystem::exists(resolvedPaths[i], ec);
+                const RecycleOutcome outcome = sink->outcomeFor(resolvedPaths[i]);
                 if (callbacks.onItemFinished) {
                     callbacks.onItemFinished(
-                            i, filePaths[i], gone,
-                            gone ? std::string{} : ("Could not move file to Recycle Bin: " + utf8FromPath(resolvedPaths[i])));
+                            i, filePaths[i], outcome, recycleErrorText(outcome, resolvedPaths[i]));
                 }
             }
         }

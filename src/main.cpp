@@ -260,7 +260,7 @@ void dockWindowIntoTarget(SharedRuntime& shared, PendingDock&& req) {
         target->thumbFilterColor = src->thumbFilterColor;
         target->similarReviewActive = src->similarReviewActive;
         target->similarGroupedPaths = std::move(src->similarGroupedPaths);
-        target->similarLowerResPaths = std::move(src->similarLowerResPaths);
+        target->similarLowerRes = std::move(src->similarLowerRes);
         target->similarGroupCount = src->similarGroupCount;
 
         if (target->thumbAspectRatios.size() != target->thumbFiles.size()) {
@@ -605,7 +605,7 @@ void spawnTornOffWindow(SharedRuntime& shared, PendingTearOff&& req) {
         win.thumbFilterColor = src->thumbFilterColor;
         win.similarReviewActive = src->similarReviewActive;
         win.similarGroupedPaths = src->similarGroupedPaths;
-        win.similarLowerResPaths = src->similarLowerResPaths;
+        win.similarLowerRes = src->similarLowerRes;
         win.similarGroupCount = src->similarGroupCount;
 
         if (win.thumbAspectRatios.size() != win.thumbFiles.size()) {
@@ -753,7 +753,7 @@ void spawnImageViewerWindow(SharedRuntime& shared, PendingOpenImage&& req) {
     if (app.fullscreen || app.blackBackground) {
         app.fullscreenMonitor = mon;
     }
-    app.currentFilePath = resolveFullPath(req.imagePath);
+    app.currentFilePath = resolveFullPathKeepLink(req.imagePath);
     app.uploadDecodedImage(img, utf8FromPath(req.imagePath), false);
     if (app.fullscreen && !app.blackBackground) {
         app.windowHost.applyClipRegion(app.activeSlot, app.fittedImageRectInMonitor(), false);
@@ -927,7 +927,7 @@ void run(StartupTarget target) {
             if (app.fullscreen || app.blackBackground) {
                 app.fullscreenMonitor = launchMonitor;
             }
-            app.currentFilePath = resolveFullPath(target.path);
+            app.currentFilePath = resolveFullPathKeepLink(target.path);
             app.uploadDecodedImage(target.image, utf8FromPath(target.path), false);
             if (app.fullscreen && !app.blackBackground) {
                 app.windowHost.applyClipRegion(app.activeSlot, app.fittedImageRectInMonitor(), false);

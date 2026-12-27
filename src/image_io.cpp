@@ -434,13 +434,11 @@ std::string utf8FromPath(const std::filesystem::path& path) {
 }
 
 std::filesystem::path resolveFullPath(const std::filesystem::path& filePath) {
-    std::error_code ec;
-    std::filesystem::path full = std::filesystem::weakly_canonical(filePath, ec);
-    if (!ec && !full.empty()) return full;
-    ec.clear();
-    full = std::filesystem::absolute(filePath, ec);
-    if (!ec && !full.empty()) return full.lexically_normal();
-    return filePath.lexically_normal();
+    return file_utils::resolveFullPath(filePath);
+}
+
+std::filesystem::path resolveFullPathKeepLink(const std::filesystem::path& filePath) {
+    return file_utils::resolveFullPathKeepLink(filePath);
 }
 
 LoadedImage decodeImageFile(const std::filesystem::path& filePath, const bool decodeAnimation) {

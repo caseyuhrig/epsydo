@@ -161,7 +161,12 @@ struct ViewerApp {
     bool lastSearchCaretVisible = true;
     bool similarReviewActive = false;
     std::vector<std::filesystem::path> similarGroupedPaths;
-    std::vector<std::filesystem::path> similarLowerResPaths;
+    // Copies that cleanup may recycle, each with the image that must still exist when it does.
+    struct SimilarLowerRes {
+        std::filesystem::path path;
+        std::filesystem::path keptPath;
+    };
+    std::vector<SimilarLowerRes> similarLowerRes;
     size_t similarGroupCount = 0;
     std::vector<float> thumbAspectRatios;
     uint64_t thumbAspectGen = 0;

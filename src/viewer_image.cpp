@@ -371,7 +371,7 @@ std::filesystem::path ViewerApp::activeFolderPath() const {
     if (dir.empty()) {
         const std::filesystem::path target = activeContextFilePath();
         if (!target.empty()) {
-            dir = resolveFullPath(target).parent_path();
+            dir = resolveFullPathKeepLink(target).parent_path();
         }
     }
     if (!dir.empty()) {
@@ -383,7 +383,7 @@ std::filesystem::path ViewerApp::activeFolderPath() const {
 void ViewerApp::updateWindowTitle(const std::filesystem::path& filePath) {
     std::string title = "epsydo";
     if (!filePath.empty()) {
-        const std::string filename = utf8FromPath(resolveFullPath(filePath).filename());
+        const std::string filename = utf8FromPath(resolveFullPathKeepLink(filePath).filename());
         if (!filename.empty()) title = filename;
     }
     currentTitle = std::move(title);
@@ -1523,7 +1523,7 @@ bool ViewerApp::loadImage(const std::filesystem::path& filePath, const bool resi
         logError("Failed to decode image: " + utf8FromPath(filePath) + " (" + decoded.error + ")");
         return false;
     }
-    currentFilePath = resolveFullPath(filePath);
+    currentFilePath = resolveFullPathKeepLink(filePath);  // Delete and rename act on this path.
     if (updateFolderIndex) {
         const std::filesystem::path nextDir = currentFilePath.parent_path();
         if (!nextDir.empty() && !pathsEqual(folderIndex.directory(), nextDir)) {
@@ -1651,7 +1651,13 @@ void ViewerApp::navigateFolder(const int delta) {
 void ViewerApp::toggleFavorite() {
     const std::filesystem::path target = activeContextFilePath();
     if (target.empty()) return;
-    const bool isNowFav = favorites.toggle(target);
+    const std::optional<bool> toggled = favorites.toggle(target);
+    if (!toggled.has_value()) {
+        showToast("Favorites Not Changed", "Could not read your favorites file. Try again in a moment.",
+                ModalTone::Danger, 3000);
+        return;
+    }
+    const bool isNowFav = *toggled;
     invalidateFavoritesCache();
     if (thumbnailMode && thumbFavoritesOnly && !isNowFav) {
         syncThumbFilesFromFolderIndex(std::nullopt, thumbSelected);

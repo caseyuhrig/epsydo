@@ -6,7 +6,17 @@
 #   FILAMENT_ROOT         Optional existing Filament Windows SDK (downloaded automatically if unset)
 #   CMAKE                 Path to Windows cmake.exe (defaults to cmake.exe on PATH)
 #   EPSYDO_BUILD_DIR      Optional Windows staging directory (defaults to %LOCALAPPDATA%\epsydo-build)
+# Usage:
+#   ./build.sh            Build epsydo.exe
+#   ./build.sh --test     Build and run the data-safety tests instead
 set -euo pipefail
+
+RUN_TESTS=0
+case "${1:-}" in
+    "") ;;
+    --test) RUN_TESTS=1 ;;
+    *) echo "Usage: $0 [--test]" >&2; exit 2 ;;
+esac
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 CMAKE="${CMAKE:-$(command -v cmake.exe || true)}"
@@ -86,17 +96,17 @@ fi
 # MSBuild's CL.read.1.tlog omits staged project headers under source/src/, so header edits
 # (e.g. struct layout changes) can leave stale .obj files behind and cause ABI crashes.
 # Invalidate epsydo's .obj directory whenever any staged header is at least as new as any .obj.
-OBJ_DIR="$STAGE/build/epsydo.dir/Release"
-if [[ -d "$OBJ_DIR" ]]; then
-    NEWEST_HDR="$(find "$STAGE/source/src" -type f \( -name '*.h' -o -name '*.hpp' \) -printf '%T@ %p\n' | sort -nr | head -n 1 | cut -d' ' -f2-)"
-    if [[ -n "$NEWEST_HDR" ]]; then
+NEWEST_HDR="$(find "$STAGE/source/src" -type f \( -name '*.h' -o -name '*.hpp' \) -printf '%T@ %p\n' | sort -nr | head -n 1 | cut -d' ' -f2-)"
+for TARGET in epsydo epsydo_tests; do
+    OBJ_DIR="$STAGE/build/$TARGET.dir/Release"
+    if [[ -d "$OBJ_DIR" && -n "$NEWEST_HDR" ]]; then
         STALE_OBJS="$(find "$OBJ_DIR" -maxdepth 1 -type f -name '*.obj' ! -newer "$NEWEST_HDR")"
         if [[ -n "$STALE_OBJS" ]]; then
-            echo "Header changed ($(basename "$NEWEST_HDR")); invalidating stale epsydo .obj files..."
+            echo "Header changed ($(basename "$NEWEST_HDR")); invalidating stale $TARGET .obj files..."
             rm -rf "$OBJ_DIR"
         fi
     fi
-fi
+done
 
 CONFIGURE_ARGS=(
     -S "$STAGE_WIN/source"
@@ -117,6 +127,20 @@ fi
 
 # Redirect stdin from /dev/null so Windows cmake.exe/vcpkg.exe do not block on WSL2 interop.
 "$CMAKE" "${CONFIGURE_ARGS[@]}" < /dev/null
+
+if [[ "$RUN_TESTS" == 1 ]]; then
+    "$CMAKE" --build "$STAGE_WIN/build" --config Release --target epsydo_tests < /dev/null
+    # WSL paths have no Recycle Bin, which makes them a safe place to test that case.
+    NO_BIN_DIR="$(mktemp -d)"
+    TEST_TMP="$(mktemp -d "$STAGE/test-tmp.XXXXXX")"
+    trap 'rm -rf "$NO_BIN_DIR" "$TEST_TMP"' EXIT
+    export EPSYDO_TEST_NO_BIN_DIR="$(wslpath -w "$NO_BIN_DIR")"
+    export TMP="$(wslpath -w "$TEST_TMP")"
+    export WSLENV="$WSLENV:EPSYDO_TEST_NO_BIN_DIR:TMP"
+    "$STAGE/build/Release/epsydo_tests.exe" < /dev/null
+    exit
+fi
+
 "$CMAKE" --build "$STAGE_WIN/build" --config Release < /dev/null
 
 # Write to a temp file and atomically rename so epsydo.exe gets a fresh Linux inode (9P QID);

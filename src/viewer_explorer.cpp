@@ -1198,7 +1198,7 @@ void ViewerApp::prepareExplorerStateAndRegions(const int fbWidth, const int fbHe
     explorerState.filterOrient = thumbFilterOrient;
     explorerState.filterColor = thumbFilterColor;
     explorerState.similarReviewActive = similarReviewActive;
-    explorerState.similarLowerResCount = similarLowerResPaths.size();
+    explorerState.similarLowerResCount = similarLowerRes.size();
     if (!explorerFocused && searchDragSelecting) {
         searchDragSelecting = false;
     }
@@ -2333,7 +2333,7 @@ void ViewerApp::clearAllFilters(const bool refresh) {
     thumbFilterColor = 0;
     similarReviewActive = false;
     similarGroupedPaths.clear();
-    similarLowerResPaths.clear();
+    similarLowerRes.clear();
     similarGroupCount = 0;
     if (hadAny && refresh && thumbnailMode) {
         applyActiveFiltersAndRefresh(true);

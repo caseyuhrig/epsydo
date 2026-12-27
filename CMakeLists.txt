@@ -180,6 +180,7 @@ add_executable(epsydo
     src/metadata.cpp
     src/modal_dialog.cpp
     src/settings.cpp
+    src/similar_images.cpp
     src/thumb_cache.cpp
     src/thumb_generator.cpp
     src/toast_overlay.cpp
@@ -239,4 +240,38 @@ if(WIN32)
         target_compile_options(epsydo PRIVATE /Zi)
         target_link_options(epsydo PRIVATE /DEBUG:FULL /OPT:REF /OPT:ICF)
     endif()
+endif()
+
+# Data-safety tests. Not part of the normal build; run them with `./build.sh --test`.
+# tests/data_safety_tests.cpp includes src/install.cpp itself, so that file is not listed here.
+add_executable(epsydo_tests EXCLUDE_FROM_ALL
+    tests/data_safety_tests.cpp
+    src/favorites.cpp
+    src/file_utils.cpp
+    src/image_io.cpp
+    src/logging.cpp
+    src/settings.cpp
+    src/similar_images.cpp
+    src/platform/win32_crash.cpp
+    src/platform/win32_file_ops.cpp
+    src/platform/win32_system.cpp
+)
+target_compile_features(epsydo_tests PRIVATE cxx_std_20)
+target_include_directories(epsydo_tests SYSTEM PRIVATE "${STB_INCLUDE}")
+target_link_libraries(epsydo_tests PRIVATE glfw WebP::webp WebP::webpdemux)
+if(WIN32)
+    set_target_properties(epsydo_tests PROPERTIES MSVC_RUNTIME_LIBRARY MultiThreaded)
+    target_compile_definitions(epsydo_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    target_link_libraries(epsydo_tests PRIVATE
+        gdi32
+        user32
+        shell32
+        shlwapi
+        ole32
+        comctl32
+        bcrypt
+        advapi32
+        dwmapi
+        psapi
+    )
 endif()
