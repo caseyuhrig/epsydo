@@ -17,6 +17,7 @@ enum class ModalHitId {
     Scrim,
     Card,
     InputBox,
+    Checkbox,
     CancelButton,
     ConfirmButton,
 };
@@ -30,6 +31,8 @@ struct ModalDialogConfig {
     bool hasInput = false;
     std::string initialInput;
     bool selectStemOnly = false;
+    std::string checkboxLabel;     // Empty for no checkbox.
+    bool checkboxChecked = false;  // Starting value. Holds the user's choice once the dialog closes.
 };
 
 struct ModalDialogLayout {
@@ -42,6 +45,7 @@ struct ModalDialogLayout {
     UiRect bannerArea;
     UiRect contentArea;
     UiRect inputBox;
+    UiRect checkboxRow;
     UiRect cancelBtn;
     UiRect confirmBtn;
 };
@@ -113,6 +117,9 @@ struct ModalDialogState {
     }
 
     void init(ModalDialogConfig cfg);
+
+    bool hasCheckbox() const { return !config.checkboxLabel.empty(); }
+    void toggleCheckbox() { config.checkboxChecked = !config.checkboxChecked; }
 
     bool hasSelection() const { return input.hasSelection(); }
     size_t selStart() const { return input.selMin(); }

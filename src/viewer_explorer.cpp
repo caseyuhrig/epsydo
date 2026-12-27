@@ -67,7 +67,7 @@ void ExplorerViewMode::onExternalFolderChange(ViewerApp& app) {
         return;
     }
 
-    const std::filesystem::path prevItemPath = activeContextPath(app);
+    const std::filesystem::path prevItemPath = app.focusedThumbPath();
     const std::filesystem::path prevImgFocus = app.activeContextFilePath();
     const std::optional<std::filesystem::path> focus =
             prevImgFocus.empty() ? std::nullopt : std::optional<std::filesystem::path>(prevImgFocus);
@@ -127,21 +127,7 @@ void ExplorerViewMode::onDisplayChanged(ViewerApp& app) {
 }
 
 void ExplorerViewMode::onDeleteAction(ViewerApp& app) {
-    const std::filesystem::path target = activeContextPath(app);
-    if (target.empty()) return;
-    const size_t prevThumbIdx = app.thumbSelected;
-    bool isDir = false;
-    std::string itemName;
-    if (!app.confirmAndRecyclePath(target, isDir, itemName)) return;
-
-    app.syncThumbFilesFromFolderIndex(std::nullopt, prevThumbIdx);
-    app.ensureSelectedThumbVisible(app.active().viewportWidth, app.active().viewportHeight);
-    app.thumbQueueDirty = true;
-    app.thumbGridDirty = true;
-    app.starDirty = true;
-    app.uiDirty = true;
-    app.needsRender = true;
-    app.showToast("Deleted", itemName + " moved to Recycle Bin", ModalTone::Danger);
+    app.confirmAndDelete(app.thumbSelection.inOrder(app.thumbFiles));
 }
 
 void ExplorerViewMode::onScroll(ViewerApp& app, double, const double yoffset) {
@@ -335,6 +321,10 @@ void ExplorerViewMode::onKey(ViewerApp& app, const int key, int, const int actio
             app.enqueueCommand(WindowCommandKind::ToggleGalleryMode);
             return;
         }
+        if (key == GLFW_KEY_A && ctrlOnly) {
+            app.selectAllThumbnails();
+            return;
+        }
         if (key == GLFW_KEY_T && ctrlOnly) {
             app.enqueueCommand(WindowCommandKind::NewTab);
             return;
@@ -363,6 +353,8 @@ void ExplorerViewMode::onKey(ViewerApp& app, const int key, int, const int actio
         if (key == GLFW_KEY_ESCAPE) {
             if (app.openDropdown != ExplorerDropdownKind::None) {
                 app.closeDropdown();
+            } else if (app.thumbSelection.size() > 1) {
+                app.selectThumbnailIndex(app.thumbSelected, false);
             } else if (app.explorerState.hasActiveFilter()) {
                 app.clearAllFilters(true);
             } else if (app.tabDragging) {
@@ -393,6 +385,7 @@ void ExplorerViewMode::onKey(ViewerApp& app, const int key, int, const int actio
             app.enqueueCommand(WindowCommand::withDelta(WindowCommandKind::AdjustThumbSize, -24));
             return;
         }
+        app.pendingThumbExtend = (mods & GLFW_MOD_SHIFT) != 0;
         if (key == GLFW_KEY_RIGHT) app.pendingThumbMoveX += 1;
         else if (key == GLFW_KEY_LEFT) app.pendingThumbMoveX -= 1;
         else if (key == GLFW_KEY_DOWN) app.pendingThumbMoveY += 1;
@@ -405,15 +398,17 @@ void ExplorerViewMode::onKey(ViewerApp& app, const int key, int, const int actio
 }
 
 std::filesystem::path ExplorerViewMode::activeContextPath(const ViewerApp& app) const {
-    if (app.thumbSelected < app.thumbFiles.size()) return app.thumbFiles[app.thumbSelected];
-    return {};
+    const std::optional<size_t> idx = app.activeThumbIndex();
+    return idx.has_value() ? app.thumbFiles[*idx] : std::filesystem::path{};
 }
 
 std::string ExplorerViewMode::buildPinnedHudText(ViewerApp& app) const {
     std::string label;
     if (!app.thumbFiles.empty()) {
         label = std::to_string(app.thumbSelected + 1) + " / " + std::to_string(app.thumbFiles.size());
-        if (app.thumbSelected < app.thumbFiles.size()) {
+        if (app.thumbSelection.size() > 1) {
+            label += "  |  " + std::to_string(app.thumbSelection.size()) + " selected";
+        } else if (app.thumbSelected < app.thumbFiles.size()) {
             label += "  |  " + utf8FromPath(app.thumbFiles[app.thumbSelected].filename());
         }
     } else {
@@ -665,7 +660,7 @@ void ViewerApp::toggleFavoritesFilter() {
             return;
         }
         thumbFavoritesOnly = true;
-        const std::filesystem::path focusPath = activeContextFilePath();
+        const std::filesystem::path focusPath = focusedThumbPath();
         syncThumbFilesFromFolderIndex(
                 focusPath.empty() ? std::nullopt : std::optional<std::filesystem::path>(focusPath), 0);
         thumbScrollY = 0.0;
@@ -683,7 +678,7 @@ void ViewerApp::toggleFavoritesFilter() {
         }
     } else {
         thumbFavoritesOnly = false;
-        const std::filesystem::path focusPath = activeContextPath();
+        const std::filesystem::path focusPath = focusedThumbPath();
         syncThumbFilesFromFolderIndex(
                 focusPath.empty() ? std::nullopt : std::optional<std::filesystem::path>(focusPath), 0);
         ensureSelectedThumbVisible(active().viewportWidth, active().viewportHeight);
@@ -1188,7 +1183,7 @@ void ViewerApp::prepareExplorerStateAndRegions(const int fbWidth, const int fbHe
     explorerState.captionsVisible = thumbCaptionsVisible;
     explorerState.galleryMode = thumbGalleryMode;
     explorerState.favoritesOnly = thumbFavoritesOnly;
-    explorerState.hasSelection = !thumbFiles.empty() && thumbSelected < thumbFiles.size();
+    explorerState.selectedCount = thumbSelection.size();
     explorerState.canDedupe = folderIndex.isReady() && folderIndex.imageCount() >= 2;
     explorerState.hasFolderFavorites = hasFavoritesInFolder(curDir);
     explorerState.sortOrder = (folderIndex.sortOrder() == FolderSortOrder::Name) ? 1 : 0;
@@ -1301,10 +1296,12 @@ void ViewerApp::prepareExplorerStateAndRegions(const int fbWidth, const int fbHe
         }
         if (!tag.empty()) leftStatus += "  [Filter: " + tag + "]";
     }
-    if (thumbSelected < thumbFiles.size()) {
-        const std::filesystem::path& sel = thumbFiles[thumbSelected];
-        leftStatus += "  |  " + cachedThumbFilenameUtf8(thumbSelected);
-        if (!isThumbDirectory(thumbSelected)) {
+    if (thumbSelection.size() > 1) {
+        leftStatus += "  |  " + std::to_string(thumbSelection.size()) + " selected";
+    } else if (const std::optional<size_t> selIdx = activeThumbIndex(); selIdx.has_value()) {
+        const std::filesystem::path& sel = thumbFiles[*selIdx];
+        leftStatus += "  |  " + cachedThumbFilenameUtf8(*selIdx);
+        if (!isThumbDirectory(*selIdx)) {
             if (cachedStatusFolderGen != thumbFolderGen || cachedStatusPath != sel) {
                 cachedStatusPath = sel;
                 cachedStatusFolderGen = thumbFolderGen;
@@ -1467,6 +1464,7 @@ void ViewerApp::rebuildExplorerUiMesh(const int fbWidth, const int fbHeight, con
                 prepareExplorerStateAndRegions(fbWidth, fbHeight);
             }
             explorerState.visibleCaptions = currentVisibleCaptions;
+            explorerState.visibleSelectedTiles = currentSelectedTiles;
             buildExplorerUiMesh(explorerRegions, explorerTheme, explorerState, uiFont, vertices, indices);
         }
         if (hasActiveToast() && !modalActive) {
@@ -1997,6 +1995,7 @@ void ViewerApp::rebuildThumbGridMesh(const int fbWidth, const int fbHeight) {
     const ThumbGridMetrics m = computeThumbMetrics(fbWidth, fbHeight);
     thumbScrollY = std::clamp(thumbScrollY, 0.0, m.maxScrollY);
     currentVisibleCaptions.clear();
+    currentSelectedTiles.clear();
 
     std::vector<ThumbVertex> vertices;
     std::vector<uint32_t> indices;
@@ -2047,11 +2046,8 @@ void ViewerApp::rebuildThumbGridMesh(const int fbWidth, const int fbHeight) {
     appendQuad(0.0f, 0.0f, static_cast<float>(m.fbWidth), static_cast<float>(m.fbHeight),
             bgR, bgG, bgB, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, false);
 
-    bool hasSelectedRect = false;
-    float selX0 = 0.0f;
-    float selY0 = 0.0f;
-    float selX1 = 0.0f;
-    float selY1 = 0.0f;
+    std::vector<UiRect>& selectedRects = currentSelectedTiles;
+    UiRect focusRect;  // Only set when the focused item is not selected.
     const int pad = explorerChromeVisible ? 8 : thumbLayout.pageMargin;
 
     if (!thumbFiles.empty()) {
@@ -2071,12 +2067,11 @@ void ViewerApp::rebuildThumbGridMesh(const int fbWidth, const int fbHeight) {
                 const float cellW = box.w;
                 const float cellH = box.h;
 
-                if (idx == thumbSelected) {
-                    hasSelectedRect = true;
-                    selX0 = cellX;
-                    selY0 = cellY;
-                    selX1 = cellX + cellW;
-                    selY1 = cellY + cellH;
+                const UiRect cellRect{cellX, cellY, cellX + cellW, cellY + cellH};
+                if (thumbSelection.contains(thumbFiles[idx])) {
+                    selectedRects.push_back(cellRect);
+                } else if (idx == thumbSelected) {
+                    focusRect = cellRect;
                 }
 
                 const bool failed = thumbFailedIndices.find(idx) != thumbFailedIndices.end();
@@ -2214,16 +2209,19 @@ void ViewerApp::rebuildThumbGridMesh(const int fbWidth, const int fbHeight) {
         }
     }
 
-    // Selection outline around the selected item (uses introspected Windows accent color!).
-    if (hasSelectedRect && thumbLayout.thumbBorder > 0) {
-        const float b = std::max(static_cast<float>(thumbLayout.thumbBorder), explorerChromeVisible ? 2.0f : 1.0f);
-        const float sr = explorerTheme.accent.rf();
-        const float sg = explorerTheme.accent.gf();
-        const float sb = explorerTheme.accent.bf();
-        appendQuad(selX0 - b, selY0 - b, selX1 + b, selY0, sr, sg, sb, 0, 0, 0, 0, 0, 0);
-        appendQuad(selX0 - b, selY1, selX1 + b, selY1 + b, sr, sg, sb, 0, 0, 0, 0, 0, 0);
-        appendQuad(selX0 - b, selY0, selX0, selY1, sr, sg, sb, 0, 0, 0, 0, 0, 0);
-        appendQuad(selX1, selY0, selX1 + b, selY1, sr, sg, sb, 0, 0, 0, 0, 0, 0);
+    // Outlines: the Windows accent color around selected items, and a thin gray one around the focused item
+    // when it is not selected. They get thicker when several items are selected.
+    const auto appendOutline = [&](const UiRect& r, const float b, const ThemeColor c) {
+        appendQuad(r.x0 - b, r.y0 - b, r.x1 + b, r.y0, c.rf(), c.gf(), c.bf(), 0, 0, 0, 0, 0, 0);
+        appendQuad(r.x0 - b, r.y1, r.x1 + b, r.y1 + b, c.rf(), c.gf(), c.bf(), 0, 0, 0, 0, 0, 0);
+        appendQuad(r.x0 - b, r.y0, r.x0, r.y1, c.rf(), c.gf(), c.bf(), 0, 0, 0, 0, 0, 0);
+        appendQuad(r.x1, r.y0, r.x1 + b, r.y1, c.rf(), c.gf(), c.bf(), 0, 0, 0, 0, 0, 0);
+    };
+    if (thumbLayout.thumbBorder > 0) {
+        const float b = std::max(static_cast<float>(thumbLayout.thumbBorder),
+                (thumbSelection.size() > 1) ? 3.0f : (explorerChromeVisible ? 2.0f : 1.0f));
+        for (const UiRect& r : selectedRects) appendOutline(r, b, explorerTheme.accent);
+        if (focusRect.valid()) appendOutline(focusRect, 1.0f, explorerTheme.textSecondary);
     }
 
     // Main grid scrollbar is rendered in buildExplorerUiMesh() with slim Win11 Fluent styling & arrows.
@@ -2304,7 +2302,7 @@ void ViewerApp::ensureColorMasksCachedForFolder() {
 
 void ViewerApp::applyActiveFiltersAndRefresh(const bool resetScroll) {
     if (!thumbnailMode) return;
-    const std::filesystem::path focusPath = activeContextPath();
+    const std::filesystem::path focusPath = focusedThumbPath();
     syncThumbFilesFromFolderIndex(
             focusPath.empty() ? std::nullopt : std::optional<std::filesystem::path>(focusPath), 0);
     if (resetScroll) thumbScrollY = 0.0;
@@ -2462,6 +2460,7 @@ void ViewerApp::syncThumbFilesFromFolderIndex(
         }
     }
     const size_t newDirCount = dirs.size();
+    const std::filesystem::path prevFocus = focusedThumbPath();
 
     std::vector<std::filesystem::path> combined;
     combined.reserve(dirs.size() + imgs.size() + others.size());
@@ -2512,15 +2511,32 @@ void ViewerApp::syncThumbFilesFromFolderIndex(
     }
 
     size_t nextSel = fallbackIndex;
+    bool foundFocus = false;
     if (focusPath.has_value() && !focusPath->empty()) {
         for (size_t i = 0; i < thumbFiles.size(); i++) {
             if (pathsEqual(thumbFiles[i], *focusPath)) {
                 nextSel = i;
+                foundFocus = true;
                 break;
             }
         }
     }
     thumbSelected = thumbFiles.empty() ? 0 : std::min(nextSel, thumbFiles.size() - 1);
+
+    // Keep what is still here selected. Select the focused item instead if the caller moved the focus to it
+    // (a new or renamed file, say), or if everything that was selected is gone.
+    const std::filesystem::path focus = focusedThumbPath();
+    const bool focusMoved = focus != prevFocus;
+    const bool hadSelection = !thumbSelection.empty();
+    thumbSelection.keepOnly(thumbFiles);
+    if (focus.empty()) {
+        thumbSelection.clear();
+    } else if ((foundFocus && focusMoved) || (thumbSelection.empty() && (hadSelection || focusMoved))) {
+        thumbSelection.selectOnly(focus);
+    }
+    if (const std::optional<size_t> selected = activeThumbIndex(); focusMoved && selected.has_value()) {
+        thumbSelected = *selected;  // The old focus is gone, so move to something that is still selected.
+    }
     if (thumbSelected < thumbFiles.size()) {
         updateWindowTitle(thumbFiles[thumbSelected]);
     }
@@ -2528,7 +2544,7 @@ void ViewerApp::syncThumbFilesFromFolderIndex(
 
 void ViewerApp::applySortOrder(const FolderSortOrder order) {
     if (folderIndex.sortOrder() == order) return;
-    const std::filesystem::path prevItemPath = activeContextPath();
+    const std::filesystem::path prevItemPath = focusedThumbPath();
     const std::filesystem::path focusImgPath = activeContextFilePath();
     const std::optional<std::filesystem::path> focusImg =
             focusImgPath.empty() ? std::nullopt : std::optional<std::filesystem::path>(focusImgPath);
@@ -2872,7 +2888,7 @@ void ViewerApp::refreshSystemTheme() {
 void ViewerApp::refreshCurrentFolder() {
     const std::filesystem::path dir = activeFolderPath();
     if (dir.empty()) return;
-    const std::filesystem::path prevFocus = activeContextPath();
+    const std::filesystem::path prevFocus = focusedThumbPath();
     // Invalidate cached GPU slots for the current folder so manual Refresh reloads changed files.
     for (const auto& [idx, slotIdx] : thumbFileToSlot) {
         thumbGpuSlots[slotIdx].occupied = false;
@@ -3098,11 +3114,44 @@ void ViewerApp::exitThumbnailModeAndOpenSelected(
     swapToStandby(rect, std::nullopt);
 }
 
-void ViewerApp::selectThumbnailIndex(const size_t newIndex, const bool scrollToShow) {
+std::filesystem::path ViewerApp::focusedThumbPath() const {
+    return thumbSelected < thumbFiles.size() ? thumbFiles[thumbSelected] : std::filesystem::path{};
+}
+
+std::optional<size_t> ViewerApp::activeThumbIndex() const {
+    if (thumbSelection.empty()) return std::nullopt;
+    if (thumbSelected < thumbFiles.size() && thumbSelection.contains(thumbFiles[thumbSelected])) return thumbSelected;
+    for (size_t i = 0; i < thumbFiles.size(); i++) {
+        if (thumbSelection.contains(thumbFiles[i])) return i;
+    }
+    return std::nullopt;
+}
+
+void ViewerApp::selectAllThumbnails() {
+    thumbSelection.selectAll(thumbFiles);
+    thumbGridDirty = true;
+    uiDirty = true;
+    needsRender = true;
+}
+
+void ViewerApp::clearThumbSelection() {
+    if (thumbSelection.empty()) return;
+    thumbSelection.clear();
+    thumbGridDirty = true;
+    uiDirty = true;
+    needsRender = true;
+}
+
+void ViewerApp::selectThumbnailIndex(const size_t newIndex, const bool scrollToShow, const SelectMode mode) {
     if (thumbFiles.empty()) return;
-    const size_t clamped = std::min(newIndex, thumbFiles.size() - 1);
-    if (clamped == thumbSelected && !scrollToShow) return;
-    thumbSelected = clamped;
+    thumbSelected = std::min(newIndex, thumbFiles.size() - 1);
+    switch (mode) {
+        case SelectMode::Only: thumbSelection.selectOnly(thumbFiles[thumbSelected]); break;
+        case SelectMode::Toggle: thumbSelection.toggle(thumbFiles[thumbSelected]); break;
+        case SelectMode::Range: thumbSelection.selectRange(thumbFiles, thumbSelected, false); break;
+        case SelectMode::AddRange: thumbSelection.selectRange(thumbFiles, thumbSelected, true); break;
+        case SelectMode::FocusOnly: break;
+    }
     updateWindowTitle(thumbFiles[thumbSelected]);
     if (scrollToShow) {
         ensureSelectedThumbVisible(active().viewportWidth, active().viewportHeight);
@@ -3112,10 +3161,12 @@ void ViewerApp::selectThumbnailIndex(const size_t newIndex, const bool scrollToS
         thumbQueueDirty = true;
     }
     thumbGridDirty = true;
+    uiDirty = true;
     needsRender = true;
 }
 
 void ViewerApp::handleThumbNavigation() {
+    const SelectMode selectMode = std::exchange(pendingThumbExtend, false) ? SelectMode::Range : SelectMode::Only;
     if (!thumbnailMode) {
         pendingThumbMoveX = 0;
         pendingThumbMoveY = 0;
@@ -3204,7 +3255,7 @@ void ViewerApp::handleThumbNavigation() {
             if (rEnd > rStart) {
                 idx = static_cast<ptrdiff_t>(rStart);
             }
-            selectThumbnailIndex(static_cast<size_t>(idx), false);
+            selectThumbnailIndex(static_cast<size_t>(idx), false, selectMode);
             thumbQueueDirty = true;
             thumbGridDirty = true;
             uiDirty = true;
@@ -3232,7 +3283,7 @@ void ViewerApp::handleThumbNavigation() {
                 thumbGridDirty = true;
                 needsRender = true;
             }
-            selectThumbnailIndex(static_cast<size_t>(idx), false);
+            selectThumbnailIndex(static_cast<size_t>(idx), false, selectMode);
             ensureSelectedThumbVisible(fbW, fbH);
             thumbQueueDirty = true;
             thumbGridDirty = true;
@@ -3241,7 +3292,7 @@ void ViewerApp::handleThumbNavigation() {
         }
     }
     if (moved) {
-        selectThumbnailIndex(static_cast<size_t>(idx), true);
+        selectThumbnailIndex(static_cast<size_t>(idx), true, selectMode);
     }
 }
 

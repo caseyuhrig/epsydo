@@ -452,14 +452,17 @@ void ViewerApp::showContextMenu(const int screenX, const int screenY) {
     if (transferInProgress || activeWindow() == nullptr) return;
     stopVideoPreview();
 
-    // When right-clicking a thumbnail in Thumbnail View, select it so copy/open actions target it.
+    // Right-clicking a thumbnail selects it, so the menu acts on it. If it is already part of the selection,
+    // the whole selection stays, so the menu can act on all of it.
     if (thumbnailMode) {
         int clientX = 0;
         int clientY = 0;
         if (windowHost.screenToClient(activeSlot, screenX, screenY, clientX, clientY)) {
             const int hit = hitTestThumbnail(clientX, clientY);
             if (hit >= 0) {
-                selectThumbnailIndex(static_cast<size_t>(hit), false);
+                const size_t hitIdx = static_cast<size_t>(hit);
+                selectThumbnailIndex(hitIdx, false,
+                        thumbSelection.contains(thumbFiles[hitIdx]) ? SelectMode::FocusOnly : SelectMode::Only);
                 renderSlot(active());
             }
         }
@@ -471,6 +474,7 @@ void ViewerApp::showContextMenu(const int screenX, const int screenY) {
 
     platform::ContextMenuState state;
     state.hasItem = !itemPath.empty();
+    state.selectedCount = thumbnailMode ? thumbSelection.size() : 0;
     state.hasImage = !targetPath.empty();
     state.infoOpen = windowHost.isMetadataWindowOpen();
     state.isFavorite = state.hasImage && favorites.contains(targetPath);
@@ -884,6 +888,12 @@ void onKey(GLFWwindow* window, const int key, const int scancode, const int acti
                 app->tryConfirmActiveModal();
                 return;
             }
+            if (key == GLFW_KEY_SPACE && app->modalState.hasCheckbox() && !app->modalState.config.hasInput) {
+                app->modalState.toggleCheckbox();
+                app->uiDirty = true;
+                app->needsRender = true;
+                return;
+            }
         }
         if (app->modalState.config.hasInput) {
             if (ctrl && key == GLFW_KEY_A) {
@@ -945,7 +955,7 @@ void onMouseButton(GLFWwindow* window, const int button, const int action, const
                         app->modalLayout, app->uiFontForWindow(), static_cast<float>(cx));
                 app->modalState.clearSelectionTo(pos);
                 app->modalState.draggingSelection = true;
-            } else if (hit == ModalHitId::CancelButton || hit == ModalHitId::ConfirmButton) {
+            } else if (hit == ModalHitId::CancelButton || hit == ModalHitId::ConfirmButton || hit == ModalHitId::Checkbox) {
                 app->modalState.pressed = hit;
             }
             app->uiDirty = true;
@@ -961,6 +971,8 @@ void onMouseButton(GLFWwindow* window, const int button, const int action, const
                     app->modalState.finished = true;
                 } else if (hit == ModalHitId::ConfirmButton) {
                     app->tryConfirmActiveModal();
+                } else if (hit == ModalHitId::Checkbox) {
+                    app->modalState.toggleCheckbox();
                 }
             }
         }
@@ -1200,7 +1212,13 @@ void onMouseButton(GLFWwindow* window, const int button, const int action, const
     }
 
     const int hit = app->hitTestThumbnail(static_cast<int>(cx), static_cast<int>(cy));
-    if (hit < 0) return;
+    const bool ctrl = (mods & GLFW_MOD_CONTROL) != 0;
+    const bool shift = (mods & GLFW_MOD_SHIFT) != 0;
+    if (hit < 0) {
+        // Clicking the empty space around the items deselects everything.
+        if (!middleClick && !ctrl && !shift && uiHit.action == ExplorerActionId::GridArea) app->clearThumbSelection();
+        return;
+    }
 
     const size_t hitIdx = static_cast<size_t>(hit);
     if (middleClick) {
@@ -1214,6 +1232,14 @@ void onMouseButton(GLFWwindow* window, const int button, const int action, const
                 }
             }
         }
+        return;
+    }
+
+    if (ctrl || shift) {
+        app->selectThumbnailIndex(hitIdx, false,
+                !shift ? SelectMode::Toggle : (ctrl ? SelectMode::AddRange : SelectMode::Range));
+        app->lastClickedThumb = static_cast<size_t>(-1);  // Never the first half of a double-click.
+        app->pendingDoubleClickOpen = false;
         return;
     }
 
@@ -1254,7 +1280,7 @@ void onCursorPos(GLFWwindow* window, const double xpos, const double ypos) {
             app->needsRender = true;
         }
         const platform::CursorShape shape =
-                (hit == ModalHitId::CancelButton || hit == ModalHitId::ConfirmButton)
+                (hit == ModalHitId::CancelButton || hit == ModalHitId::ConfirmButton || hit == ModalHitId::Checkbox)
                         ? platform::CursorShape::Hand
                         : platform::CursorShape::Arrow;
         app->windowHost.setCursorShape(app->activeSlot, shape);

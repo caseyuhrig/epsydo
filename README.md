@@ -33,7 +33,7 @@
 - **Visual Similarity & lower-res cleanup** — `Tools → Find visually similar` clusters resized copies, format duplicates, and near-identical images using multi-threaded 128-bit perceptual dHash into a grouped review view with one-click Recycle Bin cleanup of lower-resolution copies. A copy is only cleaned up if it directly matches an image that is kept.
 - **Exact Duplicate finder** — multi-core size-grouped SHA-256 checksum scan with batched Recycle Bin cleanup (keeping the oldest copy).
 - **Favorites & batch Move** — press `Space` to favorite (`~/.epsydo/favorites.txt`), `[` / `]` to jump between favorites, and `M` to move the current folder's favorites in insertion order while preserving original timestamps.
-- **Inline file actions & live Metadata viewer** — themed Vulkan modals for Rename (`F2`), Delete to Recycle Bin (`D` / `Del`; never deletes for good where there is no Recycle Bin, and deletes a link rather than its target), and New Folder, plus a dark-mode-aware **Image Info / Metadata viewer (`I`)** displaying file details, PNG text/AI chunks (`tEXt`, `zTXt`, `iTXt`, `eXIf`), JPEG/WebP EXIF/GPS/XMP/`UserComment`, GIF comments, and BMP headers, updating live as you browse.
+- **Inline file actions & live Metadata viewer** — themed Vulkan modals for Rename (`F2`), Delete one or many items to the Recycle Bin (`D` / `Del`; asks before deleting for good where there is no Recycle Bin, and says when an item is a link, with a checkbox to delete its source too), and New Folder, plus a dark-mode-aware **Image Info / Metadata viewer (`I`)** displaying file details, PNG text/AI chunks (`tEXt`, `zTXt`, `iTXt`, `eXIf`), JPEG/WebP EXIF/GPS/XMP/`UserComment`, GIF comments, and BMP headers, updating live as you browse.
 - **Single standalone executable** — built-in `install` and `uninstall` commands with PATH and Windows Explorer integration.
 
 ---
@@ -97,6 +97,7 @@ You can also **drag and drop** an image file or folder directly onto any `epsydo
 | **Mouse Wheel** (Explorer View) | Scroll thumbnail grid or navigation sidebar |
 | **Ctrl + Mouse Wheel** (Explorer View) | Resize thumbnail tiles (`96px`–`512px`) |
 | **Hover video / audio tile** (Explorer View) | Play silent video preview / audio-synced neon FFT waveform preview |
+| **Ctrl + Click** / **Shift + Click** (Explorer View) | Add or remove one item / select everything from the last clicked item to this one (`Ctrl + Shift + Click` adds the range). Click empty space to deselect |
 | **Single-Click / Double-Click** (Explorer View) | Select item / Open image (in new Image View window) or subfolder |
 | **Mouse Back / Forward Buttons** | Navigate folder history Back / Forward (Explorer) or Parent Folder (Image View) |
 
@@ -107,6 +108,8 @@ You can also **drag and drop** an image file or folder directly onto any `epsydo
 | `Right` / `Left` | Next / previous image in folder | Move selection right / left |
 | `Up` / `Down` | — | Move selection up / down a row |
 | `PgUp` / `PgDn`, `Home` / `End` | — | Jump a page / jump to first or last item |
+| `Shift` + any of the keys above | — | Extend the selection |
+| `Ctrl+A` | — | Select everything |
 | `+` / `-` | Scale window / zoom in & out | Increase / decrease thumbnail size (`96px`–`512px`) |
 | `0` / `Ctrl+0` | Reset zoom & pan | — |
 | `R` / `Shift+R` | Rotate 90° CW / CCW | — |
@@ -118,7 +121,7 @@ You can also **drag and drop** an image file or folder directly onto any `epsydo
 | `Ctrl+C` / `Ctrl+Shift+C` | Copy image pixels / full file path | Copy selected image (or folder name) / full path |
 | `F2` | Rename current image | Rename selected file or folder |
 | `I` | Toggle Image Info / Metadata window | Toggle Image Info / Metadata window |
-| `D` / `Del` | Delete image to Windows Recycle Bin | Delete selected item to Recycle Bin |
+| `D` / `Del` | Delete image to Windows Recycle Bin | Delete all selected items to Recycle Bin |
 | `T` | Switch to Explorer View | Open selected image in Image View |
 | `G` | — | Toggle Uniform Grid / Justified Gallery layout |
 | `C` | — | Toggle filename captions |
@@ -137,7 +140,7 @@ You can also **drag and drop** an image file or folder directly onto any `epsydo
 | `Enter` | — | Open selected image or subfolder |
 | `Alt+Enter` / `F11` | Cycle size: 80% fit → Fullscreen → Actual Size | Open selected image in Fullscreen |
 | `B` | Toggle solid black / transparent background | — |
-| `Esc` | Close Info / stop slideshow / close window | Close dropdown / clear filters / return or quit |
+| `Esc` | Close Info / stop slideshow / close window | Close dropdown / drop back to one selected item / clear filters / return or quit |
 | `Alt+F4` | Quit | Quit |
 
 ### Explorer Command Bar & Context Menu
@@ -190,4 +193,4 @@ The compiled executable is written to `build\Release\epsydo.exe`.
 
 `build.sh` stages the source to `%LOCALAPPDATA%\epsydo-build`, reads `VCPKG_ROOT` from your WSL2 or Windows environment, builds with Windows `cmake.exe`, and copies `epsydo.exe` to the repository root.
 
-`./build.sh --test` builds and runs the data-safety tests (deleting, favorites, settings, PATH and similar-image cleanup). They use a temporary profile, but each run leaves a few tiny `epsydo-test-*` items in your Recycle Bin.
+`./build.sh --test` builds and runs the data-safety tests (selecting, deleting, links, favorites, settings, PATH and similar-image cleanup). They use a temporary profile, but each run leaves a few tiny `epsydo-test-*` items in your Recycle Bin.

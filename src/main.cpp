@@ -241,6 +241,7 @@ void dockWindowIntoTarget(SharedRuntime& shared, PendingDock&& req) {
         target->thumbAspectRatios = std::move(src->thumbAspectRatios);
         target->thumbDirCount = src->thumbDirCount;
         target->thumbSelected = src->thumbSelected;
+        target->thumbSelection = src->thumbSelection;
         target->thumbScrollY = src->thumbScrollY;
         target->thumbGpuSlots = src->thumbGpuSlots;
         for (auto& gs : target->thumbGpuSlots) {
@@ -586,6 +587,7 @@ void spawnTornOffWindow(SharedRuntime& shared, PendingTearOff&& req) {
         win.thumbAspectRatios = src->thumbAspectRatios;
         win.thumbDirCount = src->thumbDirCount;
         win.thumbSelected = src->thumbSelected;
+        win.thumbSelection = src->thumbSelection;
         win.thumbScrollY = src->thumbScrollY;
         win.thumbGpuSlots = src->thumbGpuSlots;
         for (auto& gs : win.thumbGpuSlots) {
@@ -911,6 +913,8 @@ void run(StartupTarget target) {
             for (auto& o : target.folderOtherFiles) app.thumbFiles.push_back(std::move(o));
             app.populateThumbAspectRatios(/*probeUncachedImages=*/app.thumbGalleryMode);
             app.thumbSelected = 0;
+            app.thumbSelection.clear();
+            if (!app.thumbFiles.empty()) app.thumbSelection.selectOnly(app.thumbFiles[0]);
             app.thumbScrollY = 0.0;
             app.folderIndex.setDirectory(target.path);
             app.folderWatcher.watch(target.path);

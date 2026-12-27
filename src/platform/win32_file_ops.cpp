@@ -137,27 +137,37 @@ std::wstring normalizeWinPathKey(std::wstring s) {
     return s;
 }
 
-std::string recycleErrorText(const RecycleOutcome outcome, const std::filesystem::path& path) {
-    if (outcome == RecycleOutcome::Recycled) return {};
-    if (outcome == RecycleOutcome::NoRecycleBin) {
-        return "Not deleted, because the Recycle Bin is not available for: " + utf8FromPath(path);
-    }
-    return "Could not move to Recycle Bin: " + utf8FromPath(path);
-}
+// One deleteFiles() call: the items, and which of them have been reported to the caller.
+struct DeleteBatch {
+    const std::vector<std::filesystem::path>& originalPaths;
+    const DeleteMode mode;
+    const DeleteCallbacks& callbacks;
+    std::vector<std::filesystem::path> resolvedPaths;
+    std::unordered_map<std::wstring, size_t> pathToIndex;
+    std::vector<uint8_t> reported;
 
-class RecycleProgressSink final : public IFileOperationProgressSink {
+    bool isCancelled() const {
+        return callbacks.cancelRequested != nullptr &&
+               callbacks.cancelRequested->load(std::memory_order_relaxed);
+    }
+
+    void report(const size_t idx, const DeleteOutcome outcome) {
+        if (reported[idx]) return;
+        reported[idx] = 1;
+        if (!callbacks.onItemFinished) return;
+        std::string error;
+        if (outcome == DeleteOutcome::NoRecycleBin) {
+            error = "Not deleted, because the Recycle Bin is not available for: " + utf8FromPath(resolvedPaths[idx]);
+        } else if (outcome == DeleteOutcome::Failed) {
+            error = "Could not delete: " + utf8FromPath(resolvedPaths[idx]);
+        }
+        callbacks.onItemFinished(idx, originalPaths[idx], outcome, error);
+    }
+};
+
+class DeleteProgressSink final : public IFileOperationProgressSink {
 public:
-    RecycleProgressSink(
-            const std::vector<std::filesystem::path>& originalPaths,
-            const std::vector<std::filesystem::path>& resolvedPaths,
-            const std::unordered_map<std::wstring, size_t>& pathToIndex,
-            std::vector<uint8_t>& reported,
-            const BatchRecycleCallbacks& callbacks)
-        : originalPaths_(originalPaths),
-          resolvedPaths_(resolvedPaths),
-          pathToIndex_(pathToIndex),
-          reported_(reported),
-          callbacks_(callbacks) {}
+    explicit DeleteProgressSink(DeleteBatch& batch) : batch_(batch) {}
 
     IFACEMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
         if (ppv == nullptr) return E_POINTER;
@@ -195,53 +205,39 @@ public:
     IFACEMETHODIMP ResumeTimer() override { return S_OK; }
 
     IFACEMETHODIMP UpdateProgress(UINT, UINT) override {
-        return isCancelled() ? E_ABORT : S_OK;
+        return batch_.isCancelled() ? E_ABORT : S_OK;
     }
 
     IFACEMETHODIMP PreDeleteItem(const DWORD flags, IShellItem* psiItem) override {
-        if (isCancelled()) return E_ABORT;
-        if ((flags & TSF_DELETE_RECYCLE_IF_POSSIBLE) == 0) {
+        if (batch_.isCancelled()) return E_ABORT;
+        const size_t idx = resolveIndex(psiItem);
+        if (batch_.mode == DeleteMode::RecycleBin && (flags & TSF_DELETE_RECYCLE_IF_POSSIBLE) == 0) {
             // Windows clears this flag when the item can't be recycled and would be deleted for good.
             // Returning an error stops this item and everything queued after it.
-            blockedPermanentDelete_ = true;
+            stoppedNoRecycleBin_ = true;
+            if (idx < batch_.originalPaths.size()) batch_.report(idx, DeleteOutcome::NoRecycleBin);
             return E_ABORT;
         }
-        const size_t idx = resolveIndex(psiItem);
-        if (idx < originalPaths_.size() && callbacks_.onItemStarting) {
-            callbacks_.onItemStarting(idx, originalPaths_[idx]);
+        if (idx < batch_.originalPaths.size() && batch_.callbacks.onItemStarting) {
+            batch_.callbacks.onItemStarting(idx, batch_.originalPaths[idx]);
         }
         return S_OK;
     }
 
-    IFACEMETHODIMP PostDeleteItem(DWORD, IShellItem* psiItem, const HRESULT hrDelete, IShellItem*) override {
+    IFACEMETHODIMP PostDeleteItem(DWORD, IShellItem* psiItem, HRESULT, IShellItem*) override {
         const size_t idx = resolveIndex(psiItem);
-        if (idx < originalPaths_.size() && !reported_[idx]) {
-            reported_[idx] = 1;
-            const RecycleOutcome outcome =
-                    SUCCEEDED(hrDelete) ? outcomeFor(resolvedPaths_[idx]) : failureOutcome();
-            if (callbacks_.onItemFinished) {
-                callbacks_.onItemFinished(
-                        idx, originalPaths_[idx], outcome, recycleErrorText(outcome, resolvedPaths_[idx]));
-            }
+        // Only good news is final here. Windows can call this just before a folder is really gone, and after a stop
+        // it can call it for items it never tried. deleteFiles() settles those when the operation is over.
+        if (idx < batch_.originalPaths.size() && !file_utils::pathEntryExists(batch_.resolvedPaths[idx])) {
+            batch_.report(idx, DeleteOutcome::Deleted);
         }
-        return isCancelled() ? E_ABORT : S_OK;
+        return batch_.isCancelled() ? E_ABORT : S_OK;
     }
 
-    // What happened to an item, judged by whether it is still there.
-    RecycleOutcome outcomeFor(const std::filesystem::path& path) const {
-        return file_utils::pathEntryExists(path) ? failureOutcome() : RecycleOutcome::Recycled;
-    }
+    // True if the operation was stopped because an item could not go to the Recycle Bin.
+    bool stoppedNoRecycleBin() const { return stoppedNoRecycleBin_; }
 
 private:
-    bool isCancelled() const {
-        return callbacks_.cancelRequested != nullptr &&
-               callbacks_.cancelRequested->load(std::memory_order_relaxed);
-    }
-
-    RecycleOutcome failureOutcome() const {
-        return blockedPermanentDelete_ ? RecycleOutcome::NoRecycleBin : RecycleOutcome::Failed;
-    }
-
     size_t resolveIndex(IShellItem* psiItem) const {
         if (psiItem == nullptr) return static_cast<size_t>(-1);
         UniqueCoTaskMem<PWSTR> rawPath;
@@ -249,20 +245,137 @@ private:
             return static_cast<size_t>(-1);
         }
         const std::wstring key = normalizeWinPathKey(std::wstring(rawPath.get()));
-        if (const auto it = pathToIndex_.find(key); it != pathToIndex_.end()) {
+        if (const auto it = batch_.pathToIndex.find(key); it != batch_.pathToIndex.end()) {
             return it->second;
         }
         return static_cast<size_t>(-1);
     }
 
     std::atomic<long> refCount_{1};
-    bool blockedPermanentDelete_ = false;
-    const std::vector<std::filesystem::path>& originalPaths_;
-    const std::vector<std::filesystem::path>& resolvedPaths_;
-    const std::unordered_map<std::wstring, size_t>& pathToIndex_;
-    std::vector<uint8_t>& reported_;
-    const BatchRecycleCallbacks& callbacks_;
+    bool stoppedNoRecycleBin_ = false;
+    DeleteBatch& batch_;
 };
+
+// Runs one Windows file operation over the given items. Returns true if it was stopped early
+// because an item could not go to the Recycle Bin. Needs COM to be set up on this thread.
+bool runDeleteOperation(HWND owner, DeleteBatch& batch, const std::vector<size_t>& items) {
+    // Group items by parent folder so each folder becomes a single IShellItemArray.
+    struct DirGroup {
+        std::filesystem::path dirPath;
+        std::vector<size_t> indices;
+    };
+    std::vector<DirGroup> groups;
+    std::unordered_map<std::wstring, size_t> dirKeyToGroup;
+    bool hasDirectory = false;
+    for (const size_t i : items) {
+        const std::filesystem::path& path = batch.resolvedPaths[i];
+        std::error_code ec;
+        hasDirectory = hasDirectory || file_utils::isLinkPath(path) || std::filesystem::is_directory(path, ec);
+        const std::filesystem::path parent = path.parent_path();
+        const auto [it, inserted] = dirKeyToGroup.emplace(normalizeWinPathKey(parent.wstring()), groups.size());
+        if (inserted) groups.push_back({parent, {}});
+        groups[it->second].indices.push_back(i);
+    }
+
+    ComPtr<IFileOperation> op;
+    if (FAILED(CoCreateInstance(CLSID_FileOperation, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&op))) || !op) return false;
+    op->SetOwnerWindow(owner);
+    const DWORD recycleFlags = (batch.mode == DeleteMode::RecycleBin)
+            ? (FOF_ALLOWUNDO | FOFX_RECYCLEONDELETE | FOF_WANTNUKEWARNING) : 0;
+    op->SetOperationFlags(
+            recycleFlags | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI | (hasDirectory ? 0 : FOF_NORECURSION));
+
+    ComPtr<DeleteProgressSink> sink;
+    sink.Attach(new DeleteProgressSink(batch));
+    DWORD cookie = 0;
+    if (FAILED(op->Advise(sink.Get(), &cookie))) return false;
+
+    bool queuedAny = false;
+    auto queueIndividualItems = [&](const std::vector<size_t>& indices) {
+        for (const size_t idx : indices) {
+            if (batch.isCancelled()) break;
+            ComPtr<IShellItem> item;
+            if (SUCCEEDED(SHCreateItemFromParsingName(
+                        batch.resolvedPaths[idx].c_str(), nullptr, IID_PPV_ARGS(&item))) &&
+                item) {
+                if (SUCCEEDED(op->DeleteItem(item.Get(), nullptr))) {
+                    queuedAny = true;
+                }
+            }
+        }
+    };
+
+    for (const DirGroup& group : groups) {
+        if (batch.isCancelled()) break;
+
+        UniqueCoTaskMem<PIDLIST_ABSOLUTE> parentPidl;
+        ComPtr<IShellFolder> parentFolder;
+        bool boundParent = false;
+        if (!group.dirPath.empty() &&
+            SUCCEEDED(SHParseDisplayName(group.dirPath.c_str(), nullptr, parentPidl.put(), 0, nullptr)) &&
+            parentPidl) {
+            if (SUCCEEDED(SHBindToObject(
+                        nullptr, parentPidl.get(), nullptr, IID_PPV_ARGS(&parentFolder))) &&
+                parentFolder) {
+                boundParent = true;
+            }
+        }
+
+        if (boundParent) {
+            std::vector<UniqueCoTaskMem<PITEMID_CHILD>> ownedChildPidls;
+            ownedChildPidls.reserve(group.indices.size());
+            std::vector<PCUITEMID_CHILD> childPidls;
+            childPidls.reserve(group.indices.size());
+            std::vector<size_t> parsedIndices;
+            parsedIndices.reserve(group.indices.size());
+            std::vector<size_t> fallbackIndices;
+
+            for (const size_t idx : group.indices) {
+                if (batch.isCancelled()) break;
+                std::wstring fname = batch.resolvedPaths[idx].filename().wstring();
+                UniqueCoTaskMem<PITEMID_CHILD> childPidl;
+                if (!fname.empty() &&
+                    SUCCEEDED(parentFolder->ParseDisplayName(
+                            nullptr, nullptr, fname.data(), nullptr, childPidl.put(), nullptr)) &&
+                    childPidl) {
+                    childPidls.push_back(childPidl.get());
+                    ownedChildPidls.push_back(std::move(childPidl));
+                    parsedIndices.push_back(idx);
+                } else {
+                    fallbackIndices.push_back(idx);
+                }
+            }
+
+            if (!childPidls.empty() && !batch.isCancelled()) {
+                ComPtr<IShellItemArray> itemArray;
+                if (SUCCEEDED(SHCreateShellItemArray(
+                            parentPidl.get(), parentFolder.Get(),
+                            static_cast<UINT>(childPidls.size()),
+                            childPidls.data(),
+                            &itemArray)) &&
+                    itemArray) {
+                    if (SUCCEEDED(op->DeleteItems(itemArray.Get()))) {
+                        queuedAny = true;
+                    }
+                } else {
+                    fallbackIndices.insert(
+                            fallbackIndices.end(), parsedIndices.begin(), parsedIndices.end());
+                }
+            }
+
+            queueIndividualItems(fallbackIndices);
+        } else {
+            queueIndividualItems(group.indices);
+        }
+    }
+
+    // The sink is what blocks permanent deletes, so never run without it.
+    if (queuedAny && !batch.isCancelled()) {
+        op->PerformOperations();
+    }
+    op->Unadvise(cookie);
+    return sink->stoppedNoRecycleBin();
+}
 
 }  // namespace
 
@@ -477,201 +590,51 @@ MoveFileOutcome moveFilePreservingTimestamps(
     return MoveFileOutcome::Moved;
 }
 
-RecycleOutcome recycleFileToTrash(
-        GLFWwindow* ownerWindow, const std::filesystem::path& filePath, std::string& errorOut) {
-    RecycleOutcome result = RecycleOutcome::Failed;
-    if (filePath.empty()) return result;
-    BatchRecycleCallbacks callbacks;
-    callbacks.onItemFinished = [&](size_t, const std::filesystem::path&, const RecycleOutcome outcome,
-                                   const std::string& error) {
-        result = outcome;
-        errorOut = error;
-    };
-    recycleFilesToTrash(ownerWindow, {filePath}, callbacks);
-    return result;
-}
-
-void recycleFilesToTrash(
+void deleteFiles(
         GLFWwindow* ownerWindow,
         const std::vector<std::filesystem::path>& filePaths,
-        const BatchRecycleCallbacks& callbacks) {
-    if (filePaths.empty()) return;
+        const DeleteMode mode,
+        const DeleteCallbacks& callbacks) {
+    DeleteBatch batch{filePaths, mode, callbacks};
+    batch.resolvedPaths.resize(filePaths.size());
+    batch.reported.assign(filePaths.size(), 0);
+    batch.pathToIndex.reserve(filePaths.size());
 
-    const auto isCancelled = [&]() {
-        return callbacks.cancelRequested != nullptr &&
-               callbacks.cancelRequested->load(std::memory_order_relaxed);
-    };
-
-    const size_t total = filePaths.size();
-    std::vector<std::filesystem::path> resolvedPaths(total);
-    std::vector<uint8_t> reported(total, 0);
-    std::unordered_map<std::wstring, size_t> pathToIndex;
-    pathToIndex.reserve(total);
-    bool hasDirectory = false;
-
-    // Group existing files by parent directory so each folder becomes a single IShellItemArray.
-    struct DirGroup {
-        std::filesystem::path dirPath;
-        std::vector<size_t> indices;
-    };
-    std::vector<DirGroup> groups;
-    std::unordered_map<std::wstring, size_t> dirKeyToGroup;
-
-    for (size_t i = 0; i < total; i++) {
-        if (isCancelled()) return;
-        resolvedPaths[i] = resolveFullPathKeepLink(filePaths[i]);
-        if (resolvedPaths[i].empty() || !file_utils::pathEntryExists(resolvedPaths[i])) {
-            reported[i] = 1;
-            if (callbacks.onItemFinished) {
-                callbacks.onItemFinished(i, filePaths[i], RecycleOutcome::Recycled, {});
-            }
+    std::vector<size_t> pending;
+    for (size_t i = 0; i < filePaths.size(); i++) {
+        if (batch.isCancelled()) return;
+        if (filePaths[i].empty()) {
+            batch.report(i, DeleteOutcome::Failed);
             continue;
         }
-        std::error_code ec;
-        hasDirectory = hasDirectory || std::filesystem::is_directory(resolvedPaths[i], ec);
-        pathToIndex[normalizeWinPathKey(resolvedPaths[i].wstring())] = i;
-        const std::filesystem::path parent = resolvedPaths[i].parent_path();
-        const std::wstring dirKey = normalizeWinPathKey(parent.wstring());
-        auto [it, inserted] = dirKeyToGroup.emplace(dirKey, groups.size());
-        if (inserted) {
-            groups.push_back({parent, {i}});
-        } else {
-            groups[it->second].indices.push_back(i);
+        batch.resolvedPaths[i] = resolveFullPathKeepLink(filePaths[i]);
+        if (!file_utils::pathEntryExists(batch.resolvedPaths[i])) {
+            batch.report(i, DeleteOutcome::Deleted);
+            continue;
         }
+        batch.pathToIndex[normalizeWinPathKey(batch.resolvedPaths[i].wstring())] = i;
+        pending.push_back(i);
     }
+    if (pending.empty()) return;
 
-    if (groups.empty() || isCancelled()) return;
-
-    ComPtr<RecycleProgressSink> sink;
-    sink.Attach(new RecycleProgressSink(filePaths, resolvedPaths, pathToIndex, reported, callbacks));
-
-    {
-        ScopedComSta com;
-        if (!com.ok()) {
-            for (size_t i = 0; i < total; i++) {
-                if (!reported[i]) {
-                    reported[i] = 1;
-                    if (callbacks.onItemFinished) {
-                        callbacks.onItemFinished(
-                                i, filePaths[i], RecycleOutcome::Failed, "CoInitializeEx failed while recycling files");
-                    }
+    if (const ScopedComSta com; com.ok()) {
+        const HWND owner = win32_internal::hwndOf(ownerWindow);
+        if (runDeleteOperation(owner, batch, pending)) {
+            // One item that can't be recycled stops everything after it, including items that could be.
+            // Do the rest one at a time, so each gets its own answer.
+            for (const size_t i : pending) {
+                if (batch.isCancelled()) return;
+                if (!batch.reported[i] && runDeleteOperation(owner, batch, {i})) {
+                    batch.report(i, DeleteOutcome::NoRecycleBin);
                 }
-            }
-            return;
-        }
-
-        ComPtr<IFileOperation> op;
-        if (SUCCEEDED(CoCreateInstance(CLSID_FileOperation, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&op))) && op) {
-            op->SetOwnerWindow(win32_internal::hwndOf(ownerWindow));
-            op->SetOperationFlags(
-                    FOF_ALLOWUNDO | FOFX_RECYCLEONDELETE | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING |
-                    FOF_SILENT | FOF_NOERRORUI | (hasDirectory ? 0 : FOF_NORECURSION));
-
-            DWORD cookie = 0;
-            const bool advised = SUCCEEDED(op->Advise(sink.Get(), &cookie));
-
-            bool queuedAny = false;
-            auto queueIndividualItems = [&](const std::vector<size_t>& indices) {
-                for (const size_t idx : indices) {
-                    if (isCancelled()) break;
-                    ComPtr<IShellItem> item;
-                    if (SUCCEEDED(SHCreateItemFromParsingName(
-                                resolvedPaths[idx].c_str(), nullptr, IID_PPV_ARGS(&item))) &&
-                        item) {
-                        if (SUCCEEDED(op->DeleteItem(item.Get(), nullptr))) {
-                            queuedAny = true;
-                        }
-                    }
-                }
-            };
-
-            for (const DirGroup& group : groups) {
-                if (isCancelled()) break;
-
-                UniqueCoTaskMem<PIDLIST_ABSOLUTE> parentPidl;
-                ComPtr<IShellFolder> parentFolder;
-                bool boundParent = false;
-                if (!group.dirPath.empty() &&
-                    SUCCEEDED(SHParseDisplayName(group.dirPath.c_str(), nullptr, parentPidl.put(), 0, nullptr)) &&
-                    parentPidl) {
-                    if (SUCCEEDED(SHBindToObject(
-                                nullptr, parentPidl.get(), nullptr, IID_PPV_ARGS(&parentFolder))) &&
-                        parentFolder) {
-                        boundParent = true;
-                    }
-                }
-
-                if (boundParent) {
-                    std::vector<UniqueCoTaskMem<PITEMID_CHILD>> ownedChildPidls;
-                    ownedChildPidls.reserve(group.indices.size());
-                    std::vector<PCUITEMID_CHILD> childPidls;
-                    childPidls.reserve(group.indices.size());
-                    std::vector<size_t> parsedIndices;
-                    parsedIndices.reserve(group.indices.size());
-                    std::vector<size_t> fallbackIndices;
-
-                    for (const size_t idx : group.indices) {
-                        if (isCancelled()) break;
-                        std::wstring fname = resolvedPaths[idx].filename().wstring();
-                        UniqueCoTaskMem<PITEMID_CHILD> childPidl;
-                        if (!fname.empty() &&
-                            SUCCEEDED(parentFolder->ParseDisplayName(
-                                    nullptr, nullptr, fname.data(), nullptr, childPidl.put(), nullptr)) &&
-                            childPidl) {
-                            childPidls.push_back(childPidl.get());
-                            ownedChildPidls.push_back(std::move(childPidl));
-                            parsedIndices.push_back(idx);
-                        } else {
-                            fallbackIndices.push_back(idx);
-                        }
-                    }
-
-                    if (!childPidls.empty() && !isCancelled()) {
-                        ComPtr<IShellItemArray> itemArray;
-                        if (SUCCEEDED(SHCreateShellItemArray(
-                                    parentPidl.get(), parentFolder.Get(),
-                                    static_cast<UINT>(childPidls.size()),
-                                    childPidls.data(),
-                                    &itemArray)) &&
-                            itemArray) {
-                            if (SUCCEEDED(op->DeleteItems(itemArray.Get()))) {
-                                queuedAny = true;
-                            }
-                        } else {
-                            fallbackIndices.insert(
-                                    fallbackIndices.end(), parsedIndices.begin(), parsedIndices.end());
-                        }
-                    }
-
-                    queueIndividualItems(fallbackIndices);
-                } else {
-                    queueIndividualItems(group.indices);
-                }
-            }
-
-            // The sink is what blocks permanent deletes, so never run without it.
-            if (advised && queuedAny && !isCancelled()) {
-                op->PerformOperations();
-            }
-
-            if (advised) {
-                op->Unadvise(cookie);
             }
         }
     }
 
-    // If not canceled, report any remaining items that were not visited by PostDeleteItem.
-    if (!isCancelled()) {
-        for (size_t i = 0; i < total; i++) {
-            if (!reported[i]) {
-                reported[i] = 1;
-                const RecycleOutcome outcome = sink->outcomeFor(resolvedPaths[i]);
-                if (callbacks.onItemFinished) {
-                    callbacks.onItemFinished(
-                            i, filePaths[i], outcome, recycleErrorText(outcome, resolvedPaths[i]));
-                }
-            }
-        }
+    // Whatever is left, judged by whether it is still there.
+    if (batch.isCancelled()) return;
+    for (const size_t i : pending) {
+        batch.report(i, file_utils::pathEntryExists(batch.resolvedPaths[i]) ? DeleteOutcome::Failed : DeleteOutcome::Deleted);
     }
 }
 

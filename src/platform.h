@@ -97,6 +97,7 @@ enum class MenuAction {
 
 struct ContextMenuState {
     bool hasItem = false;
+    size_t selectedCount = 0;  // More than 1 when the menu is for several items.
     bool hasImage = false;
     bool infoOpen = false;
     bool isFavorite = false;
@@ -191,6 +192,8 @@ struct WindowHostCallbacks {
 std::filesystem::path epsydoHomeDir();
 std::filesystem::path epsydoLogDir();
 std::filesystem::path userHomeDir();
+// Windows and installed-program folders, which epsydo should never offer to delete.
+std::vector<std::filesystem::path> systemDirs();
 std::filesystem::path defaultUiFontPath();
 std::filesystem::path defaultUiIconFontPath();
 std::vector<std::string> commandLineArgs(int argc, char** argv);
@@ -295,16 +298,21 @@ RgbaBitmap extractNavNodeIconRgba(const NavNode& node, int iconPx);
 std::optional<std::filesystem::path> pickFolderDialog(
         GLFWwindow* ownerWindow, const std::string& title, const std::string& okButtonLabel);
 
-enum class RecycleOutcome {
-    Recycled,      // In the Recycle Bin, already gone, or deleted after the user agreed to a Windows warning.
+enum class DeleteMode {
+    RecycleBin,  // Never deletes for good, unless the user agrees to a Windows warning.
+    Permanent,   // Only use this after the user has agreed to it.
+};
+
+enum class DeleteOutcome {
+    Deleted,       // Recycled, deleted for good, or already gone.
     NoRecycleBin,  // Windows would have deleted it for good, so it was left alone.
     Failed,
 };
 
-struct BatchRecycleCallbacks {
+struct DeleteCallbacks {
     const std::atomic<bool>* cancelRequested = nullptr;
     std::function<void(size_t index, const std::filesystem::path& path)> onItemStarting;
-    std::function<void(size_t index, const std::filesystem::path& path, RecycleOutcome outcome, const std::string& error)> onItemFinished;
+    std::function<void(size_t index, const std::filesystem::path& path, DeleteOutcome outcome, const std::string& error)> onItemFinished;
 };
 
 MoveFileOutcome moveFilePreservingTimestamps(
@@ -313,14 +321,13 @@ MoveFileOutcome moveFilePreservingTimestamps(
         std::filesystem::path& finalDest,
         std::string& errorOut,
         MoveProgressCallbacks* progress = nullptr);
-// Both send items to the Recycle Bin and never delete for good without Windows asking the user first.
-// A symlink or junction is recycled itself; what it points to is not touched.
-RecycleOutcome recycleFileToTrash(
-        GLFWwindow* ownerWindow, const std::filesystem::path& filePath, std::string& errorOut);
-void recycleFilesToTrash(
+// Deletes files and folders, and reports each one through callbacks. Items are not reported after a cancel.
+// A symlink or junction is deleted itself; what it points to is not touched.
+void deleteFiles(
         GLFWwindow* ownerWindow,
         const std::vector<std::filesystem::path>& filePaths,
-        const BatchRecycleCallbacks& callbacks);
+        DeleteMode mode,
+        const DeleteCallbacks& callbacks);
 std::optional<std::array<uint8_t, 32>> computeFileSha256(
         const std::filesystem::path& filePath,
         const std::atomic<bool>* cancelFlag = nullptr,

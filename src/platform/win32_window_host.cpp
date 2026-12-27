@@ -1079,9 +1079,11 @@ MenuAction WindowHost::showContextMenu(
     AppendMenuW(menu.get(), itemFlags, CMD_COPY_PATH, L"Copy Path\tCtrl+Shift+C");
     AppendMenuW(menu.get(), fileFlags, CMD_COPY_IMAGE, L"Copy Image\tCtrl+C");
     AppendMenuW(menu.get(), itemFlags, CMD_OPEN_FOLDER, L"Open Folder");
-    AppendMenuW(menu.get(), itemFlags, CMD_RENAME, L"Rename...\tF2");
+    AppendMenuW(menu.get(), (s.selectedCount > 1) ? (MF_STRING | MF_GRAYED) : itemFlags, CMD_RENAME, L"Rename...\tF2");
     AppendMenuW(menu.get(), infoFlags, CMD_IMAGE_INFO, L"Image Info\tI");
-    AppendMenuW(menu.get(), itemFlags, CMD_DELETE, L"Delete\tD");
+    const std::wstring deleteLabel = (s.selectedCount > 1)
+            ? L"Delete " + std::to_wstring(s.selectedCount) + L" Items\tDel" : L"Delete\tDel";
+    AppendMenuW(menu.get(), itemFlags, CMD_DELETE, deleteLabel.c_str());
     AppendMenuW(menu.get(), checkDupFlags, CMD_CHECK_DUPLICATES, L"Check for Duplicates");
     AppendMenuW(menu.get(), MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu.get(), favFlags, CMD_TOGGLE_FAVORITE, L"Favorite\tSpace");

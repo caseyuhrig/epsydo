@@ -233,7 +233,7 @@ struct ExplorerUiState {
     bool canGoBack = false;
     bool canGoForward = false;
     bool canGoUp = false;
-    bool hasSelection = false;
+    size_t selectedCount = 0;
     bool canDedupe = false;
     bool hasFolderFavorites = false;
     int sortOrder = 0;  // 0 = Modified, 1 = Name
@@ -274,6 +274,7 @@ struct ExplorerUiState {
     std::vector<ExplorerBreadcrumb> breadcrumbs;
     std::vector<ExplorerNavRow> navRows;
     std::vector<ExplorerTileCaption> visibleCaptions;
+    std::vector<UiRect> visibleSelectedTiles;  // Get a checkmark when more than one item is selected.
 
     ExplorerHitResult hovered;
     ExplorerHitResult pressed;

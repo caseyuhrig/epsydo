@@ -9,6 +9,7 @@
 #include "folder_watcher.h"
 #include "image_io.h"
 #include "image_prefetcher.h"
+#include "item_selection.h"
 #include "media_decode.h"
 #include "modal_dialog.h"
 #include "platform.h"
@@ -40,6 +41,25 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+
+// How a click or key press changes the selection in Explorer View.
+enum class SelectMode {
+    Only,       // Click: just this item.
+    Toggle,     // Ctrl+click: add or remove it.
+    Range,      // Shift+click: from the last clicked item to this one.
+    AddRange,   // Ctrl+Shift+click: add that range to the selection.
+    FocusOnly,  // Move the focus and leave the selection alone.
+};
+
+// What a delete did. Items that were canceled before they started are not counted.
+struct DeleteResult {
+    std::vector<std::filesystem::path> deleted;
+    size_t recycled = 0;
+    size_t permanent = 0;
+    size_t failed = 0;
+    size_t keptNoRecycleBin = 0;  // Could not be recycled, and the user chose to keep them.
+    bool cancelled = false;
+};
 
 struct ViewerApp {
     ViewerApp() = default;
@@ -222,6 +242,7 @@ struct ViewerApp {
     ExplorerRegions explorerRegions;
     ExplorerUiState explorerState;
     std::vector<ExplorerTileCaption> currentVisibleCaptions;
+    std::vector<UiRect> currentSelectedTiles;
 
     // Resize-path caches so live window scaling does zero disk I/O or tree flattening.
     std::filesystem::path cachedBreadcrumbDir;
@@ -260,7 +281,8 @@ struct ViewerApp {
     uint64_t thumbLruTick = 0;
     std::vector<std::filesystem::path> thumbFiles;
     size_t thumbDirCount = 0;
-    size_t thumbSelected = 0;
+    size_t thumbSelected = 0;       // The focused item: where the arrow keys move from.
+    ItemSelection thumbSelection;   // The selected items. Usually just the focused one.
     double thumbScrollY = 0.0;
     std::array<ThumbGpuSlot, THUMB_GPU_SLOTS> thumbGpuSlots{};
     std::unordered_map<size_t, uint32_t> thumbFileToSlot;
@@ -293,6 +315,7 @@ struct ViewerApp {
     int pendingThumbMoveX = 0;
     int pendingThumbMoveY = 0;
     int pendingThumbPage = 0;
+    bool pendingThumbExtend = false;  // Shift is held: extend the selection instead of moving it.
     bool pendingThumbHome = false;
     bool pendingThumbEnd = false;
     double pendingThumbScrollDelta = 0.0;
@@ -414,6 +437,8 @@ struct ViewerApp {
     // -------------------------------------------------------------------------
     std::filesystem::path activeContextPath() const;
     std::filesystem::path activeContextFilePath() const;
+    std::optional<size_t> activeThumbIndex() const;   // The item that Rename, Copy, etc. act on. None if nothing is selected.
+    std::filesystem::path focusedThumbPath() const;   // Empty if the folder is empty.
     std::filesystem::path activeFolderPath() const;
     void updateWindowTitle(const std::filesystem::path& filePath);
     void resetImageTransform();
@@ -574,7 +599,9 @@ struct ViewerApp {
             bool toggledByKey = false,
             std::optional<ViewSizeMode> initialViewSizeMode = std::nullopt,
             bool startSlideshow = false);
-    void selectThumbnailIndex(size_t newIndex, bool scrollToShow);
+    void selectThumbnailIndex(size_t newIndex, bool scrollToShow, SelectMode mode = SelectMode::Only);
+    void selectAllThumbnails();
+    void clearThumbSelection();
     void handleThumbNavigation();
     void openDirectoryInThumbnails(const std::filesystem::path& dirPath);
 
@@ -583,7 +610,20 @@ struct ViewerApp {
     // -------------------------------------------------------------------------
     void renameCurrentFile();
     void deleteCurrentImage();
-    bool confirmAndRecyclePath(const std::filesystem::path& target, bool& outIsDir, std::string& outItemName);
+    // Asks first, explains any links, and offers to delete what they point to. Then deletes and shows the result.
+    DeleteResult confirmAndDelete(const std::vector<std::filesystem::path>& items);
+    // Sends paths to the Recycle Bin without asking. Asks before deleting anything that can't go there for good.
+    // Updates favorites, the folder index and the grid.
+    DeleteResult deletePaths(
+            const std::vector<std::filesystem::path>& paths,
+            const std::string& progressTitle,
+            int showProgressAfterMs = 0);
+    void showDeleteResult(
+            const DeleteResult& result,
+            const std::string& title,
+            const std::string& singleName,  // Set to name the one deleted item instead of counting.
+            const std::string& singular,
+            const std::string& plural);
     void buildMetadataTitleAndText(std::string& outTitle, std::string& outText) const;
     void refreshMetadataWindow();
     void openMetadataWindow();

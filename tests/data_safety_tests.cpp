@@ -1,12 +1,15 @@
-// Tests for the code that can lose user data: deleting, favorites, settings, PATH edits and similar-image cleanup.
+// Tests for the code that can lose user data: selecting, deleting, favorites, settings, PATH edits and
+// similar-image cleanup.
 // Build and run with `./build.sh --test`.
 //
 // USERPROFILE and HKEY_CURRENT_USER are redirected first, so your real ~/.epsydo and registry are not touched.
 // The Recycle Bin is the real one: each run leaves a few tiny "epsydo-test-*" items in it.
 // Set EPSYDO_TEST_NO_BIN_DIR to a folder without a Recycle Bin (build.sh uses a WSL path) to test that case.
 
+#include "../src/delete_plan.h"
 #include "../src/favorites.h"
 #include "../src/file_utils.h"
+#include "../src/item_selection.h"
 #include "../src/settings.h"
 #include "../src/similar_images.h"
 
@@ -21,7 +24,8 @@
 #include <optional>
 
 namespace fs = std::filesystem;
-using platform::RecycleOutcome;
+using platform::DeleteMode;
+using platform::DeleteOutcome;
 
 namespace {
 
@@ -67,6 +71,33 @@ private:
 bool makeJunction(const fs::path& link, const fs::path& target) {
     return runQuiet(L"mklink /J \"" + link.wstring() + L"\" \"" + target.wstring() + L"\"") == 0;
 }
+
+// Makes a Windows .lnk shortcut.
+bool makeShortcut(const fs::path& lnk, const fs::path& target, const wchar_t* arguments = L"") {
+    const platform::win32_internal::ScopedComSta com;
+    Microsoft::WRL::ComPtr<IShellLinkW> link;
+    Microsoft::WRL::ComPtr<IPersistFile> file;
+    return SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&link))) &&
+           SUCCEEDED(link->SetPath(target.c_str())) && SUCCEEDED(link->SetArguments(arguments)) &&
+           SUCCEEDED(link.As(&file)) && SUCCEEDED(file->Save(lnk.c_str(), TRUE));
+}
+
+// Deletes the files and returns what happened to each. An item that was not reported counts as Failed.
+std::vector<DeleteOutcome> deleteAll(const std::vector<fs::path>& paths, const DeleteMode mode) {
+    std::vector<DeleteOutcome> outcomes(paths.size(), DeleteOutcome::Failed);
+    std::vector<int> reports(paths.size(), 0);
+    platform::DeleteCallbacks callbacks;
+    callbacks.onItemFinished = [&](const size_t i, const fs::path&, const DeleteOutcome outcome, const std::string& error) {
+        outcomes[i] = outcome;
+        reports[i]++;
+        CHECK(error.empty() == (outcome == DeleteOutcome::Deleted));
+    };
+    platform::deleteFiles(nullptr, paths, mode, callbacks);
+    for (const int n : reports) CHECK(n == 1);
+    return outcomes;
+}
+
+using Outcomes = std::vector<DeleteOutcome>;
 
 // ---- Favorites ----
 
@@ -191,62 +222,190 @@ void keepLinkNamesTheLink() {
     CHECK(!file_utils::pathEntryExists(link));
 }
 
-void recyclingALinkKeepsTheRealFolder() {
+void deletingALinkKeepsTheRealFolder() {
     const fs::path target = gRoot / "real-folder";
     const fs::path link = gRoot / "epsydo-test-link";
     writeText(target / "keep.txt", "keep");
-    CHECK(makeJunction(link, target));
-
-    std::string error;
-    CHECK(platform::recycleFileToTrash(nullptr, link, error) == RecycleOutcome::Recycled);
-    CHECK(!file_utils::pathEntryExists(link));
-    CHECK(readText(target / "keep.txt") == "keep");
+    for (const DeleteMode mode : {DeleteMode::RecycleBin, DeleteMode::Permanent}) {
+        CHECK(makeJunction(link, target));
+        CHECK(deleteAll({link}, mode) == Outcomes{DeleteOutcome::Deleted});
+        CHECK(!file_utils::pathEntryExists(link));
+        CHECK(readText(target / "keep.txt") == "keep");
+    }
 }
 
 void recyclingFilesAndFoldersWorks() {
-    std::string error;
     const fs::path folder = gRoot / "epsydo-test-folder";
     writeText(folder / "sub" / "x.txt", "x");
-    CHECK(platform::recycleFileToTrash(nullptr, folder, error) == RecycleOutcome::Recycled);
+    CHECK(deleteAll({folder}, DeleteMode::RecycleBin) == Outcomes{DeleteOutcome::Deleted});
     CHECK(!fs::exists(folder));
 
     const std::vector<fs::path> files = {gRoot / "epsydo-test-1.txt", gRoot / "epsydo-test-2.txt", gRoot / "gone.txt"};
     writeText(files[0], "1");
     writeText(files[1], "2");
-    size_t recycled = 0;
-    platform::BatchRecycleCallbacks callbacks;
-    callbacks.onItemFinished = [&](size_t, const fs::path&, const RecycleOutcome outcome, const std::string&) {
-        if (outcome == RecycleOutcome::Recycled) recycled++;
-    };
-    platform::recycleFilesToTrash(nullptr, files, callbacks);
-    CHECK(recycled == 3);
+    CHECK(deleteAll(files, DeleteMode::RecycleBin) == Outcomes(3, DeleteOutcome::Deleted));
     CHECK(!fs::exists(files[0]));
     CHECK(!fs::exists(files[1]));
 
-    CHECK(platform::recycleFileToTrash(nullptr, {}, error) == RecycleOutcome::Failed);
+    CHECK(deleteAll({fs::path()}, DeleteMode::RecycleBin) == Outcomes{DeleteOutcome::Failed});
 }
 
-void nothingIsDeletedWithoutARecycleBin() {
+void permanentDeleteStaysInsideTheFolder() {
+    const fs::path outside = gRoot / "outside";
+    const fs::path folder = gRoot / "doomed";
+    writeText(outside / "keep.txt", "keep");
+    writeText(folder / "sub" / "x.txt", "x");
+    writeText(folder / "readonly.txt", "x");
+    fs::permissions(folder / "readonly.txt", fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write,
+            fs::perm_options::remove);
+    CHECK(makeJunction(folder / "sub" / "link", outside));
+    writeText(gRoot / "doomed.txt", "x");
+
+    CHECK(deleteAll({folder, gRoot / "doomed.txt"}, DeleteMode::Permanent) == Outcomes(2, DeleteOutcome::Deleted));
+    CHECK(!fs::exists(folder));
+    CHECK(!fs::exists(gRoot / "doomed.txt"));
+    CHECK(readText(outside / "keep.txt") == "keep");
+}
+
+void withoutARecycleBinNothingGoesUnasked() {
     const wchar_t* dir = _wgetenv(L"EPSYDO_TEST_NO_BIN_DIR");
     if (dir == nullptr || *dir == L'\0') {
         std::printf("    skipped: EPSYDO_TEST_NO_BIN_DIR is not set\n");
         return;
     }
-    const std::vector<fs::path> files = {fs::path(dir) / "one.txt", fs::path(dir) / "two.txt"};
-    for (const fs::path& f : files) writeText(f, "keep");
+    const std::vector<fs::path> noBin = {fs::path(dir) / "one.txt", fs::path(dir) / "two.txt"};
+    for (const fs::path& f : noBin) writeText(f, "keep");
+    CHECK(deleteAll({noBin[0]}, DeleteMode::RecycleBin) == Outcomes{DeleteOutcome::NoRecycleBin});
+    CHECK(deleteAll(noBin, DeleteMode::RecycleBin) == Outcomes(2, DeleteOutcome::NoRecycleBin));
+    for (const fs::path& f : noBin) CHECK(readText(f) == "keep");
 
-    std::string error;
-    CHECK(platform::recycleFileToTrash(nullptr, files[0], error) == RecycleOutcome::NoRecycleBin);
-    CHECK(!error.empty());
+    // Files that can be recycled still are, even when they come after one that can't.
+    const fs::path a = gRoot / "epsydo-test-mixed-1.txt";
+    const fs::path b = gRoot / "epsydo-test-mixed-2.txt";
+    writeText(a, "a");
+    writeText(b, "b");
+    CHECK(deleteAll({noBin[0], a, noBin[1], b}, DeleteMode::RecycleBin) ==
+          Outcomes({DeleteOutcome::NoRecycleBin, DeleteOutcome::Deleted,
+                    DeleteOutcome::NoRecycleBin, DeleteOutcome::Deleted}));
+    CHECK(!fs::exists(a) && !fs::exists(b));
+    for (const fs::path& f : noBin) CHECK(readText(f) == "keep");
 
-    size_t blocked = 0;
-    platform::BatchRecycleCallbacks callbacks;
-    callbacks.onItemFinished = [&](size_t, const fs::path&, const RecycleOutcome outcome, const std::string&) {
-        if (outcome == RecycleOutcome::NoRecycleBin) blocked++;
-    };
-    platform::recycleFilesToTrash(nullptr, files, callbacks);
-    CHECK(blocked == 2);
-    for (const fs::path& f : files) CHECK(readText(f) == "keep");
+    // After the user agrees, they do go.
+    CHECK(deleteAll(noBin, DeleteMode::Permanent) == Outcomes(2, DeleteOutcome::Deleted));
+    for (const fs::path& f : noBin) CHECK(!fs::exists(f));
+}
+
+// ---- What a delete covers ----
+
+void deletePlanFindsLinkSources() {
+    const fs::path here = gRoot / "plan";
+    const fs::path elsewhere = gRoot / "plan-sources";
+    writeText(here / "plain.txt", "x");
+    writeText(here / "folder" / "inside.txt", "x");
+    writeText(elsewhere / "photo.png", "x");
+    writeText(elsewhere / "album" / "1.png", "x");
+    CHECK(makeShortcut(here / "photo.lnk", elsewhere / "photo.png"));
+    CHECK(makeShortcut(here / "photo again.lnk", elsewhere / "photo.png"));
+    CHECK(makeShortcut(here / "inside.lnk", here / "folder" / "inside.txt"));
+    CHECK(makeShortcut(here / "broken.lnk", elsewhere / "missing.png"));
+    CHECK(makeJunction(here / "album", elsewhere / "album"));
+
+    const DeletePlan none = planDelete({here / "plain.txt", here / "folder"});
+    CHECK(none.links == 0 && none.folders == 1 && none.sources.empty());
+    CHECK(describeDelete(none).checkboxLabel.empty());
+
+    const DeletePlan one = planDelete({here / "photo.lnk"});
+    CHECK(one.links == 1);
+    CHECK(one.sources == std::vector<fs::path>{elsewhere / "photo.png"});
+    CHECK(one.linkTarget == elsewhere / "photo.png");
+    CHECK(describeDelete(one).checkboxLabel == "Also delete the source file");
+    CHECK(pathsToDelete(one, false) == std::vector<fs::path>{here / "photo.lnk"});
+    CHECK(pathsToDelete(one, true) == std::vector<fs::path>({here / "photo.lnk", elsewhere / "photo.png"}));
+
+    // Shared sources are listed once, and ones already being deleted or missing are left out.
+    const DeletePlan many = planDelete({here / "plain.txt", here / "folder", here / "photo.lnk", here / "photo again.lnk",
+            here / "inside.lnk", here / "broken.lnk", here / "album"});
+    CHECK(many.links == 5 && many.folders == 1);
+    CHECK(many.sources == std::vector<fs::path>({elsewhere / "album", elsewhere / "photo.png"}));
+    CHECK(many.sourceFolders == 1);
+    CHECK(describeDelete(many).checkboxLabel == "Also delete 1 source file and 1 folder");
+
+    const DeletePlan broken = planDelete({here / "broken.lnk"});
+    CHECK(broken.links == 1 && broken.sources.empty() && broken.linkTarget.empty());
+}
+
+void deletePlanNeverOffersUnsafeSources() {
+    const fs::path here = gRoot / "unsafe";
+    writeText(here / "sub" / "x.txt", "x");
+    writeText(gRoot / "tool.txt", "x");
+    CHECK(makeJunction(here / "sub" / "up", here));  // Points to a folder that holds the link itself.
+    CHECK(makeShortcut(here / "drive.lnk", gRoot.root_path()));
+    CHECK(makeShortcut(here / "home.lnk", platform::userHomeDir()));
+    CHECK(makeShortcut(here / "above home.lnk", platform::userHomeDir().parent_path()));
+    CHECK(makeShortcut(here / "windows.lnk", platform::systemDirs().at(0)));
+    CHECK(makeShortcut(here / "notepad.lnk", platform::systemDirs().at(0) / "notepad.exe"));
+    CHECK(makeShortcut(here / "command.lnk", gRoot / "tool.txt", L"--run"));
+    for (const char* name : {"sub/up", "drive.lnk", "home.lnk", "above home.lnk", "windows.lnk", "notepad.lnk", "command.lnk"}) {
+        const DeletePlan plan = planDelete({(here / name).make_preferred()});
+        if (plan.links != 1 || !plan.sources.empty()) std::printf("    for %s:\n", name);
+        CHECK(plan.links == 1);
+        CHECK(plan.sources.empty());
+    }
+    fs::remove(here / "sub" / "up");
+}
+
+// ---- Selecting ----
+
+void selectionFollowsWindowsRules() {
+    const std::vector<fs::path> list = {"a", "b", "c", "d", "e", "f"};
+    using Paths = std::vector<fs::path>;
+    ItemSelection sel;
+    CHECK(sel.empty());
+
+    sel.selectOnly("b");
+    sel.toggle("d");
+    CHECK(sel.inOrder(list) == Paths({"b", "d"}));
+    sel.toggle("b");
+    CHECK(sel.inOrder(list) == Paths({"d"}));
+
+    sel.selectOnly("b");
+    sel.selectRange(list, 4, false);  // Shift+click down, then up past the start: always from "b".
+    CHECK(sel.inOrder(list) == Paths({"b", "c", "d", "e"}));
+    sel.selectRange(list, 0, false);
+    CHECK(sel.inOrder(list) == Paths({"a", "b"}));
+
+    sel.toggle("e");  // The next range starts at the last Ctrl+clicked item.
+    sel.selectRange(list, 5, true);
+    CHECK(sel.inOrder(list) == Paths({"a", "b", "e", "f"}));
+
+    sel.toggle("a");
+    sel.toggle("b");
+    sel.toggle("e");
+    sel.toggle("f");
+    CHECK(sel.empty());  // Everything can be deselected, so Delete has nothing to act on.
+
+    sel.selectAll(list);
+    CHECK(sel.size() == 6);
+    sel.selectOnly("c");
+    CHECK(sel.inOrder(list) == Paths({"c"}));
+}
+
+void selectionSticksToFilesNotPositions() {
+    using Paths = std::vector<fs::path>;
+    ItemSelection sel;
+    sel.selectOnly("b");
+    sel.toggle("c");
+    CHECK(sel.inOrder({"new", "c", "a", "b"}) == Paths({"c", "b"}));  // Sorted differently, with a new file on top.
+
+    const Paths filtered = {"new", "c"};
+    sel.keepOnly(filtered);  // "b" was filtered out. It must not come back selected.
+    CHECK(sel.inOrder({"a", "b", "c", "new"}) == Paths({"c"}));
+
+    sel.selectOnly("gone");
+    sel.selectRange(filtered, 1, false);  // The start of the range no longer exists.
+    CHECK(sel.inOrder(filtered) == Paths({"c"}));
+    sel.selectRange(filtered, 9, false);
+    CHECK(sel.size() == 1);
 }
 
 // ---- Similar images ----
@@ -319,9 +478,14 @@ int main() {
             {"install adds to PATH once", installAddsToPathOnce, true},
             {"install creates PATH when there is none", installCreatesPathWhenThereIsNone, true},
             {"keep-link paths name the link", keepLinkNamesTheLink},
-            {"recycling a link keeps the real folder", recyclingALinkKeepsTheRealFolder},
+            {"deleting a link keeps the real folder", deletingALinkKeepsTheRealFolder},
             {"recycling files and folders works", recyclingFilesAndFoldersWorks},
-            {"nothing is deleted without a Recycle Bin", nothingIsDeletedWithoutARecycleBin},
+            {"permanent delete stays inside the folder", permanentDeleteStaysInsideTheFolder},
+            {"without a Recycle Bin nothing goes unasked", withoutARecycleBinNothingGoesUnasked},
+            {"delete plan finds link sources", deletePlanFindsLinkSources},
+            {"delete plan never offers unsafe sources", deletePlanNeverOffersUnsafeSources},
+            {"selection follows Windows rules", selectionFollowsWindowsRules},
+            {"selection sticks to files, not positions", selectionSticksToFilesNotPositions},
             {"similar cleanup only takes direct matches", similarCleanupOnlyTakesDirectMatches},
             {"similar cleanup keeps the best copy", similarCleanupKeepsTheBestCopy},
             {"similar ignores bad hashes and different shapes", similarIgnoresBadHashesAndDifferentShapes},

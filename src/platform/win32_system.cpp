@@ -194,6 +194,16 @@ void centerWindowOverOwner(HWND hwnd, HWND owner, const Rect& fallbackMonitorRec
 
 // ---- Paths, Arguments, Console, & Process Utilities ----
 
+std::vector<std::filesystem::path> systemDirs() {
+    std::vector<std::filesystem::path> dirs;
+    for (const wchar_t* name : {L"SystemRoot", L"ProgramFiles", L"ProgramFiles(x86)", L"ProgramW6432", L"ProgramData"}) {
+        wchar_t buf[MAX_PATH]{};
+        const DWORD n = GetEnvironmentVariableW(name, buf, MAX_PATH);
+        if (n > 0 && n < MAX_PATH) dirs.emplace_back(buf);
+    }
+    return dirs;
+}
+
 std::filesystem::path userHomeDir() {
     if (const wchar_t* profile = _wgetenv(L"USERPROFILE"); profile != nullptr && *profile != L'\0') {
         return std::filesystem::path(profile);

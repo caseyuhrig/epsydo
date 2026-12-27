@@ -166,6 +166,7 @@ add_executable(epsydo
     src/viewer_batch.cpp
     src/viewer_input.cpp
     src/audio_waveform.cpp
+    src/delete_plan.cpp
     src/explorer_theme.cpp
     src/explorer_ui.cpp
     src/favorites.cpp
@@ -175,6 +176,7 @@ add_executable(epsydo
     src/image_io.cpp
     src/image_prefetcher.cpp
     src/install.cpp
+    src/item_selection.cpp
     src/logging.cpp
     src/media_decode.cpp
     src/metadata.cpp
@@ -246,9 +248,11 @@ endif()
 # tests/data_safety_tests.cpp includes src/install.cpp itself, so that file is not listed here.
 add_executable(epsydo_tests EXCLUDE_FROM_ALL
     tests/data_safety_tests.cpp
+    src/delete_plan.cpp
     src/favorites.cpp
     src/file_utils.cpp
     src/image_io.cpp
+    src/item_selection.cpp
     src/logging.cpp
     src/settings.cpp
     src/similar_images.cpp

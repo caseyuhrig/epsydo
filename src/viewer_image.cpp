@@ -146,9 +146,8 @@ void ImageViewMode::onDisplayChanged(ViewerApp& app) {
 void ImageViewMode::onDeleteAction(ViewerApp& app) {
     const std::filesystem::path target = activeContextPath(app);
     if (target.empty()) return;
-    bool isDir = false;
-    std::string itemName;
-    if (!app.confirmAndRecyclePath(target, isDir, itemName)) return;
+    const DeleteResult result = app.confirmAndDelete({target});
+    if (std::find(result.deleted.begin(), result.deleted.end(), target) == result.deleted.end()) return;
 
     const size_t remainingImgs = app.folderIndex.imageCount();
     if (remainingImgs == 0) {
@@ -358,10 +357,8 @@ std::string EmptyFolderViewMode::buildPinnedHudText(ViewerApp&) const {
 std::filesystem::path ViewerApp::activeContextFilePath() const {
     if (showingEmptyMessage) return {};
     if (thumbnailMode) {
-        if (thumbSelected < thumbFiles.size() && !isThumbDirectory(thumbSelected)) {
-            return thumbFiles[thumbSelected];
-        }
-        return {};
+        const std::optional<size_t> idx = activeThumbIndex();
+        return (idx.has_value() && !isThumbDirectory(*idx)) ? thumbFiles[*idx] : std::filesystem::path{};
     }
     return currentFilePath;
 }
@@ -464,7 +461,7 @@ void ViewerApp::toggleSlideshow() {
             bool foundImg = false;
             for (size_t i = thumbDirCount; i < thumbFiles.size(); i++) {
                 if (FolderIndex::isSupportedImageExtension(thumbFiles[i])) {
-                    thumbSelected = i;
+                    selectThumbnailIndex(i, false);
                     foundImg = true;
                     break;
                 }
@@ -1752,6 +1749,7 @@ void ViewerApp::showEmptyFolderMessage() {
     thumbFiles.clear();
     thumbFilenamesUtf8.clear();
     thumbSelected = 0;
+    thumbSelection.clear();
 
     setSceneMode(false);
     starDirty = true;

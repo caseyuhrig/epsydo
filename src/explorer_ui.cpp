@@ -325,8 +325,8 @@ ExplorerRegions computeExplorerRegions(
 
     addCmd(ExplorerActionId::CmdNewFolder, "New", 0xE710, false, true, false);
     addSep();
-    addCmd(ExplorerActionId::CmdRename, "Rename", 0xE8AC, false, state.hasSelection, false);
-    addCmd(ExplorerActionId::CmdDelete, "Delete", 0xE74D, false, state.hasSelection, false);
+    addCmd(ExplorerActionId::CmdRename, "Rename", 0xE8AC, false, state.selectedCount == 1, false);
+    addCmd(ExplorerActionId::CmdDelete, "Delete", 0xE74D, false, state.selectedCount > 0, false);
     addSep();
     addCmd(ExplorerActionId::CmdSortMenu, "Sort", 0xE8CB,
             state.openDropdown == ExplorerDropdownKind::Sort, true, true);
@@ -1198,6 +1198,26 @@ void buildExplorerUiMesh(
 
             mb.text(font, truncated, UiFontSize::Small, tx + 1.0f, ty + 1.0f, capH, false, shadowCol, &r.gridRect);
             mb.text(font, truncated, UiFontSize::Small, tx, ty, capH, false, textCol, &r.gridRect);
+        }
+    }
+
+    // Checkmark badge on each selected tile, so a selection of several items is easy to see on any picture.
+    if (state.selectedCount > 1) {
+        const float side = dip(20.0f, s);
+        const float inset = dip(7.0f, s);
+        const ThemeColor fill = theme.accent;
+        const bool lightFill = (fill.r * 299 + fill.g * 587 + fill.b * 114) / 1000 > 150;
+        const ThemeColor checkCol = lightFill ? ThemeColor{14, 14, 16, 255} : ThemeColor{255, 255, 255, 255};
+        for (const UiRect& tile : state.visibleSelectedTiles) {
+            const UiRect badge{tile.x1 - inset - side, tile.y0 + inset, tile.x1 - inset, tile.y0 + inset + side};
+            if (badge.x0 < tile.x0 || badge.y0 < r.gridRect.y0 || badge.y1 > r.gridRect.y1 || badge.x1 > r.gridRect.x1) {
+                continue;  // Tile too small, or the badge is scrolled out of the grid.
+            }
+            mb.softShadow(badge, 0.0f, dip(1.0f, s), side * 0.5f, dip(5.0f, s), {0, 0, 0, 130});
+            mb.rect(badge, fill, side * 0.5f);
+            mb.rect(badge, ThemeColor{255, 255, 255, 255}, side * 0.5f, std::max(1.0f, dip(1.5f, s)));
+            mb.iconGlyph(font, 0xE73E, dip(11.0f, s),
+                    (badge.x0 + badge.x1) * 0.5f, (badge.y0 + badge.y1) * 0.5f, checkCol);
         }
     }
 

@@ -172,10 +172,12 @@ ModalDialogLayout computeModalDialogLayout(
     const float inputGap = state.config.hasInput ? dip(12.0f, s) : 0.0f;
     const float errH = (!state.errorText.empty()) ? (font.lineHeight(UiFontSize::Small) + dip(6.0f, s)) : 0.0f;
     const float msgGap = msgH > 0.0f ? dip(8.0f, s) : 0.0f;
+    const float checkH = state.hasCheckbox() ? dip(28.0f, s) : 0.0f;
+    const float checkGap = state.hasCheckbox() ? dip(12.0f, s) : 0.0f;
 
     const float topBodyH = std::max(
             dip(116.0f, s),
-            contentPadTop + titleH + msgGap + msgH + inputGap + inputH + errH + contentPadBot);
+            contentPadTop + titleH + msgGap + msgH + inputGap + inputH + errH + checkGap + checkH + contentPadBot);
     const float footerH = dip(58.0f, s);
     const float maxCardH = std::max(
             std::min(static_cast<float>(fbHeight), dip(160.0f, s)),
@@ -199,6 +201,11 @@ ModalDialogLayout computeModalDialogLayout(
         const float iy0 = std::min(desiredIy0, maxIy0);
         const float iy1 = std::min(iy0 + inputH, l.footer.y0 - dip(4.0f, s));
         l.inputBox = {l.contentArea.x0, iy0, l.contentArea.x1, iy1};
+    }
+
+    // The checkbox sits at the bottom of the content, so it stays visible when a long message has to be cut off.
+    if (state.hasCheckbox()) {
+        l.checkboxRow = {l.contentArea.x0, l.contentArea.y1 - checkH, l.contentArea.x1, l.contentArea.y1};
     }
 
     // Buttons right-aligned in the footer band (Cancel on left, Confirm on right).
@@ -234,6 +241,7 @@ ModalHitId hitTestModalDialog(
     if (l.confirmBtn.contains(px, py)) return ModalHitId::ConfirmButton;
     if (l.cancelBtn.valid() && l.cancelBtn.contains(px, py)) return ModalHitId::CancelButton;
     if (state.config.hasInput && l.inputBox.contains(px, py)) return ModalHitId::InputBox;
+    if (state.hasCheckbox() && l.checkboxRow.contains(px, py)) return ModalHitId::Checkbox;
     if (l.card.contains(px, py)) return ModalHitId::Card;
     return ModalHitId::Scrim;
 }
@@ -318,9 +326,9 @@ void appendModalDialogMesh(
 
     if (!state.config.message.empty()) {
         const float msgTop = l.contentArea.y0 + titleH + dip(8.0f, s);
-        const float msgBottom = (state.config.hasInput && l.inputBox.valid())
-                ? std::min(l.contentArea.y1, l.inputBox.y0 - dip(6.0f, s))
-                : l.contentArea.y1;
+        float msgBottom = l.contentArea.y1;
+        if (state.config.hasInput && l.inputBox.valid()) msgBottom = std::min(msgBottom, l.inputBox.y0 - dip(6.0f, s));
+        if (state.hasCheckbox()) msgBottom = std::min(msgBottom, l.checkboxRow.y0 - dip(6.0f, s));
         const UiRect msgClip{l.contentArea.x0, msgTop, l.contentArea.x1, msgBottom};
         if (msgClip.valid()) {
             mb.paragraph(font, state.config.message, UiFontSize::Regular,
@@ -381,7 +389,25 @@ void appendModalDialogMesh(
         }
     }
 
-    // 7. Footer Buttons (optional Cancel + Confirm).
+    // 7. Optional checkbox with its label. The whole row is clickable.
+    if (state.hasCheckbox() && l.checkboxRow.valid()) {
+        const bool checked = state.config.checkboxChecked;
+        const bool hov = (state.hovered == ModalHitId::Checkbox);
+        const float side = dip(18.0f, s);
+        const float cy = (l.checkboxRow.y0 + l.checkboxRow.y1) * 0.5f;
+        const UiRect box{l.checkboxRow.x0, std::round(cy - side * 0.5f), l.checkboxRow.x0 + side, std::round(cy + side * 0.5f)};
+        const ThemeColor offBg = dark ? ThemeColor{14, 14, 16, 255} : ThemeColor{255, 255, 255, 255};
+        const ThemeColor offBorder = dark ? ThemeColor{132, 134, 142, 255} : ThemeColor{120, 122, 130, 255};
+        mb.rect(box, checked ? pal.accent : offBg, dip(4.0f, s));
+        mb.rect(box, (checked || hov) ? pal.accent : offBorder, dip(4.0f, s), std::max(1.0f, dip(1.2f, s)));
+        if (checked) {
+            mb.iconGlyph(font, 0xE73E, dip(12.0f, s), (box.x0 + box.x1) * 0.5f, cy, ThemeColor{255, 255, 255, 255});
+        }
+        mb.text(font, state.config.checkboxLabel, UiFontSize::Regular,
+                box.x1 + dip(9.0f, s), l.checkboxRow.y0, l.checkboxRow.height(), true, titleCol, &l.checkboxRow);
+    }
+
+    // 8. Footer Buttons (optional Cancel + Confirm).
     if (l.cancelBtn.valid()) {
         const bool hov = (state.hovered == ModalHitId::CancelButton);
         const bool prs = (state.pressed == ModalHitId::CancelButton && hov);
@@ -417,6 +443,6 @@ void appendModalDialogMesh(
                 l.confirmBtn.y0, l.confirmBtn.height(), true, fg, &l.confirmBtn);
     }
 
-    // 8. Crisp 1px outer rounded border around the entire dialog card (clips slanted banner edges cleanly!).
+    // 9. Crisp 1px outer rounded border around the entire dialog card (clips slanted banner edges cleanly!).
     mb.rect(l.card, cardBorder, cardRad, std::max(1.0f, dip(1.0f, s)));
 }
