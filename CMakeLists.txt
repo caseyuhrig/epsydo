@@ -160,6 +160,7 @@ endif()
 
 add_executable(epsydo
     src/main.cpp
+    src/gpu_memory.cpp
     src/shared_runtime.cpp
     src/viewer_image.cpp
     src/viewer_explorer.cpp
@@ -184,6 +185,8 @@ add_executable(epsydo
     src/settings.cpp
     src/similar_images.cpp
     src/thumb_cache.cpp
+    src/thumb_disk_cache.cpp
+    src/thumb_slots.cpp
     src/thumb_generator.cpp
     src/toast_overlay.cpp
     src/ui_font.cpp
@@ -251,11 +254,14 @@ add_executable(epsydo_tests EXCLUDE_FROM_ALL
     src/delete_plan.cpp
     src/favorites.cpp
     src/file_utils.cpp
+    src/folder_index.cpp
     src/image_io.cpp
     src/item_selection.cpp
     src/logging.cpp
     src/settings.cpp
     src/similar_images.cpp
+    src/thumb_disk_cache.cpp
+    src/thumb_slots.cpp
     src/platform/win32_crash.cpp
     src/platform/win32_file_ops.cpp
     src/platform/win32_system.cpp

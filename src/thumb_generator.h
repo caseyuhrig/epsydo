@@ -25,8 +25,7 @@ struct CompletedThumb {
 
 // Custom thumbnail generator with polymorphic per-type provider dispatch, hung-Shell
 // recovery, native page-1 PDF rendering (for large PDFs and Shell fallbacks), and disk
-// caching under ~/.epsydo/thumbs/<path>/<filename>.thumb512.png (plus .sine2sa4.png for
-// audio and .folder512v4.png for folders).
+// caching (see thumb_disk_cache.h).
 class ThumbGenerator {
 public:
     static constexpr int MAX_THUMB_DIM = 512;
@@ -43,13 +42,6 @@ public:
     static constexpr int PDF_RENDER_TIMEOUT_MS = 15000;
 
     static bool isPdfExtension(const std::filesystem::path& path);
-
-    // Computes the canonical ~/.epsydo/thumbs/<path>/<filename><suffix> cache path for a
-    // resolved source file or directory (.thumb512.png, .sine2sa4.png, or .folder512v4.png).
-    static std::filesystem::path cachePathFor(const std::filesystem::path& sourcePath);
-
-    static bool isThumbCacheFresh(
-            const std::filesystem::path& thumbPath, const std::filesystem::path& sourcePath);
 
     // Builds an edge-padded sRGB-correct mipmap chain (THUMB_MIP_LEVELS levels) safe for
     // sub-rect SAMPLER_2D_ARRAY uploads with LINEAR_MIPMAP_LINEAR filtering.

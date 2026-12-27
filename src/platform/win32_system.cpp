@@ -522,6 +522,12 @@ FileTimes queryFileTimes(const std::filesystem::path& filePath) {
     return result;
 }
 
+bool isCloudOnlyFile(const std::filesystem::path& filePath) {
+    const DWORD attrs = GetFileAttributesW(filePath.c_str());
+    return attrs != INVALID_FILE_ATTRIBUTES &&
+           (attrs & (FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS | FILE_ATTRIBUTE_RECALL_ON_OPEN)) != 0;
+}
+
 std::string utf16BytesToUtf8(const uint8_t* data, const size_t byteLen, const bool littleEndian) {
     const size_t wcharCount = byteLen / 2u;
     if (data == nullptr || wcharCount == 0) return {};

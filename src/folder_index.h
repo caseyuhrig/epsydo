@@ -1,12 +1,15 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <filesystem>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 // Pure C++ STL background folder indexer for image navigation.
@@ -84,6 +87,13 @@ public:
     // Returns true once the current directory scan has finished (non-blocking).
     bool isReady() const;
 
+    // Waits up to `maxWait` for the current scan. Returns whether it has finished.
+    bool waitUntilReady(std::chrono::milliseconds maxWait);
+
+    // "Modified" times of the indexed files, by path (waits if scan is still running).
+    using WriteTimes = std::unordered_map<std::filesystem::path::string_type, std::filesystem::file_time_type>;
+    WriteTimes writeTimes();
+
     // Signals any running scan to cancel and wakes waiters without joining yet.
     void requestStop();
 
@@ -101,7 +111,17 @@ private:
         bool hasWriteTime = false;
     };
 
-    void cancelAndJoinWorker();
+    // A canceled scan can hang for a while in a slow or offline folder. It is left to finish by itself, so
+    // opening another folder never waits for it.
+    struct Scan {
+        std::thread thread;
+        std::shared_ptr<std::atomic<bool>> cancelled = std::make_shared<std::atomic<bool>>(false);
+        std::shared_ptr<std::atomic<bool>> finished = std::make_shared<std::atomic<bool>>(false);
+    };
+
+    void cancelScans();
+    void runScan(const std::filesystem::path& dir, const std::optional<std::filesystem::path>& focusFile,
+            FolderSortOrder initialOrder, const std::atomic<bool>& cancelled);
     void startScan(const std::filesystem::path& dir, const std::optional<std::filesystem::path>& focusFile);
     static void sortEntries(std::vector<Entry>& entries, FolderSortOrder order);
 
@@ -116,6 +136,5 @@ private:
     bool ready_ = true;
     bool stopping_ = false;
 
-    std::atomic<bool> cancelRequested_{false};
-    std::thread worker_;
+    std::vector<Scan> scans_;  // The last one is current.
 };

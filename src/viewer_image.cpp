@@ -1916,9 +1916,9 @@ void ViewerApp::destroy() {
             starMaterialInstance = nullptr;
         }
         thumbGridMesh.destroy(engine, scene);
-        if (thumbArrayTexture != nullptr) {
-            engine->destroy(thumbArrayTexture);
-            thumbArrayTexture = nullptr;
+        if (thumbAtlas.texture != nullptr) {
+            engine->destroy(thumbAtlas.texture);
+            thumbAtlas.texture = nullptr;
         }
         if (thumbMaterialInstance != nullptr) {
             engine->destroy(thumbMaterialInstance);

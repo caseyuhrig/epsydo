@@ -57,9 +57,6 @@ public:
     // (excludes heavy-lane jobs so initial window presentation never stalls waiting on big PDFs/audio/video).
     bool hasFastPendingWork() const;
 
-    // Computes ~/.epsydo/thumbs/<path>/<filename>.thumb512.png for a resolved source path.
-    static std::filesystem::path cachePathFor(const std::filesystem::path& sourcePath);
-
 private:
     bool isCancelled(uint64_t folderGeneration, uint64_t workToken) const;
     void ensureHeavyWorkersStartedLocked();

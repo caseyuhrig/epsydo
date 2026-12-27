@@ -6,6 +6,7 @@
 #include "image_io.h"
 #include "logging.h"
 #include "platform.h"
+#include "thumb_slots.h"
 #include "ui_primitives.h"
 
 #include <filament/TextureSampler.h>
@@ -25,11 +26,12 @@
 namespace filament {
 class Renderer;
 class SwapChain;
+class Texture;
 class View;
 }  // namespace filament
 
 // UI shell icon atlas dimensions.
-constexpr uint32_t UI_ICON_SLOTS = 256;
+constexpr uint32_t UI_ICON_SLOTS = 255;  // Not more: Filament counts the layers of a texture in 8 bits.
 constexpr int UI_ICON_TEX_DIM = 32;
 
 // Window sizing & backdrop constants.
@@ -44,16 +46,6 @@ constexpr int WINDOW_ROWS_BELOW_MONITOR = 1;
 // Dark neutral background shown behind transparent images, letterbox margins, and thumbnail grid.
 constexpr float CLEAR_SRGB = 0.08f;
 constexpr float CLEAR_LINEAR = 0.007f;
-
-// Thumbnail grid GPU cache sizing & runtime-configurable layout.
-// 509 dynamic LRU layers keep multiple pages resident in VRAM; the final 3 reserved layers hold
-// the active hover video/audio preview and reusable "Rendering..." / "Unavailable" placeholders
-// drawn in the same single draw call.
-constexpr uint32_t THUMB_GPU_SLOTS = 512;
-constexpr uint32_t THUMB_DYNAMIC_SLOTS = THUMB_GPU_SLOTS - 3;
-constexpr uint32_t THUMB_VIDEO_PREVIEW_LAYER = THUMB_GPU_SLOTS - 3;
-constexpr uint32_t THUMB_LOADING_LAYER = THUMB_GPU_SLOTS - 2;
-constexpr uint32_t THUMB_FAILED_LAYER = THUMB_GPU_SLOTS - 1;
 
 using WindowId = uint64_t;
 constexpr WindowId INVALID_WINDOW_ID = 0;
@@ -218,16 +210,29 @@ inline void configureUiVertex(filament::VertexBuffer::Builder& b) {
             offsetof(UiVertex, halfW), sizeof(UiVertex));
 }
 
-struct ThumbGpuSlot {
-    bool occupied = false;
-    uint64_t folderGeneration = 0;
-    size_t fileIndex = 0;
-    std::string pathKey;
-    int width = 0;
-    int height = 0;
-    bool bottomIsLight = false;
-    bool isFullFrameThumb = false;
-    uint64_t lastUsedTick = 0;
+// The GPU texture that holds the thumbnails. After the regular slots come three fixed ones: the hover preview and the
+// "Rendering..." and "Unavailable" pictures.
+struct ThumbAtlas {
+    filament::Texture* texture = nullptr;
+    int firstMip = 0;              // Which size of a thumbnail goes in at full size. See ThumbAtlasSize.
+    bool forSmallTiles = false;
+    size_t forTilesOnScreen = 0;
+    ThumbSlots slots;
+
+    uint32_t videoPreviewSlot() const { return slots.capacity(); }
+    uint32_t loadingSlot() const { return slots.capacity() + 1; }
+    uint32_t failedSlot() const { return slots.capacity() + 2; }
+
+    struct Spot {
+        uint32_t layer = 0;
+        uint32_t column = 0;
+        uint32_t row = 0;
+    };
+    Spot spotOf(const uint32_t slot) const {
+        const uint32_t side = ThumbAtlasSize::picturesPerSide(firstMip);
+        const uint32_t onLayer = slot % (side * side);
+        return {slot / (side * side), onLayer % side, onLayer / side};
+    }
 };
 
 struct ThumbTileBox {
@@ -431,7 +436,7 @@ inline std::vector<uint8_t> renderEmptyFolderCardRgba(const int width, const int
     platform::drawCenteredTextOnRgba(
             rgba.data(), width, height,
             24, height / 2 + 8, width - 24, height / 2 + 40,
-            "Drop an image or folder, press Backspace to go up, or Q to close",
+            "Drop an image or folder, press Backspace to go up, or Esc to close",
             15, false, 152, 158, 168, false);
     return rgba;
 }

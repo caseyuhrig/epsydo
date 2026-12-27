@@ -1,5 +1,6 @@
 #include "viewer_app.h"
 #include "settings.h"
+#include "thumb_disk_cache.h"
 
 #include <filament/Engine.h>
 #include <filament/Material.h>
@@ -31,6 +32,40 @@ using filament::math::float3;
 // Polymorphic view mode: ExplorerViewMode
 // =============================================================================
 
+namespace {
+
+// The folder itself, or the closest folder above it that still exists, or else the home folder.
+std::filesystem::path nearestExistingFolder(std::filesystem::path folder) {
+    while (!folder.empty()) {
+        std::error_code ec;
+        if (std::filesystem::is_directory(folder, ec) && !ec) return folder;
+        const std::filesystem::path parent = folder.parent_path();
+        if (parent == folder) break;
+        folder = parent;
+    }
+    return platform::userHomeDir();
+}
+
+// Takes the most recent folder from a Back or Forward list, dropping ones that are gone or already open.
+std::filesystem::path takeExistingFolder(std::vector<std::filesystem::path>& history, const std::filesystem::path& current) {
+    while (!history.empty()) {
+        const std::filesystem::path folder = history.back();
+        history.pop_back();
+        std::error_code ec;
+        if (std::filesystem::is_directory(folder, ec) && !ec && !pathsEqual(folder, current)) return folder;
+    }
+    return {};
+}
+
+// Opening a folder waits this long for its file list, so normal folders appear in one go. Slower ones open
+// empty and fill in when the list is there.
+constexpr std::chrono::milliseconds FOLDER_LOAD_WAIT{300};
+
+// Quick filter scans finish before this, so they don't flash a progress window.
+constexpr int FILTER_PROGRESS_DELAY_MS = 400;
+
+}  // namespace
+
 void ExplorerViewMode::onTick(ViewerApp& app) {
     app.handleThumbNavigation();
     if (app.pollAndUploadCompletedThumbs()) {
@@ -49,18 +84,7 @@ void ExplorerViewMode::onExternalFolderChange(ViewerApp& app) {
     // step cleanly up to the nearest existing parent directory instead of stranding the window.
     std::error_code dirEc;
     if (!std::filesystem::is_directory(watchedDir, dirEc) || dirEc) {
-        std::filesystem::path fallback = watchedDir.parent_path();
-        while (!fallback.empty()) {
-            std::error_code pEc;
-            if (std::filesystem::is_directory(fallback, pEc) && !pEc) break;
-            const std::filesystem::path nextParent = fallback.parent_path();
-            if (nextParent == fallback) {
-                fallback.clear();
-                break;
-            }
-            fallback = nextParent;
-        }
-        if (fallback.empty()) fallback = platform::userHomeDir();
+        const std::filesystem::path fallback = nearestExistingFolder(watchedDir);
         log("Watched folder removed externally (" + utf8FromPath(watchedDir)
                 + "); navigating up to " + utf8FromPath(fallback));
         app.navigateThumbnailDirectory(fallback, std::nullopt, /*recordHistory=*/false);
@@ -72,6 +96,13 @@ void ExplorerViewMode::onExternalFolderChange(ViewerApp& app) {
     const std::optional<std::filesystem::path> focus =
             prevImgFocus.empty() ? std::nullopt : std::optional<std::filesystem::path>(prevImgFocus);
     app.folderIndex.refresh(focus);
+    if (!app.folderIndex.waitUntilReady(FOLDER_LOAD_WAIT)) {
+        // Keep showing the old list until the new one is there. tickWindowApp() picks it up.
+        app.pendingAsyncTabReload = true;
+        app.pendingAsyncTabFocus = prevItemPath.empty() ? std::nullopt : std::optional<std::filesystem::path>(prevItemPath);
+        app.pendingAsyncTabScrollY = app.thumbScrollY;
+        return;
+    }
     const std::vector<std::filesystem::path> latestDirs = app.folderIndex.allDirectories();
     const std::vector<std::filesystem::path> latest = app.folderIndex.allFiles();
     const std::vector<std::filesystem::path> latestOther = app.folderIndex.allOtherFiles();
@@ -456,6 +487,10 @@ void ViewerApp::saveSettings() const {
     s.thumbCellSize = thumbLayout.cellSize;
     s.viewSizeMode = (viewSizeMode == ViewSizeMode::Fullscreen) ? 1
             : (viewSizeMode == ViewSizeMode::Actual ? 2 : 0);
+    if (thumbnailMode) {
+        // The grid is never fullscreen, but that must not undo the folder's Fullscreen setting for images.
+        s.viewSizeMode = SettingsStore::loadForFolder(activeFolderPath()).viewSizeMode;
+    }
     s.blackBackground = blackBackground;
     s.slideshowIntervalMs = slideshowIntervalMs;
     s.slideshowShuffle = slideshowShuffle;
@@ -632,6 +667,7 @@ void ViewerApp::adjustThumbCellSize(const int deltaPx) {
 
     thumbLayout.cellSize = next;
     saveSettings();
+    const bool newAtlas = ensureThumbResourcesInitialized();
 
     if (!thumbFiles.empty() && fbW > 0 && fbH > 0) {
         const ThumbGridMetrics newM = computeThumbMetrics(fbW, fbH);
@@ -643,6 +679,7 @@ void ViewerApp::adjustThumbCellSize(const int deltaPx) {
         } else {
             thumbScrollY = std::clamp(thumbScrollY, 0.0, newM.maxScrollY);
         }
+        if (newAtlas) preloadVisibleThumbsBeforePresent(fbW, fbH, 250);
     }
 
     thumbQueueDirty = true;
@@ -697,19 +734,19 @@ void ViewerApp::populateThumbAspectRatios(const bool probeUncachedImages) {
             thumbAspectRatios[i] = 1.0f;
             continue;
         }
-        if (const auto slotIt = thumbFileToSlot.find(i); slotIt != thumbFileToSlot.end()) {
-            const ThumbGpuSlot& slot = thumbGpuSlots[slotIt->second];
+        if (const auto loaded = thumbAtlas.slots.find(i)) {
+            const ThumbGpuSlot& slot = thumbAtlas.slots.at(*loaded);
             if (slot.isFullFrameThumb && slot.width > 0 && slot.height > 0) {
                 const float ar = std::clamp(
                         static_cast<float>(slot.width) / static_cast<float>(slot.height), 0.45f, 2.8f);
                 thumbAspectRatios[i] = ar;
-                if (shared != nullptr && !slot.pathKey.empty()) {
-                    shared->cacheAspectRatio(slot.pathKey, ar);
+                if (shared != nullptr && !slot.key.empty()) {
+                    shared->cacheAspectRatio(slot.key, ar);
                 }
                 continue;
             }
         }
-        const std::string key = utf8FromPath(thumbFiles[i]);
+        const std::string key = contentKey(thumbFiles[i]);
         if (shared != nullptr) {
             if (const auto it = shared->aspectRatioCache.find(key); it != shared->aspectRatioCache.end()) {
                 thumbAspectRatios[i] = it->second;
@@ -973,13 +1010,14 @@ std::vector<uint8_t> ViewerApp::renderThumbPlaceholderRgba(
     return rgba;
 }
 
-void ViewerApp::uploadThumbPlaceholderLayer(const uint32_t layer, const std::vector<uint8_t>& rgba) {
-    auto mips = ThumbCache::buildMipChain(
-            rgba.data(), ThumbCache::MAX_THUMB_DIM, ThumbCache::MAX_THUMB_DIM, /*opaqueEdgeClamp=*/true);
-    for (uint8_t level = 0; level < mips.size(); level++) {
-        auto& m = mips[level];
-        thumbArrayTexture->setImage(*engine, level,
-                0, 0, layer,
+void ViewerApp::uploadThumbPicture(const uint32_t slot, std::vector<ThumbMipLevel> mips) {
+    const ThumbAtlas::Spot spot = thumbAtlas.spotOf(slot);
+    for (size_t mip = static_cast<size_t>(thumbAtlas.firstMip); mip < mips.size(); mip++) {
+        ThumbMipLevel& m = mips[mip];
+        if (m.width <= 0 || m.height <= 0 || m.rgba.empty()) continue;
+        const uint32_t dim = static_cast<uint32_t>(ThumbCache::MAX_THUMB_DIM) >> mip;
+        thumbAtlas.texture->setImage(*engine, mip - static_cast<size_t>(thumbAtlas.firstMip),
+                spot.column * dim, spot.row * dim, spot.layer,
                 static_cast<uint32_t>(m.width),
                 static_cast<uint32_t>(m.height),
                 1,
@@ -988,17 +1026,42 @@ void ViewerApp::uploadThumbPlaceholderLayer(const uint32_t layer, const std::vec
     }
 }
 
-void ViewerApp::ensureThumbResourcesInitialized() {
-    if (thumbArrayTexture != nullptr) return;
+bool ViewerApp::ensureThumbResourcesInitialized(size_t tilesOnScreen) {
+    const bool smallTiles = ThumbAtlasSize::isSmallTile(thumbLayout.cellSize);
+    if (tilesOnScreen == 0) {
+        const WindowRect window = thumbnailMode
+                ? currentWindowRect()
+                : (hasExplorerSavedRect ? explorerSavedRect : defaultExplorerWindowRect(monitorForWindow(activeWindow())));
+        const int cell = std::max(thumbLayout.cellSize, 1);
+        tilesOnScreen = static_cast<size_t>(std::max(window.width / cell, 1)) *
+                static_cast<size_t>(std::max(window.height, 0) / cell + 2);  // Two rows can be partly visible.
+    }
+    if (thumbAtlas.texture != nullptr) {
+        const bool roomy = tilesOnScreen <= thumbAtlas.slots.capacity() || tilesOnScreen <= thumbAtlas.forTilesOnScreen;
+        if (roomy && thumbAtlas.forSmallTiles == smallTiles) return false;
+        // Give the memory back first: there may not be room for two.
+        thumbGridMesh.hide(scene);
+        engine->destroy(thumbAtlas.texture);
+        thumbAtlas.texture = nullptr;
+        engine->flushAndWait();
+    }
 
-    thumbArrayTexture = filament::Texture::Builder()
-            .width(ThumbCache::MAX_THUMB_DIM)
-            .height(ThumbCache::MAX_THUMB_DIM)
-            .depth(THUMB_GPU_SLOTS)
-            .levels(ThumbCache::THUMB_MIP_LEVELS)
+    const ThumbAtlasSize size = ThumbAtlasSize::choose(thumbLayout.cellSize, tilesOnScreen);
+    thumbAtlas.firstMip = size.firstMip;
+    thumbAtlas.forSmallTiles = smallTiles;
+    thumbAtlas.forTilesOnScreen = tilesOnScreen;
+    thumbAtlas.slots.reset(size.slots() - ThumbAtlasSize::FIXED_SLOTS);
+    thumbAtlas.texture = filament::Texture::Builder()
+            .width(ThumbAtlasSize::LAYER_DIM)
+            .height(ThumbAtlasSize::LAYER_DIM)
+            .depth(size.layers)
+            .levels(static_cast<uint8_t>(ThumbCache::THUMB_MIP_LEVELS - size.firstMip))
             .sampler(filament::Texture::Sampler::SAMPLER_2D_ARRAY)
             .format(filament::Texture::InternalFormat::SRGB8_A8)
             .build(*engine);
+    log("Thumbnail texture: " + std::to_string(size.slots()) + " pictures of "
+            + std::to_string(ThumbCache::MAX_THUMB_DIM >> size.firstMip) + " px, "
+            + formatBytes(size.bytes()));
 
     static const std::vector<uint8_t> kLoadingPlaceholder = renderThumbPlaceholderRgba(
             ThumbCache::MAX_THUMB_DIM, "Rendering...",
@@ -1006,16 +1069,23 @@ void ViewerApp::ensureThumbResourcesInitialized() {
     static const std::vector<uint8_t> kFailedPlaceholder = renderThumbPlaceholderRgba(
             ThumbCache::MAX_THUMB_DIM, "Unavailable",
             44, 24, 26, 72, 38, 42, 204, 150, 154);
-    uploadThumbPlaceholderLayer(THUMB_LOADING_LAYER, kLoadingPlaceholder);
-    uploadThumbPlaceholderLayer(THUMB_FAILED_LAYER, kFailedPlaceholder);
+    const auto uploadPlaceholder = [this](const uint32_t slot, const std::vector<uint8_t>& rgba) {
+        uploadThumbPicture(slot, ThumbCache::buildMipChain(
+                rgba.data(), ThumbCache::MAX_THUMB_DIM, ThumbCache::MAX_THUMB_DIM, /*opaqueEdgeClamp=*/true));
+    };
+    uploadPlaceholder(thumbAtlas.loadingSlot(), kLoadingPlaceholder);
+    uploadPlaceholder(thumbAtlas.failedSlot(), kFailedPlaceholder);
 
     if (thumbMaterialInstance == nullptr) {
         thumbMaterialInstance = shared->thumbMaterial->createInstance();
         thumbMaterialInstance->setParameter("background", float3{CLEAR_LINEAR, CLEAR_LINEAR, CLEAR_LINEAR});
     }
-    thumbMaterialInstance->setParameter("thumbs", thumbArrayTexture, thumbArraySampler());
+    thumbMaterialInstance->setParameter("thumbs", thumbAtlas.texture, thumbArraySampler());
 
     thumbCache.start();
+    thumbQueueDirty = true;
+    thumbGridDirty = true;
+    return true;
 }
 
 WindowRect ViewerApp::defaultExplorerWindowRect(const MonitorBounds& monitor) {
@@ -1153,7 +1223,10 @@ void ViewerApp::syncActiveTabState(const std::filesystem::path& dir) {
     tab.directory = dir;
     tab.favoritesOnly = thumbFavoritesOnly;
     tab.scrollY = thumbScrollY;
-    if (thumbSelected < thumbFiles.size()) {
+    if (pendingAsyncTabReload) {  // The grid isn't filled yet, so keep the place it will open at.
+        tab.scrollY = pendingAsyncTabScrollY.value_or(0.0);
+        tab.selectedPath = pendingAsyncTabFocus.value_or(std::filesystem::path{});
+    } else if (thumbSelected < thumbFiles.size()) {
         tab.selectedPath = thumbFiles[thumbSelected];
     } else {
         tab.selectedPath.clear();
@@ -1265,7 +1338,9 @@ void ViewerApp::prepareExplorerStateAndRegions(const int fbWidth, const int fbHe
     }
 
     // Status bar text (cache selected file size query so resize does zero disk I/O!).
-    std::string leftStatus = std::to_string(thumbFiles.size()) + (thumbFiles.size() == 1 ? " item" : " items");
+    std::string leftStatus = (pendingAsyncTabReload && thumbFiles.empty())
+            ? std::string("Loading folder...")
+            : std::to_string(thumbFiles.size()) + (thumbFiles.size() == 1 ? " item" : " items");
     if (similarReviewActive) {
         leftStatus += "  |  Similar: " + std::to_string(similarGroupCount) +
                 (similarGroupCount == 1 ? " group" : " groups") + " (Esc to exit)";
@@ -1566,7 +1641,7 @@ bool ViewerApp::allVisibleThumbsReady(const int fbWidth, const int fbHeight) con
         size_t rowStart = 0, rowEnd = 0;
         m.rowRange(row, thumbFiles.size(), rowStart, rowEnd);
         for (size_t idx = rowStart; idx < rowEnd; idx++) {
-            if (thumbFileToSlot.find(idx) == thumbFileToSlot.end() &&
+            if (!thumbAtlas.slots.find(idx).has_value() &&
                 thumbFailedIndices.find(idx) == thumbFailedIndices.end()) {
                 return false;
             }
@@ -1576,7 +1651,7 @@ bool ViewerApp::allVisibleThumbsReady(const int fbWidth, const int fbHeight) con
 }
 
 void ViewerApp::preloadVisibleThumbsBeforePresent(const int fbWidth, const int fbHeight, const int maxWaitMs) {
-    if (thumbFiles.empty() || thumbArrayTexture == nullptr) return;
+    if (thumbFiles.empty() || thumbAtlas.texture == nullptr) return;
     scheduleVisibleThumbnails(fbWidth, fbHeight);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(maxWaitMs);
     while (!allVisibleThumbsReady(fbWidth, fbHeight)) {
@@ -1599,6 +1674,12 @@ void ViewerApp::scheduleVisibleThumbnails(const int fbWidth, const int fbHeight)
     int firstVisibleRow = 0, lastVisibleRow = -1;
     m.visibleRowRange(thumbScrollY, pad, firstVisibleRow, lastVisibleRow);
     if (lastVisibleRow < firstVisibleRow) return;
+
+    size_t lastRowBegin = 0;
+    m.rowRange(firstVisibleRow, thumbFiles.size(), thumbVisibleBegin, thumbVisibleEnd);
+    m.rowRange(lastVisibleRow, thumbFiles.size(), lastRowBegin, thumbVisibleEnd);
+    const size_t onScreen = thumbVisibleEnd - thumbVisibleBegin + 1;  // And the selected item.
+    if (thumbAtlas.texture != nullptr) ensureThumbResourcesInitialized(onScreen);  // The window may have grown.
 
     // Skip locking ThumbCache & waking worker threads when a 1px window resize
     // didn't change the visible tile rows, columns, folder generation, or selection.
@@ -1628,8 +1709,8 @@ void ViewerApp::scheduleVisibleThumbnails(const int fbWidth, const int fbHeight)
         size_t rowStart = 0, rowEnd = 0;
         m.rowRange(row, thumbFiles.size(), rowStart, rowEnd);
         for (size_t idx = rowStart; idx < rowEnd; idx++) {
-            if (const auto it = thumbFileToSlot.find(idx); it != thumbFileToSlot.end()) {
-                thumbGpuSlots[it->second].lastUsedTick = tick;
+            if (thumbAtlas.slots.find(idx).has_value()) {
+                thumbAtlas.slots.touch(idx, tick);
                 continue;
             }
             if (thumbFailedIndices.find(idx) != thumbFailedIndices.end()) continue;
@@ -1638,32 +1719,41 @@ void ViewerApp::scheduleVisibleThumbnails(const int fbWidth, const int fbHeight)
     };
 
     // Touch lookahead rows with an earlier tick, then visible rows with the newest tick so LRU
-    // eviction always preserves the visible page first, then adjacent pages.
-    const uint64_t lookaheadTick = ++thumbLruTick;
+    // eviction always preserves the visible page first, then adjacent pages. Only preload what fits next to
+    // the visible page and the selected item.
+    size_t room = thumbAtlas.slots.capacity() - std::min<size_t>(thumbAtlas.slots.capacity(), onScreen);
+    thumbLookaheadTick = ++thumbLruTick;
+    const auto inspectLookaheadRow = [&](const int row) {
+        size_t rowStart = 0, rowEnd = 0;
+        m.rowRange(row, thumbFiles.size(), rowStart, rowEnd);
+        const size_t count = rowEnd - std::min(rowStart, rowEnd);
+        if (count > room) {
+            room = 0;
+            return;
+        }
+        room -= count;
+        inspectRow(row, thumbLookaheadTick, missingLookahead);
+    };
     for (int dist = 1; dist <= lookaheadRows; dist++) {
         const int belowRow = lastVisibleRow + dist;
-        if (belowRow <= preLastRow) {
-            inspectRow(belowRow, lookaheadTick, missingLookahead);
-        }
+        if (belowRow <= preLastRow) inspectLookaheadRow(belowRow);
         const int aboveRow = firstVisibleRow - dist;
-        if (aboveRow >= preFirstRow) {
-            inspectRow(aboveRow, lookaheadTick, missingLookahead);
-        }
+        if (aboveRow >= preFirstRow) inspectLookaheadRow(aboveRow);
     }
 
-    const uint64_t visibleTick = ++thumbLruTick;
+    thumbVisibleTick = ++thumbLruTick;
     // Always prioritize the currently selected thumbnail first if it hasn't finished rendering yet.
     bool selectedQueuedFirst = false;
     if (thumbSelected < thumbFiles.size()) {
-        if (const auto it = thumbFileToSlot.find(thumbSelected); it != thumbFileToSlot.end()) {
-            thumbGpuSlots[it->second].lastUsedTick = visibleTick;
+        if (thumbAtlas.slots.find(thumbSelected).has_value()) {
+            thumbAtlas.slots.touch(thumbSelected, thumbVisibleTick);
         } else if (thumbFailedIndices.find(thumbSelected) == thumbFailedIndices.end()) {
             missingVisible.push_back(thumbSelected);
             selectedQueuedFirst = true;
         }
     }
     for (int row = firstVisibleRow; row <= lastVisibleRow; row++) {
-        inspectRow(row, visibleTick, missingVisible);
+        inspectRow(row, thumbVisibleTick, missingVisible);
     }
     if (selectedQueuedFirst && missingVisible.size() > 1) {
         // Remove duplicate of thumbSelected if it also appeared in the visible row scan.
@@ -1678,7 +1768,7 @@ void ViewerApp::scheduleVisibleThumbnails(const int fbWidth, const int fbHeight)
 }
 
 bool ViewerApp::pollAndUploadCompletedThumbs() {
-    if (!thumbnailMode || thumbArrayTexture == nullptr) return false;
+    if (!thumbnailMode || thumbAtlas.texture == nullptr) return false;
     std::vector<CompletedThumb> ready;
     ready.reserve(16);
     if (thumbCache.pollCompleted(ready, 16) == 0) return false;
@@ -1694,62 +1784,27 @@ bool ViewerApp::pollAndUploadCompletedThumbs() {
             continue;
         }
 
-        uint32_t slotIdx = 0;
-        if (const auto existing = thumbFileToSlot.find(done.fileIndex); existing != thumbFileToSlot.end()) {
-            slotIdx = existing->second;
-        } else {
-            bool foundFree = false;
-            uint64_t oldestInactiveTick = UINT64_MAX;
-            uint32_t oldestInactiveSlot = 0;
-            bool hasInactive = false;
-            uint64_t oldestActiveTick = UINT64_MAX;
-            uint32_t oldestActiveSlot = 0;
-            for (uint32_t i = 0; i < THUMB_DYNAMIC_SLOTS; i++) {
-                if (!thumbGpuSlots[i].occupied) {
-                    slotIdx = i;
-                    foundFree = true;
-                    break;
-                }
-                if (thumbGpuSlots[i].folderGeneration != thumbFolderGen) {
-                    if (thumbGpuSlots[i].lastUsedTick < oldestInactiveTick) {
-                        oldestInactiveTick = thumbGpuSlots[i].lastUsedTick;
-                        oldestInactiveSlot = i;
-                        hasInactive = true;
-                    }
-                } else if (thumbGpuSlots[i].lastUsedTick < oldestActiveTick) {
-                    oldestActiveTick = thumbGpuSlots[i].lastUsedTick;
-                    oldestActiveSlot = i;
-                }
-            }
-            if (!foundFree) {
-                slotIdx = hasInactive ? oldestInactiveSlot : oldestActiveSlot;
-                if (thumbGpuSlots[slotIdx].folderGeneration == thumbFolderGen) {
-                    thumbFileToSlot.erase(thumbGpuSlots[slotIdx].fileIndex);
-                }
-            }
-        }
+        ThumbGpuSlot info;
+        info.key = (done.fileIndex < thumbKeys.size()) ? thumbKeys[done.fileIndex] : std::string{};
+        info.width = done.width;
+        info.height = done.height;
+        info.bottomIsLight = done.bottomIsLight;
+        info.isFullFrameThumb = done.isFullFrameThumb;
+        const std::string key = info.key;
+        const bool onScreen = done.fileIndex == thumbSelected ||
+                (done.fileIndex >= thumbVisibleBegin && done.fileIndex < thumbVisibleEnd);
+        const std::optional<uint32_t> slot = thumbAtlas.slots.place(
+                done.fileIndex, std::move(info), onScreen ? thumbVisibleTick : thumbLookaheadTick);
+        if (!slot.has_value()) continue;  // No room next to what is on screen. It loads when scrolled to.
 
-        thumbLruTick++;
-        ThumbGpuSlot& gpuSlot = thumbGpuSlots[slotIdx];
-        gpuSlot.occupied = true;
-        gpuSlot.folderGeneration = thumbFolderGen;
-        gpuSlot.fileIndex = done.fileIndex;
-        gpuSlot.pathKey = (done.fileIndex < thumbFiles.size()) ? utf8FromPath(thumbFiles[done.fileIndex]) : std::string{};
-        gpuSlot.width = done.width;
-        gpuSlot.height = done.height;
-        gpuSlot.bottomIsLight = done.bottomIsLight;
-        gpuSlot.isFullFrameThumb = done.isFullFrameThumb;
-        gpuSlot.lastUsedTick = thumbLruTick;
-        thumbFileToSlot[done.fileIndex] = slotIdx;
-
-        if (done.colorMask != 0 && shared != nullptr && !gpuSlot.pathKey.empty()) {
-            shared->cacheColorMask(gpuSlot.pathKey, done.colorMask);
+        if (shared != nullptr && !key.empty()) {
+            shared->cacheColorMask(key, done.colorMask);
         }
         if (done.isFullFrameThumb && done.width > 0 && done.height > 0) {
             const float ar = std::clamp(
                     static_cast<float>(done.width) / static_cast<float>(done.height), 0.45f, 2.8f);
-            if (shared != nullptr && !gpuSlot.pathKey.empty()) {
-                shared->cacheAspectRatio(gpuSlot.pathKey, ar);
+            if (shared != nullptr && !key.empty()) {
+                shared->cacheAspectRatio(key, ar);
             }
             if (done.fileIndex < thumbAspectRatios.size() &&
                 std::abs(thumbAspectRatios[done.fileIndex] - ar) > 0.02f) {
@@ -1759,15 +1814,7 @@ bool ViewerApp::pollAndUploadCompletedThumbs() {
             }
         }
 
-        for (uint8_t level = 0; level < done.mips.size(); level++) {
-            ThumbMipLevel& m = done.mips[level];
-            if (m.width <= 0 || m.height <= 0 || m.rgba.empty()) continue;
-            thumbArrayTexture->setImage(*engine, level,
-                    0, 0, slotIdx,
-                    static_cast<uint32_t>(m.width), static_cast<uint32_t>(m.height), 1,
-                    pixelBufferFromVector(std::move(m.rgba),
-                            filament::Texture::Format::RGBA, filament::Texture::Type::UBYTE));
-        }
+        uploadThumbPicture(*slot, std::move(done.mips));
         changed = true;
     }
     return changed;
@@ -1899,8 +1946,8 @@ void ViewerApp::tickVideoPreview() {
             const int maxDim = ThumbCache::MAX_THUMB_DIM;
             int targetW = maxDim & ~1;
             int targetH = std::max(32, ((maxDim * 9) / 16) & ~1);
-            if (const auto slotIt = thumbFileToSlot.find(videoPreviewFileIndex); slotIt != thumbFileToSlot.end()) {
-                const ThumbGpuSlot& gs = thumbGpuSlots[slotIt->second];
+            if (const auto loaded = thumbAtlas.slots.find(videoPreviewFileIndex)) {
+                const ThumbGpuSlot& gs = thumbAtlas.slots.at(*loaded);
                 if (gs.isFullFrameThumb && gs.width > 0 && gs.height > 0) {
                     const double scale = std::min(1.0,
                             static_cast<double>(maxDim) / static_cast<double>(std::max(gs.width, gs.height)));
@@ -1931,21 +1978,12 @@ void ViewerApp::tickVideoPreview() {
         }
         int fw = 0, fh = 0;
         if (hoverPreviewStream->takeLatestFrame(videoPreviewFrameScratch, fw, fh)) {
-            if (thumbArrayTexture != nullptr &&
+            if (thumbAtlas.texture != nullptr &&
                 fw > 0 && fh > 0 &&
                 fw <= ThumbCache::MAX_THUMB_DIM && fh <= ThumbCache::MAX_THUMB_DIM) {
-                auto mips = ThumbCache::buildMipChain(
+                uploadThumbPicture(thumbAtlas.videoPreviewSlot(), ThumbCache::buildMipChain(
                         videoPreviewFrameScratch.data(), fw, fh,
-                        /*opaqueEdgeClamp=*/!videoPreviewIsAudio);
-                for (uint8_t level = 0; level < mips.size(); level++) {
-                    ThumbMipLevel& m = mips[level];
-                    if (m.width <= 0 || m.height <= 0 || m.rgba.empty()) continue;
-                    thumbArrayTexture->setImage(*engine, level,
-                            0, 0, THUMB_VIDEO_PREVIEW_LAYER,
-                            static_cast<uint32_t>(m.width), static_cast<uint32_t>(m.height), 1,
-                            pixelBufferFromVector(std::move(m.rgba),
-                                    filament::Texture::Format::RGBA, filament::Texture::Type::UBYTE));
-                }
+                        /*opaqueEdgeClamp=*/!videoPreviewIsAudio));
                 if (!videoPreviewHasFrame || videoPreviewW != fw || videoPreviewH != fh) {
                     videoPreviewHasFrame = true;
                     videoPreviewW = fw;
@@ -1991,7 +2029,7 @@ void ViewerApp::scrollGridToThumbTop(const float desiredThumbY0) {
 }
 
 void ViewerApp::rebuildThumbGridMesh(const int fbWidth, const int fbHeight) {
-    if (thumbArrayTexture == nullptr) return;
+    if (thumbAtlas.texture == nullptr) return;
     const ThumbGridMetrics m = computeThumbMetrics(fbWidth, fbHeight);
     thumbScrollY = std::clamp(thumbScrollY, 0.0, m.maxScrollY);
     currentVisibleCaptions.clear();
@@ -2039,6 +2077,24 @@ void ViewerApp::rebuildThumbGridMesh(const int fbWidth, const int fbHeight) {
         indices.push_back(base + 3);
     };
 
+    // Draws the picture in a slot. The coordinates run from 0 to 1 over the 512 px a picture can take up.
+    const auto appendPicture = [&](
+            const float x0, const float y0, const float x1, const float y1,
+            const float u0, const float v0, const float u1, const float v1,
+            const uint32_t slot) {
+        constexpr float kDim = static_cast<float>(ThumbCache::MAX_THUMB_DIM);
+        // Stay far enough from the edges that smoothing never mixes in the picture next to it. Smaller copies are
+        // coarser, so they need more distance.
+        const float texelsPerPixel = std::max((u1 - u0) / std::max(x1 - x0, 1.0f), (v1 - v0) / std::max(y1 - y0, 1.0f)) * kDim;
+        const float mip = std::max(static_cast<float>(thumbAtlas.firstMip), std::ceil(std::log2(std::max(texelsPerPixel, 1.0f))));
+        const float edge = 0.5f * std::exp2(mip) / kDim;
+        const ThumbAtlas::Spot spot = thumbAtlas.spotOf(slot);
+        const float side = static_cast<float>(ThumbAtlasSize::picturesPerSide(thumbAtlas.firstMip));
+        const auto u = [&](const float v) { return (static_cast<float>(spot.column) + std::clamp(v, edge, 1.0f - edge)) / side; };
+        const auto v = [&](const float t) { return (static_cast<float>(spot.row) + std::clamp(t, edge, 1.0f - edge)) / side; };
+        appendQuad(x0, y0, x1, y1, 1.0f, 1.0f, 1.0f, u(u0), v(v0), u(u1), v(v1), static_cast<float>(spot.layer), 1.0f);
+    };
+
     // Theme-matched content backdrop across the grid pane.
     const float bgR = explorerTheme.contentBg.rf();
     const float bgG = explorerTheme.contentBg.gf();
@@ -2075,15 +2131,14 @@ void ViewerApp::rebuildThumbGridMesh(const int fbWidth, const int fbHeight) {
                 }
 
                 const bool failed = thumbFailedIndices.find(idx) != thumbFailedIndices.end();
-                const auto slotIt = thumbFileToSlot.find(idx);
-                const bool loaded = (slotIt != thumbFileToSlot.end());
+                const std::optional<uint32_t> loadedSlot = thumbAtlas.slots.find(idx);
+                const bool loaded = loadedSlot.has_value();
                 const bool useVideoPreview = (videoPreviewActive && videoPreviewHasFrame &&
                         idx == videoPreviewFileIndex && videoPreviewW > 0 && videoPreviewH > 0);
                 const bool isNonImage = isThumbDirectory(idx) || !FolderIndex::isSupportedImageExtension(thumbFiles[idx]);
                 bool bottomLight = !explorerTheme.darkMode;
 
                 if (!loaded && !useVideoPreview) {
-                    const float phLayer = static_cast<float>(failed ? THUMB_FAILED_LAYER : THUMB_LOADING_LAYER);
                     const float drawS = std::min(cellW, cellH);
                     const float drawX = cellX + (cellW - drawS) * 0.5f;
                     const float drawY = cellY + (cellH - drawS) * 0.5f;
@@ -2091,20 +2146,20 @@ void ViewerApp::rebuildThumbGridMesh(const int fbWidth, const int fbHeight) {
                     const float v0 = 0.5f * invAtlas;
                     const float u1 = (static_cast<float>(ThumbCache::MAX_THUMB_DIM) - 0.5f) * invAtlas;
                     const float v1 = u1;
-                    appendQuad(
+                    appendPicture(
                             drawX, drawY, drawX + drawS, drawY + drawS,
-                            1.0f, 1.0f, 1.0f,
                             u0, v0, u1, v1,
-                            phLayer, 1.0f);
+                            failed ? thumbAtlas.failedSlot() : thumbAtlas.loadingSlot());
                     bottomLight = !explorerTheme.darkMode;
                 }
 
                 if (loaded || useVideoPreview) {
-                    const uint32_t layer = useVideoPreview ? THUMB_VIDEO_PREVIEW_LAYER : slotIt->second;
-                    const int srcW = useVideoPreview ? videoPreviewW : thumbGpuSlots[layer].width;
-                    const int srcH = useVideoPreview ? videoPreviewH : thumbGpuSlots[layer].height;
-                    const bool isSlotFullFrame = useVideoPreview ? !videoPreviewIsAudio : thumbGpuSlots[layer].isFullFrameThumb;
-                    const bool slotBottomIsLight = loaded ? thumbGpuSlots[slotIt->second].bottomIsLight : false;
+                    const uint32_t slot = useVideoPreview ? thumbAtlas.videoPreviewSlot() : *loadedSlot;
+                    const ThumbGpuSlot info = loaded ? thumbAtlas.slots.at(*loadedSlot) : ThumbGpuSlot{};
+                    const int srcW = useVideoPreview ? videoPreviewW : info.width;
+                    const int srcH = useVideoPreview ? videoPreviewH : info.height;
+                    const bool isSlotFullFrame = useVideoPreview ? !videoPreviewIsAudio : info.isFullFrameThumb;
+                    const bool slotBottomIsLight = info.bottomIsLight;
                     bottomLight = !explorerTheme.darkMode;
                     if (srcW > 0 && srcH > 0) {
                         const float texW = static_cast<float>(srcW);
@@ -2187,11 +2242,10 @@ void ViewerApp::rebuildThumbGridMesh(const int fbWidth, const int fbHeight) {
                             bottomLight = slotBottomIsLight;
                         }
 
-                        appendQuad(
+                        appendPicture(
                                 drawX, drawY, drawX + drawW, drawY + drawH,
-                                1.0f, 1.0f, 1.0f,
                                 u0, v0, u1, v1,
-                                static_cast<float>(layer), 1.0f);
+                                slot);
                     }
                 }
 
@@ -2256,48 +2310,56 @@ bool ViewerApp::isAnimatedCandidateExtension(const std::filesystem::path& p) {
     return ext == ".gif" || ext == ".webp";
 }
 
-void ViewerApp::ensureOrientationsCachedForFolder() {
-    if (shared == nullptr) return;
-    const std::vector<std::filesystem::path> imgs = folderIndex.allFiles();
-    for (const auto& p : imgs) {
-        const std::string key = utf8FromPath(p);
-        if (shared->aspectRatioCache.find(key) != shared->aspectRatioCache.end()) continue;
-        int w = 0, h = 0, ch = 0;
-        if (probeImageDimensions(p, w, h, ch) && w > 0 && h > 0) {
-            shared->cacheAspectRatio(key, std::clamp(
-                    static_cast<float>(w) / static_cast<float>(h), 0.45f, 2.8f));
-        }
+bool ViewerApp::ensureOrientationsCachedForFolder() {
+    if (shared == nullptr) return true;
+    std::vector<std::filesystem::path> files = folderIndex.allFiles();
+    std::erase_if(files, [&](const std::filesystem::path& p) { return shared->aspectRatioCache.count(contentKey(p)) > 0; });
+    std::vector<float> ratios(files.size(), 0.0f);
+    const bool finished = scanFilesInBackground("Checking Image Shapes", "Checking", files,
+            [&](const size_t i, const std::atomic<bool>&) {
+                int w = 0, h = 0, ch = 0;
+                if (probeImageDimensions(files[i], w, h, ch)) ratios[i] = static_cast<float>(w) / static_cast<float>(h);
+            },
+            FILTER_PROGRESS_DELAY_MS);
+    for (size_t i = 0; i < files.size(); i++) {
+        if (ratios[i] > 0.0f) shared->cacheAspectRatio(contentKey(files[i]), std::clamp(ratios[i], 0.45f, 2.8f));
     }
+    return finished;
 }
 
-void ViewerApp::ensureColorMasksCachedForFolder() {
-    if (shared == nullptr) return;
-    const std::vector<std::filesystem::path> imgs = folderIndex.allFiles();
-    int decodedBudget = 0;
-    for (const auto& p : imgs) {
-        const std::string key = utf8FromPath(p);
-        if (shared->colorMaskCache.find(key) != shared->colorMaskCache.end()) continue;
-        // Fast path: reuse already-generated thumbnail PNG from ~/.epsydo/thumbs/.
-        const std::filesystem::path tp = ThumbCache::cachePathFor(p);
-        std::error_code ec;
-        if (std::filesystem::is_regular_file(tp, ec) && !ec) {
-            LoadedImage timg = decodeImageFile(tp);
-            if (timg.pixels != nullptr && timg.width > 0 && timg.height > 0) {
-                const uint16_t mask = computeDominantColorMask(timg.pixels, timg.width, timg.height);
-                shared->cacheColorMask(key, mask);
-                continue;
-            }
-        }
-        // Fallback for uncached small folders: decode up to 48 images on demand.
-        if (decodedBudget < 48) {
-            LoadedImage full = decodeImageFile(p);
-            if (full.pixels != nullptr && full.width > 0 && full.height > 0) {
-                const uint16_t mask = computeDominantColorMask(full.pixels, full.width, full.height);
-                shared->cacheColorMask(key, mask);
-            }
-            decodedBudget++;
-        }
+bool ViewerApp::ensureColorMasksCachedForFolder() {
+    if (shared == nullptr) return true;
+    std::vector<std::filesystem::path> files = folderIndex.allFiles();
+    std::erase_if(files, [&](const std::filesystem::path& p) { return shared->colorMaskCache.count(contentKey(p)) > 0; });
+    std::vector<std::optional<uint16_t>> masks(files.size());
+    const bool finished = scanFilesInBackground("Checking Image Colors", "Checking", files,
+            [&](const size_t i, const std::atomic<bool>&) {
+                // The saved thumbnail is much quicker to read than the image itself.
+                const std::filesystem::path thumb = thumb_disk_cache::pathFor(files[i]);
+                LoadedImage img;
+                if (thumb_disk_cache::isFresh(thumb, files[i])) img = decodeImageFile(thumb);
+                if (img.pixels == nullptr && !platform::isCloudOnlyFile(files[i])) img = decodeImageFile(files[i]);
+                if (img.pixels != nullptr) masks[i] = computeDominantColorMask(img.pixels, img.width, img.height);
+            },
+            FILTER_PROGRESS_DELAY_MS);
+    for (size_t i = 0; i < files.size(); i++) {
+        if (masks[i].has_value()) shared->cacheColorMask(contentKey(files[i]), *masks[i]);
     }
+    return finished;
+}
+
+void ViewerApp::applyOrientationFilter(const ExplorerOrientationFilter filter) {
+    if (filter != ExplorerOrientationFilter::Any && !ensureOrientationsCachedForFolder()) return;
+    thumbFilterOrient = filter;
+    similarReviewActive = false;
+    applyActiveFiltersAndRefresh(true);
+}
+
+void ViewerApp::applyColorFilter(const int color) {
+    if (color != 0 && !ensureColorMasksCachedForFolder()) return;
+    thumbFilterColor = color;
+    similarReviewActive = false;
+    applyActiveFiltersAndRefresh(true);
 }
 
 void ViewerApp::applyActiveFiltersAndRefresh(const bool resetScroll) {
@@ -2341,7 +2403,9 @@ void ViewerApp::clearAllFilters(const bool refresh) {
 void ViewerApp::syncThumbFilesFromFolderIndex(
         const std::optional<std::filesystem::path>& focusPath,
         const size_t fallbackIndex) {
+    if (pendingAsyncTabReload) return;  // The new list isn't there yet, and asking for it would freeze the window.
     stopVideoPreview();
+    folderWriteTimes = folderIndex.writeTimes();
     std::string lowerQuery = searchInput.text;
     for (char& ch : lowerQuery) {
         if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
@@ -2412,7 +2476,7 @@ void ViewerApp::syncThumbFilesFromFolderIndex(
             others.clear();
             std::vector<std::filesystem::path> shaped;
             for (auto& f : imgs) {
-                const auto it = shared->aspectRatioCache.find(utf8FromPath(f));
+                const auto it = shared->aspectRatioCache.find(contentKey(f));
                 if (it == shared->aspectRatioCache.end()) continue;
                 const float ar = it->second;
                 const bool match =
@@ -2429,7 +2493,7 @@ void ViewerApp::syncThumbFilesFromFolderIndex(
             const uint16_t wantBit = static_cast<uint16_t>(1u << (thumbFilterColor - 1));
             std::vector<std::filesystem::path> coloredImgs;
             for (auto& f : imgs) {
-                const auto it = shared->colorMaskCache.find(utf8FromPath(f));
+                const auto it = shared->colorMaskCache.find(contentKey(f));
                 if (it != shared->colorMaskCache.end() && (it->second & wantBit) != 0) {
                     coloredImgs.push_back(std::move(f));
                 }
@@ -2437,7 +2501,7 @@ void ViewerApp::syncThumbFilesFromFolderIndex(
             imgs = std::move(coloredImgs);
             std::vector<std::filesystem::path> coloredOthers;
             for (auto& o : others) {
-                const auto it = shared->colorMaskCache.find(utf8FromPath(o));
+                const auto it = shared->colorMaskCache.find(contentKey(o));
                 if (it != shared->colorMaskCache.end() && (it->second & wantBit) != 0) {
                     coloredOthers.push_back(std::move(o));
                 }
@@ -2468,44 +2532,26 @@ void ViewerApp::syncThumbFilesFromFolderIndex(
     for (auto& f : imgs) combined.push_back(std::move(f));
     for (auto& o : others) combined.push_back(std::move(o));
 
-    if (combined != thumbFiles || newDirCount != thumbDirCount) {
-        // Keep all 1022 GPU thumbnail slots warm across tabs & folder navigation (path-keyed LRU)
-        // so switching back and forth between tabs or Back/Forward is 0ms with zero redraw.
-        std::unordered_map<std::string, uint32_t> pathToSlot;
-        pathToSlot.reserve(256);
-        for (uint32_t i = 0; i < THUMB_DYNAMIC_SLOTS; i++) {
-            if (thumbGpuSlots[i].occupied && !thumbGpuSlots[i].pathKey.empty()) {
-                pathToSlot[thumbGpuSlots[i].pathKey] = i;
-            }
-        }
-        std::unordered_set<std::string> failedPaths;
-        failedPaths.reserve(thumbFailedIndices.size());
+    std::vector<std::string> keys;
+    keys.reserve(combined.size());
+    for (const std::filesystem::path& path : combined) keys.push_back(contentKey(path));
+
+    if (keys != thumbKeys || combined != thumbFiles || newDirCount != thumbDirCount) {
+        std::unordered_set<std::string> failedKeys;
         for (const size_t oldIdx : thumbFailedIndices) {
-            if (oldIdx < thumbFiles.size()) {
-                failedPaths.insert(utf8FromPath(thumbFiles[oldIdx]));
-            }
+            if (oldIdx < thumbKeys.size()) failedKeys.insert(thumbKeys[oldIdx]);
         }
 
         thumbFolderGen++;
         thumbFiles = std::move(combined);
+        thumbKeys = std::move(keys);
         thumbFilenamesUtf8.clear();
         thumbDirCount = newDirCount;
-        thumbFileToSlot.clear();
         thumbFailedIndices.clear();
-
-        for (size_t newIdx = 0; newIdx < thumbFiles.size(); newIdx++) {
-            const std::string key = utf8FromPath(thumbFiles[newIdx]);
-            if (const auto it = pathToSlot.find(key); it != pathToSlot.end()) {
-                const uint32_t slotIdx = it->second;
-                thumbGpuSlots[slotIdx].folderGeneration = thumbFolderGen;
-                thumbGpuSlots[slotIdx].fileIndex = newIdx;
-                thumbGpuSlots[slotIdx].lastUsedTick = ++thumbLruTick;
-                thumbFileToSlot[newIdx] = slotIdx;
-            }
-            if (failedPaths.find(key) != failedPaths.end()) {
-                thumbFailedIndices.insert(newIdx);
-            }
+        for (size_t i = 0; i < thumbKeys.size(); i++) {
+            if (failedKeys.count(thumbKeys[i]) > 0) thumbFailedIndices.insert(i);
         }
+        thumbAtlas.slots.setFiles(thumbKeys, ++thumbLruTick);
         thumbCache.setFolder(thumbFolderGen, thumbFiles);
         populateThumbAspectRatios(/*probeUncachedImages=*/thumbGalleryMode);
     }
@@ -2579,7 +2625,10 @@ void ViewerApp::navigateThumbnailDirectory(
     if (activeWindow() == nullptr) return;
     const std::filesystem::path cleanDir = resolveFullPath(stripTrailingSeparators(dirPath));
     std::error_code ec;
-    if (!std::filesystem::is_directory(cleanDir, ec) || ec) return;
+    if (!std::filesystem::is_directory(cleanDir, ec) || ec) {
+        showToast("Folder Not Found", utf8FromPath(cleanDir), ModalTone::Warning, 3000);
+        return;
+    }
 
     const std::filesystem::path prevDir = activeFolderPath();
     if (recordHistory && !prevDir.empty() && !pathsEqual(prevDir, cleanDir) && !explorerTabs.empty()) {
@@ -2609,7 +2658,7 @@ void ViewerApp::navigateThumbnailDirectory(
     thumbnailMode = true;
     applyBackgroundClearColors();
 
-    syncThumbFilesFromFolderIndex(focusChildPath, 0);
+    showFolderWhenRead(focusChildPath, restoreScrollY);
     syncActiveTabState(cleanDir);
 
     const WindowRect targetRect = (wasAlreadyThumb && explorerChromeVisible)
@@ -2654,10 +2703,8 @@ void ViewerApp::navigateBackInTab() {
         return;
     }
     ExplorerTab& tab = explorerTabs[activeTabIndex];
-    if (!tab.backHistory.empty()) {
-        const std::filesystem::path curDir = activeFolderPath();
-        const std::filesystem::path target = tab.backHistory.back();
-        tab.backHistory.pop_back();
+    const std::filesystem::path curDir = activeFolderPath();
+    if (const std::filesystem::path target = takeExistingFolder(tab.backHistory, curDir); !target.empty()) {
         if (!curDir.empty()) tab.forwardHistory.push_back(curDir);
         navigateThumbnailDirectory(target, std::nullopt, /*recordHistory=*/false);
     } else {
@@ -2670,8 +2717,13 @@ void ViewerApp::navigateForwardInTab() {
     ExplorerTab& tab = explorerTabs[activeTabIndex];
     if (tab.forwardHistory.empty()) return;
     const std::filesystem::path curDir = activeFolderPath();
-    const std::filesystem::path target = tab.forwardHistory.back();
-    tab.forwardHistory.pop_back();
+    const std::filesystem::path target = takeExistingFolder(tab.forwardHistory, curDir);
+    if (target.empty()) {
+        showToast("Folder Not Found", "The next folder no longer exists.", ModalTone::Warning, 2500);
+        uiDirty = true;
+        needsRender = true;
+        return;
+    }
     if (!curDir.empty()) tab.backHistory.push_back(curDir);
     navigateThumbnailDirectory(target, std::nullopt, /*recordHistory=*/false);
 }
@@ -2700,7 +2752,7 @@ void ViewerApp::switchExplorerTab(const size_t idx) {
     const std::optional<std::filesystem::path> focus = tab.selectedPath.empty()
             ? std::nullopt
             : std::optional<std::filesystem::path>(tab.selectedPath);
-    navigateThumbnailDirectory(tab.directory, focus, false, tab.scrollY, /*maxPreloadMs=*/450);
+    navigateThumbnailDirectory(nearestExistingFolder(tab.directory), focus, false, tab.scrollY, /*maxPreloadMs=*/450);
 }
 
 void ViewerApp::closeExplorerTab(const size_t idx, const int maxPreloadMs) {
@@ -2721,7 +2773,7 @@ void ViewerApp::closeExplorerTab(const size_t idx, const int maxPreloadMs) {
         const std::optional<std::filesystem::path> focus = tab.selectedPath.empty()
                 ? std::nullopt
                 : std::optional<std::filesystem::path>(tab.selectedPath);
-        navigateThumbnailDirectory(tab.directory, focus, false, tab.scrollY, maxPreloadMs);
+        navigateThumbnailDirectory(nearestExistingFolder(tab.directory), focus, false, tab.scrollY, maxPreloadMs);
     } else {
         uiDirty = true;
         needsRender = true;
@@ -2831,7 +2883,9 @@ void ViewerApp::setThumbCellSizePreset(const int px) {
     thumbLayout.cellSize = clamped;
     cachedGalleryValid = false;
     saveSettings();
+    const bool newAtlas = ensureThumbResourcesInitialized();
     ensureSelectedThumbVisible(active().viewportWidth, active().viewportHeight);
+    if (newAtlas) preloadVisibleThumbsBeforePresent(active().viewportWidth, active().viewportHeight, 250);
     thumbQueueDirty = true;
     thumbGridDirty = true;
     starDirty = true;
@@ -2885,16 +2939,100 @@ void ViewerApp::refreshSystemTheme() {
     needsRender = true;
 }
 
+void ViewerApp::beginAsyncFolderLoad(
+        const std::optional<std::filesystem::path>& focusPath, const std::optional<double> scrollY) {
+    stopVideoPreview();
+    pendingAsyncTabReload = true;
+    pendingAsyncTabFocus = focusPath;
+    pendingAsyncTabScrollY = scrollY;
+    thumbFiles.clear();
+    thumbKeys.clear();
+    thumbFilenamesUtf8.clear();
+    thumbFailedIndices.clear();
+    thumbSelection.clear();
+    thumbSelected = 0;
+    thumbDirCount = 0;
+    thumbAtlas.slots.setFiles({}, ++thumbLruTick);
+    thumbCache.setFolder(++thumbFolderGen, {});
+    populateThumbAspectRatios(/*probeUncachedImages=*/false);
+    thumbGridDirty = true;
+    uiDirty = true;
+    needsRender = true;
+}
+
+void ViewerApp::showFolderWhenRead(
+        const std::optional<std::filesystem::path>& focusPath, const std::optional<double> scrollY) {
+    if (folderIndex.waitUntilReady(FOLDER_LOAD_WAIT)) {
+        pendingAsyncTabReload = false;
+        syncThumbFilesFromFolderIndex(focusPath, 0);
+    } else {
+        beginAsyncFolderLoad(focusPath, scrollY);
+    }
+}
+
+std::string ViewerApp::contentKey(const std::filesystem::path& path) const {
+    std::string key = utf8FromPath(path);
+    if (const auto it = folderWriteTimes.find(path.native()); it != folderWriteTimes.end()) {
+        key += '|' + std::to_string(it->second.time_since_epoch().count());
+    }
+    return key;
+}
+
+// Hands the grid of this window's active tab over to another window: the loaded thumbnails, file list,
+// selection, scroll position and filters. The two windows swap textures, so nothing has to load again.
+void ViewerApp::copyThumbGridTo(ViewerApp& target) {
+    std::swap(target.thumbAtlas, thumbAtlas);
+    target.thumbMaterialInstance->setParameter("thumbs", target.thumbAtlas.texture, thumbArraySampler());
+    if (thumbAtlas.texture != nullptr) {
+        thumbMaterialInstance->setParameter("thumbs", thumbAtlas.texture, thumbArraySampler());
+    } else {
+        thumbGridMesh.hide(scene);  // Until a new texture is made for it.
+    }
+
+    target.thumbFolderGen++;
+    target.thumbFiles = thumbFiles;
+    target.thumbKeys = thumbKeys;
+    target.folderWriteTimes = folderWriteTimes;
+    target.thumbFilenamesUtf8 = thumbFilenamesUtf8;
+    target.thumbAspectRatios = thumbAspectRatios;
+    target.thumbDirCount = thumbDirCount;
+    target.thumbSelected = thumbSelected;
+    target.thumbSelection = thumbSelection;
+    target.thumbScrollY = thumbScrollY;
+    target.thumbFailedIndices = thumbFailedIndices;
+    target.thumbLruTick = thumbLruTick;
+
+    target.searchInput = searchInput;
+    target.searchFocused = false;
+    target.searchDragSelecting = false;
+    target.searchInput.clearSelectionTo(target.searchInput.text.size());
+    target.thumbFavoritesOnly = thumbFavoritesOnly;
+    target.thumbFilterType = thumbFilterType;
+    target.thumbFilterOrient = thumbFilterOrient;
+    target.thumbFilterColor = thumbFilterColor;
+    target.similarReviewActive = similarReviewActive;
+    target.similarGroupedPaths = similarGroupedPaths;
+    target.similarLowerRes = similarLowerRes;
+    target.similarGroupCount = similarGroupCount;
+
+    if (target.thumbAspectRatios.size() != target.thumbFiles.size()) {
+        target.populateThumbAspectRatios(/*probeUncachedImages=*/target.thumbGalleryMode);
+    } else {
+        target.thumbAspectGen++;
+        target.cachedGalleryValid = false;
+    }
+
+    // The texture this window got in return holds other pictures, so match them to its files again.
+    thumbAtlas.slots.setFiles(thumbKeys, ++thumbLruTick);
+    thumbFailedIndices.clear();
+}
+
 void ViewerApp::refreshCurrentFolder() {
     const std::filesystem::path dir = activeFolderPath();
     if (dir.empty()) return;
     const std::filesystem::path prevFocus = focusedThumbPath();
-    // Invalidate cached GPU slots for the current folder so manual Refresh reloads changed files.
-    for (const auto& [idx, slotIdx] : thumbFileToSlot) {
-        thumbGpuSlots[slotIdx].occupied = false;
-        thumbGpuSlots[slotIdx].pathKey.clear();
-    }
-    thumbFileToSlot.clear();
+    // Manual Refresh reloads every thumbnail in the folder.
+    thumbAtlas.slots.forgetCurrentFolder();
     thumbFailedIndices.clear();
     if (folderIndex.directory().empty()) {
         folderIndex.setDirectory(dir);
@@ -2908,13 +3046,15 @@ void ViewerApp::refreshCurrentFolder() {
     folderWatcher.clearPending();
     const std::optional<std::filesystem::path> focusOpt =
             prevFocus.empty() ? std::nullopt : std::optional<std::filesystem::path>(prevFocus);
+    if (thumbnailMode && !folderIndex.waitUntilReady(FOLDER_LOAD_WAIT)) {
+        beginAsyncFolderLoad(focusOpt, thumbScrollY);
+        return;
+    }
+    pendingAsyncTabReload = false;
     syncThumbFilesFromFolderIndex(focusOpt, thumbSelected);
     // Always bump generation and re-register with thumbCache even when the file list is unchanged
     // so cleared GPU slots are re-decoded cleanly and scheduleVisibleThumbnails() never early-returns.
     thumbFolderGen++;
-    for (auto& gs : thumbGpuSlots) {
-        if (gs.occupied) gs.folderGeneration = thumbFolderGen;
-    }
     thumbCache.setFolder(thumbFolderGen, thumbFiles);
     populateThumbAspectRatios(/*probeUncachedImages=*/thumbGalleryMode);
     ensureSelectedThumbVisible(active().viewportWidth, active().viewportHeight);

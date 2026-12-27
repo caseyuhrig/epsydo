@@ -93,26 +93,43 @@ bool FolderIndex::isReady() const {
     return ready_;
 }
 
+bool FolderIndex::waitUntilReady(const std::chrono::milliseconds maxWait) {
+    std::unique_lock<std::mutex> lock(mutex_);
+    return readyCv_.wait_for(lock, maxWait, [this]() { return ready_ || stopping_; });
+}
+
+FolderIndex::WriteTimes FolderIndex::writeTimes() {
+    std::unique_lock<std::mutex> lock(mutex_);
+    readyCv_.wait(lock, [this]() { return ready_ || stopping_; });
+    WriteTimes times;
+    for (const std::vector<Entry>* list : {&entries_, &directories_, &otherFiles_}) {
+        for (const Entry& entry : *list) {
+            if (entry.hasWriteTime) times[entry.path.native()] = entry.lastWriteTime;
+        }
+    }
+    return times;
+}
+
 void FolderIndex::requestStop() {
     {
         const std::lock_guard<std::mutex> lock(mutex_);
         stopping_ = true;
     }
-    cancelRequested_.store(true, std::memory_order_relaxed);
+    cancelScans();
     readyCv_.notify_all();
 }
 
 void FolderIndex::stop() {
     requestStop();
-    cancelAndJoinWorker();
+    for (Scan& scan : scans_) {
+        if (scan.thread.joinable()) scan.thread.join();
+    }
+    scans_.clear();
 }
 
-void FolderIndex::cancelAndJoinWorker() {
-    cancelRequested_.store(true, std::memory_order_relaxed);
-    if (worker_.joinable()) {
-        worker_.join();
-    }
-    cancelRequested_.store(false, std::memory_order_relaxed);
+void FolderIndex::cancelScans() {
+    const std::lock_guard<std::mutex> lock(mutex_);  // So a scan can't publish its result after this.
+    for (const Scan& scan : scans_) scan.cancelled->store(true, std::memory_order_relaxed);
 }
 
 bool FolderIndex::isSupportedImageExtension(const std::filesystem::path& filePath) {
@@ -211,7 +228,12 @@ void FolderIndex::setDirectory(const std::filesystem::path& dirPath) {
 
 void FolderIndex::startScan(
         const std::filesystem::path& dir, const std::optional<std::filesystem::path>& focusFile) {
-    cancelAndJoinWorker();
+    cancelScans();
+    std::erase_if(scans_, [](Scan& scan) {
+        if (!scan.finished->load(std::memory_order_acquire)) return false;
+        scan.thread.join();
+        return true;
+    });
 
     FolderSortOrder initialOrder = FolderSortOrder::LastModified;
     {
@@ -225,8 +247,18 @@ void FolderIndex::startScan(
         initialOrder = sortOrder_;
     }
 
-    worker_ = std::thread([this, dir, focusFile, initialOrder]() {
-        try {
+    Scan scan;
+    scan.thread = std::thread([this, dir, focusFile, initialOrder, cancelled = scan.cancelled, finished = scan.finished]() {
+        runScan(dir, focusFile, initialOrder, *cancelled);
+        finished->store(true, std::memory_order_release);
+    });
+    scans_.push_back(std::move(scan));
+}
+
+void FolderIndex::runScan(
+        const std::filesystem::path& dir, const std::optional<std::filesystem::path>& focusFile,
+        const FolderSortOrder initialOrder, const std::atomic<bool>& cancelled) {
+    try {
         platform::setCurrentThreadLowPriority();
         std::vector<Entry> found;
         std::vector<Entry> foundDirs;
@@ -238,7 +270,7 @@ void FolderIndex::startScan(
         const std::filesystem::directory_iterator end;
 
         while (!ec && it != end) {
-            if (cancelRequested_.load(std::memory_order_relaxed)) {
+            if (cancelled.load(std::memory_order_relaxed)) {
                 return;
             }
             const std::filesystem::directory_entry& entry = *it;
@@ -267,7 +299,7 @@ void FolderIndex::startScan(
             it.increment(ec);
         }
 
-        if (cancelRequested_.load(std::memory_order_relaxed)) {
+        if (cancelled.load(std::memory_order_relaxed)) {
             return;
         }
 
@@ -292,6 +324,7 @@ void FolderIndex::startScan(
 
         {
             const std::lock_guard<std::mutex> lock(mutex_);
+            if (cancelled.load(std::memory_order_relaxed)) return;
             if (sortOrder_ != initialOrder) {
                 sortEntries(found, sortOrder_);
                 sortEntries(foundDirs, sortOrder_);
@@ -313,12 +346,12 @@ void FolderIndex::startScan(
             ready_ = true;
         }
         readyCv_.notify_all();
-        } catch (...) {
-            const std::lock_guard<std::mutex> lock(mutex_);
-            ready_ = true;
-            readyCv_.notify_all();
-        }
-    });
+    } catch (...) {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        if (cancelled.load(std::memory_order_relaxed)) return;
+        ready_ = true;
+        readyCv_.notify_all();
+    }
 }
 
 std::optional<std::filesystem::path> FolderIndex::step(const int delta) {

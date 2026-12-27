@@ -68,12 +68,7 @@ bool isReadableLocalFile(const std::filesystem::path& fullPath) {
     const DWORD attrs = GetFileAttributesW(fullPath.c_str());
     if (attrs == INVALID_FILE_ATTRIBUTES) return false;
     if ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) return false;
-#ifdef FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
-    if ((attrs & FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS) != 0) return false;
-#endif
-#ifdef FILE_ATTRIBUTE_RECALL_ON_OPEN
-    if ((attrs & FILE_ATTRIBUTE_RECALL_ON_OPEN) != 0) return false;
-#endif
+    if (platform::isCloudOnlyFile(fullPath)) return false;
     return true;
 #else
     std::error_code ec;
@@ -679,53 +674,88 @@ platform::RgbaBitmap extractVideoThumbnailRgba(
         FrameGuard frame;
         if (pkt.pkt == nullptr || frame.frame == nullptr) return out;
 
-        auto decodeOneFrame = [&](const int maxPackets) -> bool {
-            int packetsRead = 0;
-            while (packetsRead < maxPackets && !session.shouldAbort()) {
-                const int r = av_read_frame(session.fmt.ctx, pkt.pkt);
-                if (r < 0) break;
-                if (pkt.pkt->stream_index != session.streamIndex) {
-                    av_packet_unref(pkt.pkt);
-                    continue;
+        AVFormatContext* const fmt = session.fmt.ctx;
+        const int64_t startUs = (fmt->start_time != AV_NOPTS_VALUE) ? fmt->start_time : 0;
+        const int64_t durationUs = (fmt->duration > 0) ? fmt->duration : 0;
+
+        // Seeking lands on the key frame before the target, which is often the very first frame, so decode
+        // forward from there. `frame` ends up holding the frame at the target, or the last one before it.
+        FrameGuard next;
+        if (next.frame == nullptr) return out;
+        const auto decodeFrameAt = [&](const int64_t targetUs) -> bool {
+            if (av_seek_frame(fmt, -1, startUs + targetUs, AVSEEK_FLAG_BACKWARD) < 0) return false;
+            avcodec_flush_buffers(session.codec.ctx);
+            bool gotFrame = false;
+            const auto takeFrames = [&]() -> bool {  // True once the target is reached.
+                while (avcodec_receive_frame(session.codec.ctx, next.frame) == 0) {
+                    if (next.frame->width <= 0 || next.frame->height <= 0) continue;
+                    av_frame_unref(frame.frame);
+                    av_frame_move_ref(frame.frame, next.frame);
+                    gotFrame = true;
+                    const int64_t pts = frame.frame->best_effort_timestamp;
+                    if (pts == AV_NOPTS_VALUE ||
+                        av_rescale_q(pts, session.stream->time_base, AV_TIME_BASE_Q) >= startUs + targetUs) {
+                        return true;
+                    }
                 }
-                packetsRead++;
-                const int sendRes = avcodec_send_packet(session.codec.ctx, pkt.pkt);
+                return false;
+            };
+            for (int packets = 0; packets < 600 && !session.shouldAbort();) {
+                if (av_read_frame(fmt, pkt.pkt) < 0) break;
+                if (pkt.pkt->stream_index == session.streamIndex) {
+                    packets++;
+                    avcodec_send_packet(session.codec.ctx, pkt.pkt);
+                    if (takeFrames()) {
+                        av_packet_unref(pkt.pkt);
+                        return true;
+                    }
+                }
                 av_packet_unref(pkt.pkt);
-                if (sendRes < 0 && sendRes != AVERROR(EAGAIN)) {
-                    continue;
-                }
-                const int recvRes = avcodec_receive_frame(session.codec.ctx, frame.frame);
-                if (recvRes == 0 && frame.frame->width > 0 && frame.frame->height > 0) {
-                    return true;
-                }
             }
-            if (session.shouldAbort()) return false;
-            // Flush decoder in case a short clip buffered its only frame.
-            avcodec_send_packet(session.codec.ctx, nullptr);
-            return avcodec_receive_frame(session.codec.ctx, frame.frame) == 0 &&
-                   frame.frame->width > 0 && frame.frame->height > 0;
+            if (!session.shouldAbort()) {
+                avcodec_send_packet(session.codec.ctx, nullptr);  // Short clips can hold frames back until the end.
+                takeFrames();
+            }
+            return gotFrame;
+        };
+        const auto isAlmostBlack = [&]() -> bool {
+            constexpr int kDim = 16;
+            SwsGuard sws;
+            int sw = 0, sh = 0, dw = 0, dh = 0;
+            AVPixelFormat fmtIn = AV_PIX_FMT_NONE;
+            std::vector<uint8_t> small;
+            if (!scaleFrameToRgba(frame.frame, kDim, kDim, sws, sw, sh, fmtIn, dw, dh, small)) return false;
+            for (size_t i = 0; i < small.size(); i++) {
+                if ((i % 4) != 3 && small[i] >= 40) return false;  // Every fourth byte is alpha.
+            }
+            return true;
         };
 
-        bool gotFrame = false;
-        // Seek to ~1.0s (or 25% into very short clips) so thumbnails skip initial black fade-ins.
-        int64_t seekTargetUs = AV_TIME_BASE;
-        if (session.fmt.ctx->duration > 0 && session.fmt.ctx->duration < 4 * AV_TIME_BASE) {
-            seekTargetUs = session.fmt.ctx->duration / 4;
+        // About 1 second in (or 25% into very short clips) skips most fade-ins. If that is still black, look further in.
+        std::vector<int64_t> targets{(durationUs > 0 && durationUs < 4 * AV_TIME_BASE) ? durationUs / 4 : AV_TIME_BASE};
+        for (const int percent : {10, 30, 50}) {
+            if (durationUs * percent / 100 > targets.back()) targets.push_back(durationUs * percent / 100);
         }
-        if (seekTargetUs > 0) {
-            const int64_t startTs = (session.fmt.ctx->start_time != AV_NOPTS_VALUE) ? session.fmt.ctx->start_time : 0;
-            if (av_seek_frame(session.fmt.ctx, -1, startTs + seekTargetUs, AVSEEK_FLAG_BACKWARD) >= 0) {
-                avcodec_flush_buffers(session.codec.ctx);
-                gotFrame = decodeOneFrame(120);
+        FrameGuard firstFound;
+        if (firstFound.frame == nullptr) return out;
+        bool found = false;
+        for (const int64_t target : targets) {
+            if (session.shouldAbort()) break;
+            if (!decodeFrameAt(target)) continue;
+            found = !isAlmostBlack();
+            if (found) break;
+            if (firstFound.frame->width == 0) av_frame_ref(firstFound.frame, frame.frame);
+        }
+        if (!found) {
+            // Black all the way through, or too slow to look further: use what there is.
+            if (firstFound.frame->width > 0) {
+                av_frame_unref(frame.frame);
+                av_frame_move_ref(frame.frame, firstFound.frame);
+            } else if (session.shouldAbort() || !decodeFrameAt(0)) {
+                return out;
             }
         }
-        if (!gotFrame && !session.shouldAbort()) {
-            const int64_t startTs = (session.fmt.ctx->start_time != AV_NOPTS_VALUE) ? session.fmt.ctx->start_time : 0;
-            av_seek_frame(session.fmt.ctx, -1, startTs, AVSEEK_FLAG_BACKWARD);
-            avcodec_flush_buffers(session.codec.ctx);
-            gotFrame = decodeOneFrame(120);
-        }
-        if (!gotFrame || session.shouldAbort()) return out;
+        if (isCancelled && isCancelled()) return out;
 
         const int cwDeg = getClockwiseRotationDegrees(session.stream, frame.frame);
         const AVRational sar = (frame.frame->sample_aspect_ratio.num > 0 && frame.frame->sample_aspect_ratio.den > 0)

@@ -178,10 +178,6 @@ std::vector<ThumbMipLevel> ThumbCache::buildMipChain(
     return ThumbGenerator::buildMipChain(rgba, width, height, opaqueEdgeClamp);
 }
 
-std::filesystem::path ThumbCache::cachePathFor(const std::filesystem::path& sourcePath) {
-    return ThumbGenerator::cachePathFor(sourcePath);
-}
-
 bool ThumbCache::isCancelled(const uint64_t folderGeneration, const uint64_t workToken) const {
     return stoppingAtomic_.load(std::memory_order_acquire) ||
            activeGen_.load(std::memory_order_acquire) != folderGeneration ||

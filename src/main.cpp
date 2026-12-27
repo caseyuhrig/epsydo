@@ -99,6 +99,7 @@ struct StartupTarget {
     std::vector<std::filesystem::path> folderDirs;
     std::vector<std::filesystem::path> folderFiles;
     std::vector<std::filesystem::path> folderOtherFiles;
+    FolderIndex::WriteTimes folderWriteTimes;
 };
 
 CommandLineOptions parseCommandLine(const int argc, char** argv) {
@@ -224,57 +225,9 @@ void dockWindowIntoTarget(SharedRuntime& shared, PendingDock&& req) {
 
     // 0ms GPU thumbnail transfer from the docked window straight into the target window!
     bool transferredGpu = false;
-    if (src->thumbArrayTexture != nullptr &&
+    if (src->thumbAtlas.texture != nullptr && !src->pendingAsyncTabReload &&
         src->thumbMaterialInstance != nullptr && target->thumbMaterialInstance != nullptr) {
-        std::swap(target->thumbArrayTexture, src->thumbArrayTexture);
-        const filament::TextureSampler sampler = thumbArraySampler();
-        target->thumbMaterialInstance->setParameter("thumbs", target->thumbArrayTexture, sampler);
-        if (src->thumbArrayTexture != nullptr) {
-            src->thumbMaterialInstance->setParameter("thumbs", src->thumbArrayTexture, sampler);
-        } else {
-            src->thumbGridMesh.hide(src->scene);
-        }
-
-        target->thumbFolderGen++;
-        target->thumbFiles = std::move(src->thumbFiles);
-        target->thumbFilenamesUtf8 = std::move(src->thumbFilenamesUtf8);
-        target->thumbAspectRatios = std::move(src->thumbAspectRatios);
-        target->thumbDirCount = src->thumbDirCount;
-        target->thumbSelected = src->thumbSelected;
-        target->thumbSelection = src->thumbSelection;
-        target->thumbScrollY = src->thumbScrollY;
-        target->thumbGpuSlots = src->thumbGpuSlots;
-        for (auto& gs : target->thumbGpuSlots) {
-            if (gs.occupied) gs.folderGeneration = target->thumbFolderGen;
-        }
-        target->thumbFileToSlot = std::move(src->thumbFileToSlot);
-        target->thumbFailedIndices = std::move(src->thumbFailedIndices);
-        target->thumbLruTick = src->thumbLruTick;
-
-        target->searchInput = std::move(src->searchInput);
-        target->searchFocused = false;
-        target->searchDragSelecting = false;
-        target->searchInput.clearSelectionTo(target->searchInput.text.size());
-        target->thumbFavoritesOnly = src->thumbFavoritesOnly;
-        target->thumbFilterType = src->thumbFilterType;
-        target->thumbFilterOrient = src->thumbFilterOrient;
-        target->thumbFilterColor = src->thumbFilterColor;
-        target->similarReviewActive = src->similarReviewActive;
-        target->similarGroupedPaths = std::move(src->similarGroupedPaths);
-        target->similarLowerRes = std::move(src->similarLowerRes);
-        target->similarGroupCount = src->similarGroupCount;
-
-        if (target->thumbAspectRatios.size() != target->thumbFiles.size()) {
-            target->populateThumbAspectRatios(/*probeUncachedImages=*/target->thumbGalleryMode);
-        } else {
-            target->thumbAspectGen++;
-            target->cachedGalleryValid = false;
-        }
-
-        src->thumbGpuSlots = {};
-        src->thumbFileToSlot.clear();
-        src->thumbFailedIndices.clear();
-        src->thumbAspectRatios.clear();
+        src->copyThumbGridTo(*target);
         transferredGpu = true;
     }
 
@@ -283,9 +236,9 @@ void dockWindowIntoTarget(SharedRuntime& shared, PendingDock&& req) {
     target->folderIndex.setDirectory(movingTab.directory);
     target->folderWatcher.watch(movingTab.directory);
     if (!transferredGpu) {
-        target->syncThumbFilesFromFolderIndex(
+        target->showFolderWhenRead(
                 movingTab.selectedPath.empty() ? std::nullopt : std::optional<std::filesystem::path>(movingTab.selectedPath),
-                0);
+                movingTab.scrollY);
         target->thumbScrollY = movingTab.scrollY;
     }
     target->thumbCache.setFolder(target->thumbFolderGen, target->thumbFiles);
@@ -562,64 +515,16 @@ void spawnTornOffWindow(SharedRuntime& shared, PendingTearOff&& req) {
     win.thumbFolderGen = 1;
 
     // Fast path: if the source window currently has this exact tab active, swap its already-uploaded
-    // GPU thumbArrayTexture directly into the new window — 0ms thumbnail decode!
+    // GPU thumbnail texture directly into the new window — 0ms thumbnail decode!
     bool transferredGpuThumbs = false;
-    if (src != nullptr && src->thumbnailMode && src->thumbArrayTexture != nullptr &&
+    if (src != nullptr && src->thumbnailMode && src->thumbAtlas.texture != nullptr && !src->pendingAsyncTabReload &&
         src->activeTabIndex == req.tabIndex && src->thumbMaterialInstance != nullptr) {
         if (win.thumbMaterialInstance == nullptr) {
             win.thumbMaterialInstance = shared.thumbMaterial->createInstance();
             win.thumbMaterialInstance->setParameter("background", float3{CLEAR_LINEAR, CLEAR_LINEAR, CLEAR_LINEAR});
         }
         win.thumbCache.start();
-        std::swap(win.thumbArrayTexture, src->thumbArrayTexture);
-        const filament::TextureSampler sampler = thumbArraySampler();
-        win.thumbMaterialInstance->setParameter("thumbs", win.thumbArrayTexture, sampler);
-        if (src->thumbArrayTexture != nullptr) {
-            src->thumbMaterialInstance->setParameter("thumbs", src->thumbArrayTexture, sampler);
-        } else {
-            // Source handed its GPU thumb texture to the torn-off window; hide its stale grid
-            // until pendingAsyncTabReload lazily allocates a fresh texture on demand.
-            src->thumbGridMesh.hide(src->scene);
-        }
-
-        win.thumbFiles = src->thumbFiles;
-        win.thumbFilenamesUtf8 = src->thumbFilenamesUtf8;
-        win.thumbAspectRatios = src->thumbAspectRatios;
-        win.thumbDirCount = src->thumbDirCount;
-        win.thumbSelected = src->thumbSelected;
-        win.thumbSelection = src->thumbSelection;
-        win.thumbScrollY = src->thumbScrollY;
-        win.thumbGpuSlots = src->thumbGpuSlots;
-        for (auto& gs : win.thumbGpuSlots) {
-            if (gs.occupied) gs.folderGeneration = win.thumbFolderGen;
-        }
-        win.thumbFileToSlot = src->thumbFileToSlot;
-        win.thumbFailedIndices = src->thumbFailedIndices;
-        win.thumbLruTick = src->thumbLruTick;
-
-        win.searchInput = src->searchInput;
-        win.searchFocused = false;
-        win.searchDragSelecting = false;
-        win.searchInput.clearSelectionTo(win.searchInput.text.size());
-        win.thumbFavoritesOnly = src->thumbFavoritesOnly;
-        win.thumbFilterType = src->thumbFilterType;
-        win.thumbFilterOrient = src->thumbFilterOrient;
-        win.thumbFilterColor = src->thumbFilterColor;
-        win.similarReviewActive = src->similarReviewActive;
-        win.similarGroupedPaths = src->similarGroupedPaths;
-        win.similarLowerRes = src->similarLowerRes;
-        win.similarGroupCount = src->similarGroupCount;
-
-        if (win.thumbAspectRatios.size() != win.thumbFiles.size()) {
-            win.populateThumbAspectRatios(/*probeUncachedImages=*/win.thumbGalleryMode);
-        } else {
-            win.thumbAspectGen++;
-            win.cachedGalleryValid = false;
-        }
-
-        src->thumbGpuSlots = {};
-        src->thumbFileToSlot.clear();
-        src->thumbFailedIndices.clear();
+        src->copyThumbGridTo(win);
         transferredGpuThumbs = true;
     }
 
@@ -630,9 +535,9 @@ void spawnTornOffWindow(SharedRuntime& shared, PendingTearOff&& req) {
     win.folderIndex.setDirectory(req.tab.directory);
     win.folderWatcher.watch(req.tab.directory);
     if (!transferredGpuThumbs) {
-        win.syncThumbFilesFromFolderIndex(
+        win.showFolderWhenRead(
                 req.tab.selectedPath.empty() ? std::nullopt : std::optional<std::filesystem::path>(req.tab.selectedPath),
-                0);
+                req.tab.scrollY);
         win.thumbScrollY = req.tab.scrollY;
     }
     win.thumbCache.setFolder(win.thumbFolderGen, win.thumbFiles);
@@ -684,17 +589,11 @@ void spawnTornOffWindow(SharedRuntime& shared, PendingTearOff&& req) {
             const ExplorerTab& nextTab = src->explorerTabs[src->activeTabIndex];
             src->folderIndex.setDirectory(nextTab.directory);
             src->folderWatcher.watch(nextTab.directory);
-            src->pendingAsyncTabReload = true;
-            src->pendingAsyncTabFocus = nextTab.selectedPath.empty()
-                    ? std::nullopt
-                    : std::optional<std::filesystem::path>(nextTab.selectedPath);
-            src->pendingAsyncTabScrollY = nextTab.scrollY;
-            src->thumbFiles.clear();
-            src->thumbFilenamesUtf8.clear();
-            src->thumbAspectRatios.clear();
-            src->thumbAspectGen++;
-            src->cachedGalleryValid = false;
-            src->thumbGridDirty = true;
+            src->beginAsyncFolderLoad(
+                    nextTab.selectedPath.empty()
+                            ? std::nullopt
+                            : std::optional<std::filesystem::path>(nextTab.selectedPath),
+                    nextTab.scrollY);
         }
         src->uiDirty = true;
         src->needsRender = true;
@@ -786,6 +685,7 @@ void spawnImageViewerWindow(SharedRuntime& shared, PendingOpenImage&& req) {
 
 void tickWindowApp(ViewerApp& app) {
     app.processPendingCommands();
+    if (!app.thumbnailMode) app.pendingAsyncTabReload = false;  // An image was opened. Going back reads the folder again.
     if (app.pendingAsyncTabReload && app.folderIndex.isReady()) {
         app.pendingAsyncTabReload = false;
         const auto focus = std::exchange(app.pendingAsyncTabFocus, std::nullopt);
@@ -808,7 +708,7 @@ void tickWindowApp(ViewerApp& app) {
         app.uiDirty = true;
         app.needsRender = true;
     }
-    if (!app.transferInProgress && app.folderWatcher.consumeDebouncedChange()) {
+    if (!app.transferInProgress && !app.pendingAsyncTabReload && app.folderWatcher.consumeDebouncedChange()) {
         app.handleExternalFolderChange();
     }
     app.activeViewMode().onTick(app);
@@ -911,6 +811,8 @@ void run(StartupTarget target) {
             for (auto& d : target.folderDirs) app.thumbFiles.push_back(std::move(d));
             for (auto& f : target.folderFiles) app.thumbFiles.push_back(std::move(f));
             for (auto& o : target.folderOtherFiles) app.thumbFiles.push_back(std::move(o));
+            app.folderWriteTimes = std::move(target.folderWriteTimes);
+            for (const auto& file : app.thumbFiles) app.thumbKeys.push_back(app.contentKey(file));
             app.populateThumbAspectRatios(/*probeUncachedImages=*/app.thumbGalleryMode);
             app.thumbSelected = 0;
             app.thumbSelection.clear();
@@ -1058,7 +960,7 @@ void run(StartupTarget target) {
 
             // Quietly pre-warm one hidden spare Explorer window whenever any window has 2+ tabs
             // and the UI is idle, so tearing off a tab opens in ~5ms with zero creation stall.
-            // Defer thumbArrayTexture (~268 MB VRAM) until actual tear-off (which swaps or creates lazily).
+            // Defer the thumbnail texture (hundreds of MB of video memory) until actual tear-off (which swaps or creates lazily).
             if (shared.spareWindow == nullptr) {
                 ViewerApp* multiTabWin = nullptr;
                 bool anyBusy = false;
@@ -1166,6 +1068,7 @@ int main(int argc, char** argv) {
         target.folderDirs = probe.allDirectories();
         target.folderFiles = probe.allFiles();
         target.folderOtherFiles = probe.allOtherFiles();
+        target.folderWriteTimes = probe.writeTimes();
         log("Startup directory indexed: dirs=" + std::to_string(target.folderDirs.size())
                 + ", images=" + std::to_string(target.folderFiles.size())
                 + ", other=" + std::to_string(target.folderOtherFiles.size()));

@@ -111,7 +111,7 @@ struct SharedRuntime {
     }
 
     void cacheColorMask(const std::string& key, const uint16_t mask) {
-        if (key.empty() || mask == 0) return;
+        if (key.empty()) return;
         if (colorMaskCache.size() >= MAX_METADATA_CACHE_ENTRIES &&
             colorMaskCache.find(key) == colorMaskCache.end()) {
             colorMaskCache.clear();

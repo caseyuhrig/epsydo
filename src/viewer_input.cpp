@@ -210,27 +210,16 @@ void ViewerApp::handleExplorerDropdownAction(const ExplorerMenuAction act) {
             applyActiveFiltersAndRefresh(true);
             break;
         case ExplorerMenuAction::FilterOrientAny:
-            thumbFilterOrient = ExplorerOrientationFilter::Any;
-            similarReviewActive = false;
-            applyActiveFiltersAndRefresh(true);
+            applyOrientationFilter(ExplorerOrientationFilter::Any);
             break;
         case ExplorerMenuAction::FilterOrientLandscape:
-            thumbFilterOrient = ExplorerOrientationFilter::Landscape;
-            similarReviewActive = false;
-            ensureOrientationsCachedForFolder();
-            applyActiveFiltersAndRefresh(true);
+            applyOrientationFilter(ExplorerOrientationFilter::Landscape);
             break;
         case ExplorerMenuAction::FilterOrientPortrait:
-            thumbFilterOrient = ExplorerOrientationFilter::Portrait;
-            similarReviewActive = false;
-            ensureOrientationsCachedForFolder();
-            applyActiveFiltersAndRefresh(true);
+            applyOrientationFilter(ExplorerOrientationFilter::Portrait);
             break;
         case ExplorerMenuAction::FilterOrientSquare:
-            thumbFilterOrient = ExplorerOrientationFilter::Square;
-            similarReviewActive = false;
-            ensureOrientationsCachedForFolder();
-            applyActiveFiltersAndRefresh(true);
+            applyOrientationFilter(ExplorerOrientationFilter::Square);
             break;
         case ExplorerMenuAction::FilterClearAll:
             clearAllFilters(true);
@@ -344,14 +333,8 @@ void ViewerApp::handleExplorerAction(const ExplorerHitResult& hit, const bool mi
             break;
         case ExplorerActionId::DropdownColorSwatch:
             if (hit.index >= 0 && hit.index <= 9) {
-                const int nextCol = (hit.index == thumbFilterColor) ? 0 : hit.index;
-                thumbFilterColor = nextCol;
-                similarReviewActive = false;
                 closeDropdown();
-                if (thumbFilterColor != 0) {
-                    ensureColorMasksCachedForFolder();
-                }
-                applyActiveFiltersAndRefresh(true);
+                applyColorFilter((hit.index == thumbFilterColor) ? 0 : hit.index);
             }
             break;
         case ExplorerActionId::DropdownItem:
@@ -480,10 +463,11 @@ void ViewerApp::showContextMenu(const int screenX, const int screenY) {
     state.isFavorite = state.hasImage && favorites.contains(targetPath);
     state.hasFolderFavorites = hasFavoritesInFolder();
     state.favoritesFilterActive = thumbFavoritesOnly;
-    state.hasThumbItems = !showingEmptyMessage &&
-            (folderIndex.imageCount() > 0 || !folderIndex.allDirectories().empty());
-    state.hasFolderImages = !showingEmptyMessage && folderIndex.imageCount() > 0;
-    state.canCheckDuplicates = !showingEmptyMessage && folderIndex.imageCount() >= 2;
+    const bool folderIsRead = !showingEmptyMessage && folderIndex.isReady();  // Don't wait for a slow folder here.
+    const size_t folderImages = folderIsRead ? folderIndex.imageCount() : 0;
+    state.hasThumbItems = folderImages > 0 || (folderIsRead && !folderIndex.allDirectories().empty());
+    state.hasFolderImages = folderImages > 0;
+    state.canCheckDuplicates = folderImages >= 2;
     state.thumbnailMode = thumbnailMode;
     state.minimalMode = !explorerChromeVisible;
     state.showFilenames = thumbCaptionsVisible;

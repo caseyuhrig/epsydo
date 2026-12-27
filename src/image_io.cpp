@@ -347,9 +347,39 @@ LoadedImage decodeWebpBuffer(const uint8_t* data, const size_t size, const std::
     return result;
 }
 
+// Whether an animation fits the limits. Reads only the GIF's structure, because stb_image decodes every frame
+// into memory at once.
+bool gifAnimationFitsLimits(const uint8_t* data, const size_t size) {
+    if (size < 13) return false;
+    const uint64_t frameBytes = static_cast<uint64_t>(readU16(data + 6, true)) * readU16(data + 8, true) * 4u;
+    const auto colorTableBytes = [](const uint8_t flags) -> size_t {
+        return (flags & 0x80) != 0 ? size_t{3} << ((flags & 7) + 1) : 0;
+    };
+    size_t pos = 13 + colorTableBytes(data[10]);
+    const auto skipSubBlocks = [&]() {
+        while (pos < size && data[pos] != 0) pos += 1u + data[pos];
+        pos++;
+    };
+    uint64_t frames = 0;
+    while (pos < size && data[pos] != 0x3B) {  // 0x3B ends the file.
+        if (data[pos] == 0x21) {               // Extension: its label, then data.
+            pos += 2;
+            skipSubBlocks();
+        } else if (data[pos] == 0x2C && pos + 10 < size) {  // One frame: header, colors, code size, then data.
+            frames++;
+            if (frames > MAX_ANIMATION_FRAMES || frames * frameBytes > MAX_ANIMATION_BYTES) return false;
+            pos += 11 + colorTableBytes(data[pos + 9]);
+            skipSubBlocks();
+        } else {
+            break;
+        }
+    }
+    return true;
+}
+
 LoadedImage decodeGifBuffer(const uint8_t* data, const size_t size, const std::string& displayPath, const bool decodeAnimation) {
     LoadedImage result;
-    if (decodeAnimation) {
+    if (decodeAnimation && gifAnimationFitsLimits(data, size)) {
         int* delays = nullptr;
         int w = 0;
         int h = 0;
@@ -597,7 +627,7 @@ bool probeImageDimensions(const std::filesystem::path& filePath, int& width, int
     width = 0;
     height = 0;
     channels = 0;
-    if (filePath.empty()) return false;
+    if (filePath.empty() || platform::isCloudOnlyFile(filePath)) return false;
 
     UniqueFile file(openFilePortable(filePath, "rb"));
     if (!file) return false;

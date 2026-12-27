@@ -4,6 +4,7 @@
 #include "metadata.h"
 #include "progress_task.h"
 #include "similar_images.h"
+#include "thumb_disk_cache.h"
 
 #include <GLFW/glfw3.h>
 
@@ -25,11 +26,31 @@
 namespace {
 
 // Images to compare when looking for copies. Links are left out: a link always matches the file it points
-// to, and "keeping" the link while recycling the real file would lose the image.
-std::vector<std::filesystem::path> withoutLinks(std::vector<std::filesystem::path> files) {
-    std::erase_if(files, [](const std::filesystem::path& p) { return file_utils::isLinkPath(p); });
+// to, and "keeping" the link while recycling the real file would lose the image. Cloud-only files are left out
+// because comparing them would download them all.
+std::vector<std::filesystem::path> comparableFiles(std::vector<std::filesystem::path> files) {
+    std::erase_if(files, [](const std::filesystem::path& p) {
+        return file_utils::isLinkPath(p) || platform::isCloudOnlyFile(p);
+    });
     return files;
 }
+
+// Marks the window as busy with a background job. Clears that when it goes away, even if the job throws, so
+// the window can't get stuck.
+class BusyScope {
+public:
+    explicit BusyScope(ViewerApp& app) : app_(app) { set(true); }
+    ~BusyScope() { set(false); }
+    BusyScope(const BusyScope&) = delete;
+    BusyScope& operator=(const BusyScope&) = delete;
+
+private:
+    void set(const bool busy) {
+        app_.transferInProgress = busy;
+        app_.resetCursorIdle(true);
+    }
+    ViewerApp& app_;
+};
 
 // Quick deletes finish before this, so they don't flash a progress window.
 constexpr int DELETE_PROGRESS_DELAY_MS = 400;
@@ -109,8 +130,7 @@ DeleteResult ViewerApp::deletePaths(
         auto lastGridRefresh = std::chrono::steady_clock::now();
         GLFWwindow* const owner = activeWindow();
 
-        transferInProgress = true;
-        resetCursorIdle(true);
+        const BusyScope busy(*this);
         const ProgressTaskResult task = runProgressTask(
                 windowHost,
                 toPlatformRect(monitorForWindow(owner)),
@@ -178,8 +198,6 @@ DeleteResult ViewerApp::deletePaths(
                     return upd;
                 },
                 showProgressAfterMs);
-        transferInProgress = false;
-        resetCursorIdle(true);
         result.cancelled = task.cancelled;
         return noRecycleBin;
     };
@@ -416,8 +434,7 @@ void ViewerApp::moveFavorites() {
     bool cancelled = false;
     size_t lastDisplayedIndex = static_cast<size_t>(-1);
 
-    transferInProgress = true;
-    resetCursorIdle(true);
+    std::optional<BusyScope> busy(std::in_place, *this);
     const MonitorBounds mon = monitorForWindow(activeWindow());
     const ProgressTaskResult taskRes = runProgressTask(
             windowHost,
@@ -544,9 +561,8 @@ void ViewerApp::moveFavorites() {
     if (taskRes.cancelled) {
         cancelled = true;
     }
-    transferInProgress = false;
+    busy.reset();
     folderWatcher.clearPending();
-    resetCursorIdle(true);
 
     if (anyMovedIntoCurrentDir) {
         const std::optional<std::filesystem::path> focus = thumbnailMode
@@ -590,15 +606,77 @@ void ViewerApp::moveFavorites() {
 
     windowHost.focusSlot(activeSlot);
 
+    if (failedCount > 0) {
+        const size_t failed = static_cast<size_t>(failedCount);
+        showToast(movedCount > 0 ? "Some Favorites Not Moved" : "Move Failed",
+                "Could not move " + countText(failed, "file", "files") + ". " + (failed == 1 ? "It is" : "They are") +
+                        " still in this folder.",
+                ModalTone::Danger, 4500);
+    }
     log("Moved " + std::to_string(movedCount) + " favorite(s) to " + utf8FromPath(destDir)
             + (cancelled ? " (canceled)" : "")
             + (failedCount > 0 ? (" (" + std::to_string(failedCount) + " failed)") : ""));
 }
 
+bool ViewerApp::scanFilesInBackground(
+        const std::string& title,
+        const std::string& verb,
+        const std::vector<std::filesystem::path>& files,
+        const std::function<void(size_t, const std::atomic<bool>&)>& fn,
+        const int showProgressAfterMs) {
+    if (files.empty()) return true;
+    std::atomic<size_t> next{0};
+    std::atomic<size_t> completed{0};
+    size_t lastShown = static_cast<size_t>(-1);
+
+    const BusyScope busy(*this);
+    const ProgressTaskResult task = runProgressTask(
+            windowHost,
+            toPlatformRect(monitorForWindow(activeWindow())),
+            title,
+            "Preparing...",
+            files.size(),
+            [&](const std::atomic<bool>& cancelRequested) {
+                const unsigned int hw = std::thread::hardware_concurrency();
+                const size_t threadCount = std::min<size_t>(files.size(), std::clamp(hw == 0 ? 4u : hw, 2u, 8u));
+                std::vector<std::jthread> workers;
+                workers.reserve(threadCount);
+                for (size_t t = 0; t < threadCount; t++) {
+                    workers.emplace_back([&]() {
+                        for (;;) {
+                            const size_t i = next.fetch_add(1, std::memory_order_relaxed);
+                            if (i >= files.size() || cancelRequested.load(std::memory_order_relaxed)) return;
+                            try {
+                                fn(i, cancelRequested);
+                            } catch (const std::exception& e) {
+                                logError(title + ": " + utf8FromPath(files[i]) + ": " + e.what());
+                            } catch (...) {
+                                logError(title + ": " + utf8FromPath(files[i]) + ": unknown error");
+                            }
+                            completed.fetch_add(1, std::memory_order_relaxed);
+                        }
+                    });
+                }
+            },
+            [&](const bool, const bool canceling) -> ProgressTickUpdate {
+                ProgressTickUpdate upd;
+                const size_t done = completed.load(std::memory_order_relaxed);
+                if (!canceling && done != lastShown && done < files.size()) {
+                    lastShown = done;
+                    upd.statusText = verb + " " + std::to_string(done + 1) + " of " + std::to_string(files.size()) +
+                            ": " + utf8FromPath(files[done].filename());
+                }
+                upd.barPos = static_cast<int>(done * 1000u);
+                return upd;
+            },
+            showProgressAfterMs);
+    return !task.cancelled;
+}
+
 void ViewerApp::checkForDuplicates() {
     if (transferInProgress || showingEmptyMessage) return;
 
-    const std::vector<std::filesystem::path> files = withoutLinks(folderIndex.allFiles());
+    const std::vector<std::filesystem::path> files = comparableFiles(folderIndex.allFiles());
     log("Check for Duplicates started (images=" + std::to_string(files.size()) + ")");
     if (files.size() < 2) {
         showConfirmModal(ModalTone::Info, "Check for Duplicates",
@@ -652,81 +730,20 @@ void ViewerApp::checkForDuplicates() {
         uint64_t size = 0;
     };
 
-    std::mutex scanMutex;
-    std::string scanFilename;
-    std::atomic<size_t> nextCandidate{0};
-    std::atomic<size_t> scanCompleted{0};
+    std::vector<std::filesystem::path> candidatePaths;
+    candidatePaths.reserve(candidates.size());
+    for (const FileMeta& item : candidates) candidatePaths.push_back(item.path);
+
+    std::mutex hashMutex;
     std::unordered_map<std::string, std::vector<FileMeta>> byHash;
-    size_t lastScanDisp = static_cast<size_t>(-1);
-
-    transferInProgress = true;
-    resetCursorIdle(true);
-    const MonitorBounds mon = monitorForWindow(activeWindow());
-    const ProgressTaskResult scanRes = runProgressTask(
-            windowHost,
-            toPlatformRect(mon),
-            "Checking for Duplicates",
-            "Preparing...",
-            candidates.size(),
-            [&](const std::atomic<bool>& cancelRequested) {
-                const unsigned int hw = std::thread::hardware_concurrency();
-                const size_t threadCount = std::min<size_t>(
-                        candidates.size(),
-                        static_cast<size_t>(std::clamp(hw == 0 ? 4u : hw, 2u, 8u)));
-
-                std::vector<std::thread> scanWorkers;
-                scanWorkers.reserve(threadCount);
-                for (size_t t = 0; t < threadCount; t++) {
-                    scanWorkers.emplace_back([&]() {
-                        try {
-                            for (;;) {
-                                if (cancelRequested.load(std::memory_order_relaxed)) break;
-                                const size_t i = nextCandidate.fetch_add(1, std::memory_order_relaxed);
-                                if (i >= candidates.size()) break;
-                                {
-                                    const std::lock_guard<std::mutex> lock(scanMutex);
-                                    scanFilename = utf8FromPath(candidates[i].path.filename());
-                                }
-                                if (auto digest = platform::computeFileSha256(candidates[i].path, &cancelRequested, nullptr)) {
-                                    std::string key(reinterpret_cast<const char*>(digest->data()), digest->size());
-                                    const std::lock_guard<std::mutex> lock(scanMutex);
-                                    byHash[std::move(key)].push_back(candidates[i]);
-                                }
-                                scanCompleted.fetch_add(1, std::memory_order_relaxed);
-                            }
-                        } catch (const std::exception& e) {
-                            logError(std::string("Duplicate scan worker exception: ") + e.what());
-                        } catch (...) {
-                            logError("Duplicate scan worker unknown exception");
-                        }
-                    });
-                }
-                for (std::thread& w : scanWorkers) {
-                    if (w.joinable()) w.join();
-                }
-            },
-            [&](const bool, const bool canceling) -> ProgressTickUpdate {
-                ProgressTickUpdate upd;
-                const size_t doneCount = scanCompleted.load(std::memory_order_relaxed);
-                const size_t shownIdx = std::min(doneCount + 1, candidates.size());
-                if (!canceling && doneCount != lastScanDisp) {
-                    lastScanDisp = doneCount;
-                    std::string name;
-                    {
-                        const std::lock_guard<std::mutex> lock(scanMutex);
-                        name = scanFilename;
+    if (!scanFilesInBackground("Checking for Duplicates", "Checking", candidatePaths,
+                [&](const size_t i, const std::atomic<bool>& cancelRequested) {
+                    if (const auto digest = platform::computeFileSha256(candidatePaths[i], &cancelRequested, nullptr)) {
+                        std::string key(reinterpret_cast<const char*>(digest->data()), digest->size());
+                        const std::lock_guard<std::mutex> lock(hashMutex);
+                        byHash[std::move(key)].push_back(candidates[i]);
                     }
-                    upd.statusText = "Checking " + std::to_string(shownIdx) + " of "
-                            + std::to_string(candidates.size()) + (name.empty() ? "" : (": " + name));
-                }
-                upd.barPos = static_cast<int>(std::min(doneCount, candidates.size()) * 1000u);
-                return upd;
-            });
-
-    transferInProgress = false;
-    resetCursorIdle(true);
-
-    if (scanRes.cancelled) {
+                })) {
         windowHost.focusSlot(activeSlot);
         return;
     }
@@ -805,7 +822,7 @@ void ViewerApp::checkForDuplicates() {
 void ViewerApp::checkForSimilarImages() {
     if (transferInProgress || showingEmptyMessage) return;
 
-    const std::vector<std::filesystem::path> files = withoutLinks(folderIndex.allFiles());
+    const std::vector<std::filesystem::path> files = comparableFiles(folderIndex.allFiles());
     log("Find Visually Similar started (images=" + std::to_string(files.size()) + ")");
     if (files.size() < 2) {
         showConfirmModal(ModalTone::Info, "Find Visually Similar",
@@ -823,115 +840,40 @@ void ViewerApp::checkForSimilarImages() {
     }
 
     std::vector<SimilarCandidate> metas(files.size());
-    std::mutex scanMutex;
-    std::string scanFilename;
-    std::atomic<size_t> nextIdx{0};
-    std::atomic<size_t> completed{0};
-    size_t lastDisp = static_cast<size_t>(-1);
-
-    transferInProgress = true;
-    resetCursorIdle(true);
-    const MonitorBounds mon = monitorForWindow(activeWindow());
-    const ProgressTaskResult scanRes = runProgressTask(
-            windowHost,
-            toPlatformRect(mon),
-            "Finding Visually Similar Images",
-            "Preparing...",
-            files.size(),
-            [&](const std::atomic<bool>& cancelRequested) {
-                const unsigned int hw = std::thread::hardware_concurrency();
-                const size_t threadCount = std::min<size_t>(
-                        files.size(),
-                        static_cast<size_t>(std::clamp(hw == 0 ? 4u : hw, 2u, 8u)));
-
-                std::vector<std::thread> workers;
-                workers.reserve(threadCount);
-                for (size_t t = 0; t < threadCount; t++) {
-                    workers.emplace_back([&]() {
-                        try {
-                            for (;;) {
-                                if (cancelRequested.load(std::memory_order_relaxed)) break;
-                                const size_t i = nextIdx.fetch_add(1, std::memory_order_relaxed);
-                                if (i >= files.size()) break;
-                                const std::filesystem::path& p = files[i];
-                                {
-                                    const std::lock_guard<std::mutex> lock(scanMutex);
-                                    scanFilename = utf8FromPath(p.filename());
-                                }
-
-                                SimilarCandidate vm;
-                                const platform::FileTimes ft = platform::queryFileTimes(p);
-                                if (ft.valid) {
-                                    vm.fileSize = ft.sizeBytes;
-                                    vm.lastWriteTime = ft.lastWriteTicks;
-                                }
-                                int pw = 0, ph = 0, pch = 0;
-                                if (probeImageDimensions(p, pw, ph, pch) && pw > 0 && ph > 0) {
-                                    vm.width = pw;
-                                    vm.height = ph;
-                                }
-
-                                // Fast path: reuse cached thumbnail PNG from ~/.epsydo/thumbs/ when fresh!
-                                LoadedImage img;
-                                const std::filesystem::path thumbPath = ThumbCache::cachePathFor(p);
-                                std::error_code ec1, ec2;
-                                if (std::filesystem::is_regular_file(thumbPath, ec1) && !ec1) {
-                                    const auto tTime = std::filesystem::last_write_time(thumbPath, ec1);
-                                    const auto sTime = std::filesystem::last_write_time(p, ec2);
-                                    if (!ec1 && !ec2 && tTime >= sTime) {
-                                        img = decodeImageFile(thumbPath);
-                                    }
-                                }
-                                if (img.pixels == nullptr) {
-                                    img = decodeImageFile(p);
-                                    if (img.pixels != nullptr && vm.width == 0 && img.width > 0 && img.height > 0) {
-                                        vm.width = img.width;
-                                        vm.height = img.height;
-                                    }
-                                }
-                                if (img.pixels != nullptr && img.width >= 4 && img.height >= 4) {
-                                    vm.hash = computePerceptualDHash(img.pixels, img.width, img.height);
-                                    if (vm.width == 0) {
-                                        vm.width = img.width;
-                                        vm.height = img.height;
-                                    }
-                                }
-                                metas[i] = std::move(vm);
-                                completed.fetch_add(1, std::memory_order_relaxed);
-                            }
-                        } catch (const std::exception& e) {
-                            logError(std::string("Similar scan worker exception: ") + e.what());
-                        } catch (...) {
-                            logError("Similar scan worker unknown exception");
-                        }
-                    });
-                }
-                for (std::thread& w : workers) {
-                    if (w.joinable()) w.join();
-                }
-            },
-            [&](const bool, const bool canceling) -> ProgressTickUpdate {
-                ProgressTickUpdate upd;
-                const size_t doneCount = completed.load(std::memory_order_relaxed);
-                const size_t shownIdx = std::min(doneCount + 1, files.size());
-                if (!canceling && doneCount != lastDisp) {
-                    lastDisp = doneCount;
-                    std::string name;
-                    {
-                        const std::lock_guard<std::mutex> lock(scanMutex);
-                        name = scanFilename;
+    if (!scanFilesInBackground("Finding Visually Similar Images", "Analyzing", files,
+                [&](const size_t i, const std::atomic<bool>&) {
+                    const std::filesystem::path& p = files[i];
+                    SimilarCandidate vm;
+                    if (const platform::FileTimes ft = platform::queryFileTimes(p); ft.valid) {
+                        vm.fileSize = ft.sizeBytes;
+                        vm.lastWriteTime = ft.lastWriteTicks;
                     }
-                    upd.statusText = "Analyzing " + std::to_string(shownIdx) + " of "
-                            + std::to_string(files.size()) + (name.empty() ? "" : (": " + name));
-                }
-                upd.barPos = static_cast<int>(std::min(doneCount, files.size()) * 1000u);
-                return upd;
-            });
+                    int pw = 0, ph = 0, pch = 0;
+                    if (probeImageDimensions(p, pw, ph, pch)) {
+                        vm.width = pw;
+                        vm.height = ph;
+                    }
 
-    transferInProgress = false;
-    resetCursorIdle(true);
-
-    if (scanRes.cancelled) {
+                    // The saved thumbnail is much quicker to read than the image itself.
+                    const std::filesystem::path thumb = thumb_disk_cache::pathFor(p);
+                    LoadedImage img;
+                    if (thumb_disk_cache::isFresh(thumb, p)) img = decodeImageFile(thumb);
+                    if (img.pixels == nullptr) {
+                        img = decodeImageFile(p);
+                        if (img.pixels != nullptr && vm.width == 0) {
+                            vm.width = img.width;
+                            vm.height = img.height;
+                        }
+                    }
+                    if (img.pixels != nullptr && img.width >= 4 && img.height >= 4) {
+                        vm.hash = computePerceptualDHash(img.pixels, img.width, img.height);
+                        if (vm.width == 0) {
+                            vm.width = img.width;
+                            vm.height = img.height;
+                        }
+                    }
+                    metas[i] = std::move(vm);
+                })) {
         windowHost.focusSlot(activeSlot);
         return;
     }
