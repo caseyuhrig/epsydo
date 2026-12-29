@@ -300,6 +300,17 @@ bool registerImageAssociations(const std::filesystem::path& installedExe) {
     ok &= regSetString(HKEY_CURRENT_USER, sysImgVerb, L"Icon", iconVal);
     ok &= regSetString(HKEY_CURRENT_USER, sysImgVerb + L"\\command", nullptr, openCmd);
 
+    // 6. Explorer right-click verb for folders, folder backgrounds, and drives ("Open Folder with epsydo").
+    const std::wstring dirBgCmd = L"\"" + exeStr + L"\" \"%V\"";
+    const auto registerFolderVerb = [&](const std::wstring& key, const std::wstring& cmd) {
+        ok &= regSetString(HKEY_CURRENT_USER, key, nullptr, L"Open Folder with epsydo");
+        ok &= regSetString(HKEY_CURRENT_USER, key, L"Icon", iconVal);
+        ok &= regSetString(HKEY_CURRENT_USER, key + L"\\command", nullptr, cmd);
+    };
+    registerFolderVerb(L"Software\\Classes\\Directory\\shell\\open_with_epsydo", openCmd);
+    registerFolderVerb(L"Software\\Classes\\Directory\\Background\\shell\\open_with_epsydo", dirBgCmd);
+    registerFolderVerb(L"Software\\Classes\\Drive\\shell\\open_with_epsydo", openCmd);
+
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
     refreshShellIconCache();
     return ok;
@@ -312,6 +323,12 @@ void unregisterImageAssociations() {
     regDeleteValueQuiet(HKEY_CURRENT_USER, L"Software\\RegisteredApplications", APP_KEY_NAME);
     regDeleteTreeQuiet(HKEY_CURRENT_USER,
             L"Software\\Classes\\SystemFileAssociations\\image\\shell\\open_with_epsydo");
+    regDeleteTreeQuiet(HKEY_CURRENT_USER,
+            L"Software\\Classes\\Directory\\shell\\open_with_epsydo");
+    regDeleteTreeQuiet(HKEY_CURRENT_USER,
+            L"Software\\Classes\\Directory\\Background\\shell\\open_with_epsydo");
+    regDeleteTreeQuiet(HKEY_CURRENT_USER,
+            L"Software\\Classes\\Drive\\shell\\open_with_epsydo");
 
     for (const std::string_view extUtf8 : file_utils::supportedImageExtensions()) {
         const std::wstring extStr = asciiToWide(extUtf8);

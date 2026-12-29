@@ -3,6 +3,7 @@
 #include "audio_waveform.h"
 #include "file_utils.h"
 #include "image_io.h"
+#include "media_art.h"
 #include "media_decode.h"
 #include "platform.h"
 
@@ -422,14 +423,17 @@ std::vector<uint8_t> renderAudioFourierWaveformRgba(const media::AudioPcmData& p
 struct ThumbRequestCtx {
     std::filesystem::path sourcePath;
     bool isDirectory = false;
+    bool useMoviePosters = false;
     file_utils::MediaKind mediaKind = file_utils::MediaKind::Unknown;
     const std::function<bool()>* isCancelled = nullptr;
 
     static ThumbRequestCtx make(
             const std::filesystem::path& path,
-            const std::function<bool()>* cancelFn = nullptr) {
+            const std::function<bool()>* cancelFn = nullptr,
+            const bool useMoviePosters = false) {
         ThumbRequestCtx ctx;
         ctx.sourcePath = path;
+        ctx.useMoviePosters = useMoviePosters;
         std::error_code ec;
         ctx.isDirectory = std::filesystem::is_directory(path, ec) && !ec;
         if (!ctx.isDirectory) {
@@ -452,6 +456,7 @@ struct ThumbGenerationResult {
     int width = 0;
     int height = 0;
     bool isFullFrameThumb = false;
+    bool fromMediaArt = false;
 };
 
 bool loadCachedThumbRgba(
@@ -1015,6 +1020,18 @@ public:
             const ThumbRequestCtx& ctx,
             ThumbGenerationResult& result,
             std::vector<uint8_t>& rgba) const override {
+        const MediaArtMode artMode = ctx.useMoviePosters
+                ? MediaArtMode::MoviePoster
+                : MediaArtMode::LandscapeCard;
+        platform::RgbaBitmap mediaArt = media_art::tryLoadLocalOrCachedMediaArt(
+                ctx.sourcePath, /*isDirectory=*/true, artMode, ThumbGenerator::MAX_THUMB_DIM,
+                /*checkEmbeddedCoverArt=*/false, ctx.cancelCallback());
+        if (ctx.cancelled()) return false;
+        if (applyRgbaBitmap(mediaArt, false, result, rgba, /*forceFullFrame=*/true)) {
+            result.fromMediaArt = true;
+            return true;
+        }
+
         const std::filesystem::path folderThumbPath = ThumbGenerator::cachePathFor(ctx.sourcePath);
         if (loadCachedThumbForProvider(ctx, folderThumbPath, /*fullFrame=*/false, result, rgba)) {
             return true;
@@ -1188,6 +1205,18 @@ public:
             const ThumbRequestCtx& ctx,
             ThumbGenerationResult& result,
             std::vector<uint8_t>& rgba) const override {
+        const MediaArtMode artMode = ctx.useMoviePosters
+                ? MediaArtMode::MoviePoster
+                : MediaArtMode::LandscapeCard;
+        platform::RgbaBitmap mediaArt = media_art::tryLoadLocalOrCachedMediaArt(
+                ctx.sourcePath, /*isDirectory=*/false, artMode, ThumbGenerator::MAX_THUMB_DIM,
+                /*checkEmbeddedCoverArt=*/true, ctx.cancelCallback());
+        if (ctx.cancelled()) return false;
+        if (applyRgbaBitmap(mediaArt, false, result, rgba, /*forceFullFrame=*/true)) {
+            result.fromMediaArt = true;
+            return true;
+        }
+
         const std::filesystem::path videoThumbPath = ThumbGenerator::cachePathFor(ctx.sourcePath);
         if (loadCachedThumbForProvider(ctx, videoThumbPath, /*fullFrame=*/true, result, rgba)) {
             return true;
@@ -1493,13 +1522,14 @@ CompletedThumb ThumbGenerator::generate(
         const uint8_t bgR,
         const uint8_t bgG,
         const uint8_t bgB,
-        const std::function<bool()>& isCancelled) const {
+        const std::function<bool()>& isCancelled,
+        const bool useMoviePosters) const {
     CompletedThumb result;
     result.folderGeneration = folderGeneration;
     result.fileIndex = fileIndex;
 
     try {
-        const ThumbRequestCtx ctx = ThumbRequestCtx::make(sourcePath, &isCancelled);
+        const ThumbRequestCtx ctx = ThumbRequestCtx::make(sourcePath, &isCancelled, useMoviePosters);
         if (ctx.cancelled()) {
             return result;
         }
@@ -1519,6 +1549,7 @@ CompletedThumb ThumbGenerator::generate(
         result.width = genResult.width;
         result.height = genResult.height;
         result.isFullFrameThumb = genResult.isFullFrameThumb;
+        result.fromMediaArt = genResult.fromMediaArt;
         result.bottomIsLight = computeBottomStripIsLight(
                 rgba.data(), result.width, result.height, bgR, bgG, bgB);
         result.colorMask = computeDominantColorMask(

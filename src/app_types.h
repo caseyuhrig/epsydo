@@ -28,8 +28,8 @@ class SwapChain;
 class View;
 }  // namespace filament
 
-// UI shell icon atlas dimensions.
-constexpr uint32_t UI_ICON_SLOTS = 256;
+// UI shell icon atlas dimensions (<= 255 layers to stay within 8-bit layer limits).
+constexpr uint32_t UI_ICON_SLOTS = 255;
 constexpr int UI_ICON_TEX_DIM = 32;
 
 // Window sizing & backdrop constants.
@@ -46,10 +46,10 @@ constexpr float CLEAR_SRGB = 0.08f;
 constexpr float CLEAR_LINEAR = 0.007f;
 
 // Thumbnail grid GPU cache sizing & runtime-configurable layout.
-// 509 dynamic LRU layers keep multiple pages resident in VRAM; the final 3 reserved layers hold
-// the active hover video/audio preview and reusable "Rendering..." / "Unavailable" placeholders
-// drawn in the same single draw call.
-constexpr uint32_t THUMB_GPU_SLOTS = 512;
+// 252 dynamic LRU layers keep multiple pages resident in VRAM while staying under 256 array layers
+// (~355 MB instead of ~713 MB); the final 3 reserved layers hold the active hover video/audio preview
+// and reusable "Rendering..." / "Unavailable" placeholders drawn in the same single draw call.
+constexpr uint32_t THUMB_GPU_SLOTS = 255;
 constexpr uint32_t THUMB_DYNAMIC_SLOTS = THUMB_GPU_SLOTS - 3;
 constexpr uint32_t THUMB_VIDEO_PREVIEW_LAYER = THUMB_GPU_SLOTS - 3;
 constexpr uint32_t THUMB_LOADING_LAYER = THUMB_GPU_SLOTS - 2;
@@ -227,6 +227,7 @@ struct ThumbGpuSlot {
     int height = 0;
     bool bottomIsLight = false;
     bool isFullFrameThumb = false;
+    bool fromMediaArt = false;
     uint64_t lastUsedTick = 0;
 };
 

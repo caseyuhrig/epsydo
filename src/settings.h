@@ -6,6 +6,7 @@
 
 struct AppSettings {
     int sortOrder = 0;            // 0 = LastModified, 1 = Name
+    bool sortAscending = false;   // false = Descending (newest / Z-A), true = Ascending (oldest / A-Z)
     int thumbCellSize = 216;      // 96..512 px
     int viewSizeMode = 0;         // 0 = Fit80, 1 = Fullscreen, 2 = Actual
     bool blackBackground = false;
@@ -15,6 +16,7 @@ struct AppSettings {
     bool explorerChromeVisible = true;
     bool thumbCaptionsVisible = true;
     bool thumbGalleryMode = false;  // false = Uniform Grid, true = Justified Gallery (true aspect ratios)
+    bool useMoviePosters = false;   // false = 16:9 widescreen media cards (default), true = vertical movie posters
     int navPaneWidthDip = 232;
 };
 
@@ -33,6 +35,9 @@ struct SettingsConfig {
 
     // Global audio hover-preview volume percentage (0..100), persisted under [app].
     int audioHoverVolume = kDefaultAudioHoverVolume;
+
+    // Optional global TMDB API key (v3 API key or v4 Read Access Token), persisted under [app].
+    std::string tmdbApiKey;
 
     // Named default profiles: [defaults.normal] is always present; additional profiles such as
     // [defaults.media] or [defaults.data] are preserved and selectable per folder via `profile=...`.
@@ -63,4 +68,8 @@ public:
     // Global audio hover-preview volume (0..100) stored in [app].
     static int loadAudioHoverVolume();
     static bool saveAudioHoverVolume(int volumePercent);
+
+    // Optional global TMDB API key (falls back to EPSYDO_TMDB_API_KEY / TMDB_API_KEY env vars if unset).
+    static std::string loadTmdbApiKey();
+    static bool saveTmdbApiKey(const std::string& apiKey);
 };

@@ -119,20 +119,22 @@ bool FolderIndex::isSupportedImageExtension(const std::filesystem::path& filePat
     return file_utils::isImagePath(filePath);
 }
 
-void FolderIndex::sortEntries(std::vector<Entry>& entries, const FolderSortOrder order) {
+void FolderIndex::sortEntries(std::vector<Entry>& entries, const FolderSortOrder order, const bool ascending) {
     if (order == FolderSortOrder::LastModified) {
-        std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) {
+        std::sort(entries.begin(), entries.end(), [ascending](const Entry& a, const Entry& b) {
             if (a.hasWriteTime != b.hasWriteTime) {
                 return a.hasWriteTime;
             }
             if (a.hasWriteTime && a.lastWriteTime != b.lastWriteTime) {
-                return a.lastWriteTime > b.lastWriteTime;
+                return ascending ? (a.lastWriteTime < b.lastWriteTime) : (a.lastWriteTime > b.lastWriteTime);
             }
             return naturalLessUtf8(a.filenameUtf8, b.filenameUtf8);
         });
     } else {
-        std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) {
-            return naturalLessUtf8(a.filenameUtf8, b.filenameUtf8);
+        std::sort(entries.begin(), entries.end(), [ascending](const Entry& a, const Entry& b) {
+            return ascending
+                    ? naturalLessUtf8(a.filenameUtf8, b.filenameUtf8)
+                    : naturalLessUtf8(b.filenameUtf8, a.filenameUtf8);
         });
     }
 }
@@ -142,12 +144,22 @@ FolderSortOrder FolderIndex::sortOrder() const {
     return sortOrder_;
 }
 
+bool FolderIndex::sortAscending() const {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return sortAscending_;
+}
+
 void FolderIndex::setSortOrder(
-        const FolderSortOrder order, const std::optional<std::filesystem::path>& focusFile) {
+        const FolderSortOrder order,
+        const std::optional<std::filesystem::path>& focusFile,
+        const std::optional<bool> ascending) {
     std::unique_lock<std::mutex> lock(mutex_);
     readyCv_.wait(lock, [this]() { return ready_ || stopping_; });
     if (stopping_) return;
-    if (sortOrder_ == order) return;
+    const bool nextAscending = ascending.has_value()
+            ? *ascending
+            : (order != sortOrder_ ? defaultSortAscending(order) : sortAscending_);
+    if (sortOrder_ == order && sortAscending_ == nextAscending) return;
 
     std::optional<std::filesystem::path> targetFile;
     if (focusFile.has_value() && !focusFile->empty()) {
@@ -157,14 +169,15 @@ void FolderIndex::setSortOrder(
     }
 
     sortOrder_ = order;
-    sortEntries(directories_, sortOrder_);
-    sortEntries(otherFiles_, sortOrder_);
+    sortAscending_ = nextAscending;
+    sortEntries(directories_, sortOrder_, sortAscending_);
+    sortEntries(otherFiles_, sortOrder_, sortAscending_);
     if (entries_.empty()) {
         currentIndex_ = 0;
         return;
     }
 
-    sortEntries(entries_, sortOrder_);
+    sortEntries(entries_, sortOrder_, sortAscending_);
 
     size_t activeIndex = 0;
     if (targetFile.has_value()) {
@@ -214,6 +227,7 @@ void FolderIndex::startScan(
     cancelAndJoinWorker();
 
     FolderSortOrder initialOrder = FolderSortOrder::LastModified;
+    bool initialAscending = false;
     {
         const std::lock_guard<std::mutex> lock(mutex_);
         directory_ = dir;
@@ -223,9 +237,10 @@ void FolderIndex::startScan(
         currentIndex_ = 0;
         ready_ = false;
         initialOrder = sortOrder_;
+        initialAscending = sortAscending_;
     }
 
-    worker_ = std::thread([this, dir, focusFile, initialOrder]() {
+    worker_ = std::thread([this, dir, focusFile, initialOrder, initialAscending]() {
         try {
         platform::setCurrentThreadLowPriority();
         std::vector<Entry> found;
@@ -286,16 +301,16 @@ void FolderIndex::startScan(
             }
         }
 
-        sortEntries(found, initialOrder);
-        sortEntries(foundDirs, initialOrder);
-        sortEntries(foundOther, initialOrder);
+        sortEntries(found, initialOrder, initialAscending);
+        sortEntries(foundDirs, initialOrder, initialAscending);
+        sortEntries(foundOther, initialOrder, initialAscending);
 
         {
             const std::lock_guard<std::mutex> lock(mutex_);
-            if (sortOrder_ != initialOrder) {
-                sortEntries(found, sortOrder_);
-                sortEntries(foundDirs, sortOrder_);
-                sortEntries(foundOther, sortOrder_);
+            if (sortOrder_ != initialOrder || sortAscending_ != initialAscending) {
+                sortEntries(found, sortOrder_, sortAscending_);
+                sortEntries(foundDirs, sortOrder_, sortAscending_);
+                sortEntries(foundOther, sortOrder_, sortAscending_);
             }
             size_t activeIndex = 0;
             if (focusFile.has_value()) {
@@ -371,6 +386,23 @@ std::vector<std::filesystem::path> FolderIndex::allOtherFiles() {
     std::vector<std::filesystem::path> paths;
     paths.reserve(otherFiles_.size());
     for (const Entry& entry : otherFiles_) {
+        paths.push_back(entry.path);
+    }
+    return paths;
+}
+
+std::vector<std::filesystem::path> FolderIndex::allNonDirectoryFiles() {
+    std::unique_lock<std::mutex> lock(mutex_);
+    readyCv_.wait(lock, [this]() { return ready_ || stopping_; });
+    if (stopping_) return {};
+    std::vector<Entry> merged;
+    merged.reserve(entries_.size() + otherFiles_.size());
+    merged.insert(merged.end(), entries_.begin(), entries_.end());
+    merged.insert(merged.end(), otherFiles_.begin(), otherFiles_.end());
+    sortEntries(merged, sortOrder_, sortAscending_);
+    std::vector<std::filesystem::path> paths;
+    paths.reserve(merged.size());
+    for (const Entry& entry : merged) {
         paths.push_back(entry.path);
     }
     return paths;
@@ -564,7 +596,7 @@ bool FolderIndex::renameFile(const std::filesystem::path& oldPath, const std::fi
     }
     if (!found) return false;
 
-    sortEntries(entries_, sortOrder_);
+    sortEntries(entries_, sortOrder_, sortAscending_);
     if (focusPath.has_value()) {
         for (size_t i = 0; i < entries_.size(); i++) {
             if (sameFilename(entries_[i].path, *focusPath)) {

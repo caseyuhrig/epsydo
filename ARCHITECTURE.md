@@ -28,7 +28,7 @@ See [UI.md](UI.md) for the planned unified Vulkan UI toolkit refactor (`src/ui/`
 
 ## Thumbnail & Media Pipeline
 
-- **Single-Draw-Call Thumbnail Grid:** Vulkan `SAMPLER_2D_ARRAY` texture holding 512 GPU slots (`512px` max dimension) with 4-level edge-padded sRGB mipmaps.
+- **Single-Draw-Call Thumbnail Grid:** Vulkan `SAMPLER_2D_ARRAY` texture holding 255 GPU slots (`512px` max dimension) with 4-level edge-padded sRGB mipmaps.
 - **Multi-Lane Worker Pool:** Separate fast and heavy-file worker lanes (`src/thumb_cache.cpp`, `src/thumb_generator.cpp`) keep quick image/cache loads responsive while large PDFs, videos, or uncached folders process in the background.
 - **Disk Cache:** Generated thumbnails are cached under `~/.epsydo/thumbs/`.
 - **Per-Type Generators:**

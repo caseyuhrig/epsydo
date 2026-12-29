@@ -2,6 +2,7 @@
 
 #include "app_types.h"
 #include "folder_index.h"
+#include "media_art.h"
 #include "settings.h"
 #include "ui_font.h"
 
@@ -37,7 +38,9 @@ struct PendingTearOff {
     bool chromeVisible = true;
     bool captionsVisible = true;
     bool galleryMode = false;
+    bool useMoviePosters = false;
     FolderSortOrder sortOrder = FolderSortOrder::LastModified;
+    bool sortAscending = false;
 };
 
 struct PendingDock {
@@ -53,13 +56,21 @@ struct PendingOpenImage {
     std::filesystem::path imagePath;
     MonitorBounds monitor{};
     FolderSortOrder sortOrder = FolderSortOrder::LastModified;
+    bool sortAscending = false;
     int thumbCellSize = 216;
     int navPaneWidthDip = 232;
     bool chromeVisible = true;
     bool captionsVisible = true;
     bool galleryMode = false;
+    bool useMoviePosters = false;
     std::optional<ViewSizeMode> initialViewSizeMode;
     bool startSlideshow = false;
+};
+
+struct PendingNewExplorerWindow {
+    WindowId sourceId = INVALID_WINDOW_ID;
+    std::filesystem::path directory;
+    MonitorBounds monitor{};
 };
 
 struct SharedRuntime {
@@ -125,11 +136,15 @@ struct SharedRuntime {
     std::optional<PendingTearOff> pendingTearOff;
     std::optional<PendingDock> pendingDock;
     std::optional<PendingOpenImage> pendingOpenImage;
+    std::optional<PendingNewExplorerWindow> pendingNewExplorer;
 
     // Global audio hover-preview volume (0..100), loaded from [app] in settings.ini.
     int audioHoverVolume = SettingsConfig::kDefaultAudioHoverVolume;
     bool audioHoverVolumeDirty = false;
     std::chrono::steady_clock::time_point audioHoverVolumeChangedAt{};
+
+    // Non-blocking background media artwork lookup & compositing service (TMDB + TVmaze).
+    media_art::MediaArtService mediaArt;
 
     void setAudioHoverVolume(int volumePercent);
     void flushAudioHoverVolumeIfDue(bool force = false);

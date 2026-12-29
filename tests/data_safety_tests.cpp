@@ -9,12 +9,42 @@
 #include "../src/delete_plan.h"
 #include "../src/favorites.h"
 #include "../src/file_utils.h"
+#include "../src/folder_index.h"
+#include "../src/image_io.h"
 #include "../src/item_selection.h"
+#include "../src/media_art.h"
+#include "../src/media_decode.h"
 #include "../src/settings.h"
 #include "../src/similar_images.h"
 
 // Included as source to reach the PATH functions, which are private to this file.
 #include "../src/install.cpp"
+
+// Lightweight stubs so epsydo_tests can link src/media_art.cpp without FFmpeg or ThumbGenerator.
+namespace {
+float gStubVideoDisplayAspect = 16.0f / 9.0f;
+}
+
+namespace media {
+platform::RgbaBitmap extractVideoCoverArtRgba(
+        const std::filesystem::path&, int, EmbeddedArtPreference, int, const std::function<bool()>&) {
+    return {};
+}
+float probeVideoDisplayAspect(
+        const std::filesystem::path&, int, const std::function<bool()>&) {
+    return gStubVideoDisplayAspect;
+}
+}  // namespace media
+
+std::vector<ThumbMipLevel> ThumbGenerator::buildMipChain(
+        const uint8_t* rgba, const int width, const int height, bool) {
+    if (rgba == nullptr || width <= 0 || height <= 0) return {};
+    ThumbMipLevel base;
+    base.width = width;
+    base.height = height;
+    base.rgba.assign(rgba, rgba + static_cast<size_t>(width) * static_cast<size_t>(height) * 4u);
+    return {std::move(base)};
+}
 
 #include <cstdio>
 #include <cstdlib>
@@ -447,6 +477,213 @@ void similarIgnoresBadHashesAndDifferentShapes() {
     CHECK(groupSimilarImages({}).empty());
 }
 
+void unifiedSortingAndDirections() {
+    using std::chrono::hours;
+    const fs::path dir = gRoot / "sort-test";
+    const fs::path imgOld = dir / "a_old.png";
+    const fs::path wavMid = dir / "b_mid.wav";
+    const fs::path imgMid2 = dir / "c_newer.jpg";
+    const fs::path mp4New = dir / "d_newest.mp4";
+    writeText(imgOld, "img1");
+    writeText(wavMid, "wav");
+    writeText(imgMid2, "img2");
+    writeText(mp4New, "mp4");
+    const auto now = fs::last_write_time(mp4New);
+    fs::last_write_time(imgOld, now - hours(40));
+    fs::last_write_time(wavMid, now - hours(30));
+    fs::last_write_time(imgMid2, now - hours(20));
+    fs::last_write_time(mp4New, now - hours(10));
+
+    auto names = [](const std::vector<fs::path>& list) {
+        std::vector<std::string> out;
+        for (const auto& p : list) out.push_back(file_utils::utf8FromPath(p.filename()));
+        return out;
+    };
+
+    FolderIndex idx;
+    idx.setDirectory(dir);
+    // Default: LastModified Descending (newest first, images and non-images sorted together).
+    CHECK(idx.sortOrder() == FolderSortOrder::LastModified && !idx.sortAscending());
+    CHECK(names(idx.allNonDirectoryFiles()) == std::vector<std::string>({"d_newest.mp4", "c_newer.jpg", "b_mid.wav", "a_old.png"}));
+
+    // Explicit LastModified Ascending (oldest first).
+    idx.setSortOrder(FolderSortOrder::LastModified, std::nullopt, true);
+    CHECK(idx.sortAscending());
+    CHECK(names(idx.allNonDirectoryFiles()) == std::vector<std::string>({"a_old.png", "b_mid.wav", "c_newer.jpg", "d_newest.mp4"}));
+
+    // Switching field to Name without explicit direction uses Name's natural default (Ascending).
+    idx.setSortOrder(FolderSortOrder::Name);
+    CHECK(idx.sortOrder() == FolderSortOrder::Name && idx.sortAscending());
+    CHECK(names(idx.allNonDirectoryFiles()) == std::vector<std::string>({"a_old.png", "b_mid.wav", "c_newer.jpg", "d_newest.mp4"}));
+
+    // Explicit Name Descending (Z -> A).
+    idx.setSortOrder(FolderSortOrder::Name, std::nullopt, false);
+    CHECK(!idx.sortAscending());
+    CHECK(names(idx.allNonDirectoryFiles()) == std::vector<std::string>({"d_newest.mp4", "c_newer.jpg", "b_mid.wav", "a_old.png"}));
+
+    // Switching back to LastModified without explicit direction uses Descending (newest first).
+    idx.setSortOrder(FolderSortOrder::LastModified);
+    CHECK(idx.sortOrder() == FolderSortOrder::LastModified && !idx.sortAscending());
+    idx.stop();
+}
+
+void settingsSortDirectionPersistence() {
+    const fs::path folderA = gRoot / "settings-sort" / "a";
+    const fs::path folderB = gRoot / "settings-sort" / "b";
+    fs::create_directories(folderA);
+    fs::create_directories(folderB);
+
+    AppSettings s;
+    s.sortOrder = 0;
+    s.sortAscending = true;  // Last modified, oldest first
+    CHECK(SettingsStore::saveForFolder(folderA, s));
+    const AppSettings loadedA = SettingsStore::loadForFolder(folderA);
+    CHECK(loadedA.sortOrder == 0 && loadedA.sortAscending);
+
+    s.sortOrder = 1;
+    s.sortAscending = false;  // Name, Z -> A
+    CHECK(SettingsStore::saveForFolder(folderB, s));
+    const AppSettings loadedB = SettingsStore::loadForFolder(folderB);
+    CHECK(loadedB.sortOrder == 1 && !loadedB.sortAscending);
+
+    // Legacy settings.ini entry with sort_order=name and no sort_direction defaults to Ascending.
+    const fs::path folderLegacy = gRoot / "settings-sort" / "legacy";
+    fs::create_directories(folderLegacy);
+    writeText(SettingsStore::filePath(),
+            "[folder \"" + file_utils::utf8FromPath(folderLegacy) + "\"]\nsort_order=name\n");
+    const AppSettings loadedLegacy = SettingsStore::loadForFolder(folderLegacy);
+    CHECK(loadedLegacy.sortOrder == 1 && loadedLegacy.sortAscending);
+}
+
+void mediaTitleParsingAndCompositing() {
+    // 1. Movie with year & release tags.
+    {
+        const auto q = media_art::parseMediaTitle(gRoot / "The.Matrix.1999.1080p.BluRay.x264-GRP.mkv", false);
+        CHECK(q.valid());
+        CHECK(q.kind == media_art::MediaQueryKind::Movie);
+        CHECK(q.title == "The Matrix");
+        CHECK(q.year.has_value() && *q.year == 1999);
+    }
+    // 2. Movie whose title contains a year-like number ("Blade Runner 2049 (2017)").
+    {
+        const auto q = media_art::parseMediaTitle(gRoot / "Blade Runner 2049 (2017) [2160p].mp4", false);
+        CHECK(q.valid());
+        CHECK(q.kind == media_art::MediaQueryKind::Movie);
+        CHECK(q.title == "Blade Runner 2049");
+        CHECK(q.year.has_value() && *q.year == 2017);
+    }
+    // 3. TV Episode with SxxExx tag.
+    {
+        const auto q = media_art::parseMediaTitle(gRoot / "Breaking.Bad.S01E02.720p.BluRay.mkv", false);
+        CHECK(q.valid());
+        CHECK(q.kind == media_art::MediaQueryKind::TvEpisode);
+        CHECK(q.title == "Breaking Bad");
+        CHECK(q.season.has_value() && *q.season == 1);
+        CHECK(q.episode.has_value() && *q.episode == 2);
+    }
+    // 4. TV Episode inside Show/Season 2/05 - Title.mkv.
+    {
+        const auto q = media_art::parseMediaTitle(gRoot / "The Office" / "Season 2" / "05 - Halloween.mkv", false);
+        CHECK(q.valid());
+        CHECK(q.kind == media_art::MediaQueryKind::TvEpisode);
+        CHECK(q.title == "The Office");
+        CHECK(q.season.has_value() && *q.season == 2);
+        CHECK(q.episode.has_value() && *q.episode == 5);
+    }
+    // 5. Camera clips, date-stamped recordings, and ignored system folders are skipped.
+    {
+        CHECK(!media_art::parseMediaTitle(gRoot / "IMG_4821.MOV", false).valid());
+        CHECK(!media_art::parseMediaTitle(gRoot / "2025-04-12_14-30-00.mp4", false).valid());
+        CHECK(!media_art::parseMediaTitle(gRoot / "Screen Recording 2025.mp4", false).valid());
+        CHECK(!media_art::parseMediaTitle(gRoot / "Downloads", true).valid());
+    }
+    // 6. Compositors produce crisp opaque 512x288 RGBA 16:9 cards.
+    {
+        std::vector<uint8_t> backdrop(320u * 180u * 4u, 255);
+        for (size_t i = 0; i < 320u * 180u; i++) {
+            backdrop[i * 4 + 0] = 40;
+            backdrop[i * 4 + 1] = 90;
+            backdrop[i * 4 + 2] = 160;
+        }
+        std::vector<uint8_t> logo(160u * 60u * 4u, 0);
+        for (size_t i = 0; i < 160u * 60u; i++) {
+            logo[i * 4 + 0] = 250;
+            logo[i * 4 + 1] = 240;
+            logo[i * 4 + 2] = 220;
+            logo[i * 4 + 3] = 255;
+        }
+        const auto withLogo = media_art::composeLandscapeCardWithLogo(
+                backdrop.data(), 320, 180, logo.data(), 160, 60, 512, 288);
+        CHECK(withLogo.size() == 512u * 288u * 4u);
+        CHECK(withLogo[3] == 255);
+
+        std::vector<uint8_t> poster(200u * 300u * 4u, 255);
+        for (size_t i = 0; i < 200u * 300u; i++) {
+            poster[i * 4 + 0] = 200;
+            poster[i * 4 + 1] = 60;
+            poster[i * 4 + 2] = 40;
+        }
+        const auto fromPoster = media_art::composeLandscapeCardFromPoster(
+                backdrop.data(), 320, 180, poster.data(), 200, 300, 512, 288);
+        CHECK(fromPoster.size() == 512u * 288u * 4u);
+        // Center pixel should show the crisp red foreground poster.
+        const size_t mid = (144u * 512u + 256u) * 4u;
+        CHECK(fromPoster[mid + 0] > 170 && fromPoster[mid + 2] < 80);
+    }
+    // 7. Local sidecar artwork preserves exact video aspect in Landscape mode and poster aspect in Poster mode,
+    //    and never hijacks bare sibling "<stem>.png" files or widens portrait/square videos.
+    {
+        const fs::path movieDir = gRoot / "media-art-local" / "Inception (2010)";
+        fs::create_directories(movieDir);
+        const fs::path videoFile = movieDir / "Inception.2010.mkv";
+        writeText(videoFile, "dummy");
+        std::vector<uint8_t> posterRgba(200u * 300u * 4u, 255);
+        CHECK(writePngFileAtomic(movieDir / "poster.png", posterRgba.data(), 200, 300));
+
+        gStubVideoDisplayAspect = 16.0f / 9.0f;
+        const auto land169 = media_art::tryLoadLocalOrCachedMediaArt(
+                videoFile, false, MediaArtMode::LandscapeCard, 512, false);
+        CHECK(land169.width == 512 && land169.height == 288);
+
+        // A 4:3 video keeps its exact 4:3 aspect ratio (512x384), never forced to 16:9.
+        gStubVideoDisplayAspect = 4.0f / 3.0f;
+        const auto land43 = media_art::tryLoadLocalOrCachedMediaArt(
+                videoFile, false, MediaArtMode::LandscapeCard, 512, false);
+        CHECK(land43.width == 512 && land43.height == 384);
+
+        // MoviePoster override uses the poster's natural 2:3 aspect ratio.
+        const auto post = media_art::tryLoadLocalOrCachedMediaArt(
+                videoFile, false, MediaArtMode::MoviePoster, 512, false);
+        CHECK(post.width == 200 && post.height == 300);
+
+        // A sibling "<stem>.png" next to a non-movie generated "<stem>.mp4" must NOT be hijacked as poster art.
+        const fs::path genDir = gRoot / "media-art-local" / "generated";
+        fs::create_directories(genDir);
+        const fs::path genVideo = genDir / "my_render.mp4";
+        writeText(genVideo, "dummy");
+        CHECK(writePngFileAtomic(genDir / "my_render.png", posterRgba.data(), 200, 300));
+        gStubVideoDisplayAspect = 9.0f / 16.0f;
+        const auto genLand = media_art::tryLoadLocalOrCachedMediaArt(
+                genVideo, false, MediaArtMode::LandscapeCard, 512, false);
+        CHECK(genLand.rgba.empty());
+        gStubVideoDisplayAspect = 16.0f / 9.0f;
+    }
+    // 8. SettingsStore persists use_movie_posters per folder and tmdb_api_key globally.
+    {
+        const fs::path folderM = gRoot / "settings-media" / "movies";
+        fs::create_directories(folderM);
+        AppSettings s;
+        s.useMoviePosters = true;
+        CHECK(SettingsStore::saveForFolder(folderM, s));
+        CHECK(SettingsStore::loadForFolder(folderM).useMoviePosters);
+
+        CHECK(SettingsStore::saveTmdbApiKey("test_tmdb_key_12345"));
+        CHECK(SettingsStore::loadTmdbApiKey() == "test_tmdb_key_12345");
+        CHECK(SettingsStore::saveTmdbApiKey(""));
+        CHECK(SettingsStore::loadTmdbApiKey().empty());
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -489,6 +726,9 @@ int main() {
             {"similar cleanup only takes direct matches", similarCleanupOnlyTakesDirectMatches},
             {"similar cleanup keeps the best copy", similarCleanupKeepsTheBestCopy},
             {"similar ignores bad hashes and different shapes", similarIgnoresBadHashesAndDifferentShapes},
+            {"unified sorting and ascending/descending directions", unifiedSortingAndDirections},
+            {"settings persist sort direction cleanly", settingsSortDirectionPersistence},
+            {"media art title parsing, compositing, and settings", mediaTitleParsingAndCompositing},
     };
     for (const Test& test : tests) {
         std::printf("%s\n", test.name);

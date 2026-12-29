@@ -169,6 +169,7 @@ struct ViewerApp {
     bool explorerChromeVisible = true;
     bool thumbCaptionsVisible = true;
     bool thumbGalleryMode = false;
+    bool useMoviePosters = false;
     ExplorerDropdownKind openDropdown = ExplorerDropdownKind::None;
     ExplorerFilterType thumbFilterType = ExplorerFilterType::All;
     ExplorerOrientationFilter thumbFilterOrient = ExplorerOrientationFilter::Any;
@@ -569,7 +570,8 @@ struct ViewerApp {
     void syncThumbFilesFromFolderIndex(
             const std::optional<std::filesystem::path>& focusPath = std::nullopt,
             size_t fallbackIndex = 0);
-    void applySortOrder(FolderSortOrder order);
+    void applySortOrder(FolderSortOrder order, std::optional<bool> ascending = std::nullopt);
+    void applySortDirection(bool ascending);
     void cycleSortOrder();
     void navigateThumbnailDirectory(
             const std::filesystem::path& dirPath,
@@ -580,6 +582,7 @@ struct ViewerApp {
     void navigateBackInTab();
     void navigateForwardInTab();
     void openNewExplorerTab(const std::filesystem::path& dirPath);
+    void openFolderInNewWindow(const std::filesystem::path& dirPath);
     void switchExplorerTab(size_t idx);
     void closeExplorerTab(size_t idx, int maxPreloadMs = 380);
     void cancelTabDrag();
@@ -587,6 +590,9 @@ struct ViewerApp {
     void toggleExplorerChrome();
     void toggleThumbCaptions();
     void setThumbGalleryMode(bool enabled);
+    void setUseMoviePosters(bool enabled);
+    void promptTmdbApiKey();
+    void scheduleMediaArtForCurrentFolder();
     void setThumbCellSizePreset(int px);
     void closeDropdown();
     void setOpenDropdown(ExplorerDropdownKind kind);

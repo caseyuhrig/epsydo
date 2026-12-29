@@ -44,6 +44,9 @@ public:
     // Sets the grid backdrop sRGB color used when computing bottom-strip contrast for transparent icons.
     void setBackdropRgb(uint8_t r, uint8_t g, uint8_t b);
 
+    // Controls whether video/folder media art prefers vertical movie posters over 16:9 widescreen cards.
+    void setUseMoviePosters(bool usePosters);
+
     // Replaces the pending work queue with prioritized file indices (visible cells first).
     void setPriorityQueue(uint64_t folderGeneration, const std::vector<size_t>& indices);
 
@@ -79,6 +82,7 @@ private:
     std::atomic<uint64_t> activeGen_{0};
     std::atomic<uint64_t> workToken_{0};
     std::atomic<uint32_t> backdropRgb_{0x00171717u};
+    std::atomic<bool> useMoviePosters_{false};
 
     uint64_t folderGeneration_ = 0;
     std::vector<std::filesystem::path> files_;

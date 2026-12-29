@@ -118,6 +118,10 @@ void ThumbCache::setBackdropRgb(const uint8_t r, const uint8_t g, const uint8_t 
     backdropRgb_.store(packed, std::memory_order_relaxed);
 }
 
+void ThumbCache::setUseMoviePosters(const bool usePosters) {
+    useMoviePosters_.store(usePosters, std::memory_order_relaxed);
+}
+
 void ThumbCache::setPriorityQueue(const uint64_t folderGeneration, const std::vector<size_t>& indices) {
     bool hasHeavy = false;
     {
@@ -208,7 +212,8 @@ void ThumbCache::runAndPublishJob(
                 bgR,
                 bgG,
                 bgB,
-                [this, jobGen, jobToken]() { return isCancelled(jobGen, jobToken); });
+                [this, jobGen, jobToken]() { return isCancelled(jobGen, jobToken); },
+                useMoviePosters_.load(std::memory_order_relaxed));
     } catch (...) {
         done = {};
         done.folderGeneration = jobGen;

@@ -69,6 +69,8 @@ enum class ExplorerMenuAction {
     None,
     SortLastModified,
     SortName,
+    SortAscending,
+    SortDescending,
     ViewGridUniform,
     ViewGalleryJustified,
     SizeExtraLarge,
@@ -77,6 +79,8 @@ enum class ExplorerMenuAction {
     SizeSmall,
     SizeCompact,
     ToggleFilenames,
+    ToggleMoviePosters,
+    ConfigureTmdbApiKey,
     ToggleFavoritesOnly,
     ToggleMinimalMode,
     FilterTypeAll,
@@ -229,6 +233,8 @@ struct ExplorerUiState {
     bool focused = true;
     bool captionsVisible = true;
     bool galleryMode = false;
+    bool useMoviePosters = false;
+    bool hasTmdbApiKey = false;
     bool favoritesOnly = false;
     bool canGoBack = false;
     bool canGoForward = false;
@@ -237,6 +243,7 @@ struct ExplorerUiState {
     bool canDedupe = false;
     bool hasFolderFavorites = false;
     int sortOrder = 0;  // 0 = Modified, 1 = Name
+    bool sortAscending = false;
     int thumbCellSize = 216;
     ExplorerDropdownKind openDropdown = ExplorerDropdownKind::None;
     ExplorerFilterType filterType = ExplorerFilterType::All;

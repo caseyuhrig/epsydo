@@ -11,6 +11,7 @@
 #include <windows.h>
 #include <dwmapi.h>
 
+#include <algorithm>
 #include <chrono>
 #include <memory>
 #include <string>
@@ -78,6 +79,10 @@ constexpr UINT CMD_SLIDESHOW_10S = 1034;
 constexpr UINT CMD_SLIDESHOW_SHUFFLE = 1035;
 constexpr UINT CMD_TOGGLE_MINIMAL_MODE = 1036;
 constexpr UINT CMD_TOGGLE_FILENAMES = 1037;
+constexpr UINT CMD_SORT_ASCENDING = 1038;
+constexpr UINT CMD_SORT_DESCENDING = 1039;
+constexpr UINT CMD_OPEN_IN_NEW_WINDOW = 1040;
+constexpr UINT CMD_OPEN_IN_NEW_TAB = 1041;
 
 }  // namespace
 
@@ -131,6 +136,44 @@ struct WindowHost::Impl {
 
     HWND activeHwnd() const {
         return slots[currentActiveSlot].hwnd;
+    }
+
+    void syncOwnerPositionToHwnd(HWND hwnd, const bool onlyIfMonitorChanged) const {
+        if (ownerHwnd == nullptr || !IsWindow(ownerHwnd) || IsIconic(ownerHwnd)) return;
+        if (hwnd == nullptr || !IsWindow(hwnd) || IsIconic(hwnd)) return;
+
+        RECT r{};
+        if (!GetWindowRect(hwnd, &r)) return;
+        if (r.right <= r.left || r.bottom <= r.top) return;
+
+        HMONITOR targetMon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        if (targetMon == nullptr) return;
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        if (!GetMonitorInfoW(targetMon, &mi)) return;
+
+        int targetX = (r.left + r.right) / 2;
+        int targetY = (r.top + r.bottom) / 2;
+        targetX = std::clamp(targetX, static_cast<int>(mi.rcMonitor.left),
+                             static_cast<int>(mi.rcMonitor.right - 1));
+        targetY = std::clamp(targetY, static_cast<int>(mi.rcMonitor.top),
+                             static_cast<int>(mi.rcMonitor.bottom - 1));
+
+        RECT ownerRect{};
+        if (GetWindowRect(ownerHwnd, &ownerRect)) {
+            if (onlyIfMonitorChanged) {
+                HMONITOR ownerMon = MonitorFromWindow(ownerHwnd, MONITOR_DEFAULTTONEAREST);
+                const POINT ownerPt{ownerRect.left, ownerRect.top};
+                if (ownerMon == targetMon && PtInRect(&mi.rcMonitor, ownerPt)) {
+                    return;
+                }
+            } else if (ownerRect.left == targetX && ownerRect.top == targetY) {
+                return;
+            }
+        }
+
+        SetWindowPos(ownerHwnd, nullptr, targetX, targetY, 0, 0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
 
     void focusSlotIfShown(const int focusSlotIndex) const {
@@ -214,6 +257,7 @@ struct WindowHost::Impl {
         if (msg == WM_SIZE && wParam == SIZE_RESTORED) {
             if (host != nullptr && host->shown && host->activeHwnd() != nullptr) {
                 HWND target = host->activeHwnd();
+                host->syncOwnerPositionToHwnd(target, /*onlyIfMonitorChanged=*/true);
                 SetWindowPos(target, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
                 SetForegroundWindow(target);
                 SetFocus(target);
@@ -232,8 +276,11 @@ struct WindowHost::Impl {
             const bool thumbMode = host != nullptr && host->cb.isThumbnailMode &&
                     host->cb.isThumbnailMode();
 
-            if (msg == WM_DISPLAYCHANGE && host != nullptr && host->cb.onDisplayChanged) {
-                host->cb.onDisplayChanged();
+            if (msg == WM_DISPLAYCHANGE && host != nullptr) {
+                host->syncOwnerPositionToHwnd(host->activeHwnd(), /*onlyIfMonitorChanged=*/false);
+                if (host->cb.onDisplayChanged) {
+                    host->cb.onDisplayChanged();
+                }
             }
             if ((msg == WM_SETTINGCHANGE || msg == WM_DWMCOLORIZATIONCOLORCHANGED || msg == WM_THEMECHANGED) &&
                 host != nullptr && host->cb.onThemeChanged) {
@@ -433,8 +480,19 @@ struct WindowHost::Impl {
             }
             if (msg == WM_EXITSIZEMOVE && host != nullptr) {
                 KillTimer(hwnd, 0x51A3);
+                if (hwnd == host->activeHwnd()) {
+                    host->syncOwnerPositionToHwnd(hwnd, /*onlyIfMonitorChanged=*/false);
+                }
                 if (host->cb.onLiveResizeTick) {
                     host->cb.onLiveResizeTick(true);
+                }
+            }
+            if (msg == WM_WINDOWPOSCHANGED && host != nullptr && hwnd == host->activeHwnd()) {
+                const auto* pos = reinterpret_cast<const WINDOWPOS*>(lParam);
+                if (pos != nullptr &&
+                    ((pos->flags & (SWP_NOMOVE | SWP_NOSIZE)) != (SWP_NOMOVE | SWP_NOSIZE) ||
+                     (pos->flags & SWP_SHOWWINDOW) != 0)) {
+                    host->syncOwnerPositionToHwnd(hwnd, /*onlyIfMonitorChanged=*/true);
                 }
             }
             if (msg == WM_WINDOWPOSCHANGING) {
@@ -683,11 +741,14 @@ void WindowHost::waitVBlank() const {
 void WindowHost::revealFirstWindow(const int slotIndex) {
     if (slotIndex < 0 || slotIndex >= 2) return;
     impl_->currentActiveSlot = slotIndex;
+    auto& slot = impl_->slots[slotIndex];
+    if (slot.hwnd != nullptr && IsWindow(slot.hwnd)) {
+        impl_->syncOwnerPositionToHwnd(slot.hwnd, /*onlyIfMonitorChanged=*/false);
+    }
     if (impl_->ownerHwnd != nullptr && IsWindow(impl_->ownerHwnd)) {
         SetWindowPos(impl_->ownerHwnd, HWND_TOP, 0, 0, 0, 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_NOACTIVATE);
     }
-    auto& slot = impl_->slots[slotIndex];
     if (slot.window != nullptr) {
         glfwShowWindow(slot.window);
     }
@@ -714,6 +775,7 @@ void WindowHost::swapVisibleSlots(const int frontSlot, const int backSlot) {
 
     // Update currentActiveSlot first so any re-entrant ownerWindowProc activation targets backHwnd.
     impl_->currentActiveSlot = backSlot;
+    impl_->syncOwnerPositionToHwnd(backHwnd, /*onlyIfMonitorChanged=*/false);
     DwmFlush();
 
     if (backHwnd != nullptr && IsWindow(backHwnd)) {
@@ -776,14 +838,17 @@ void WindowHost::hideAllSlots() {
 
 void WindowHost::focusSlot(const int slotIndex) {
     if (slotIndex < 0 || slotIndex >= 2) return;
+    HWND hwnd = impl_->slots[slotIndex].hwnd;
     if (impl_->ownerHwnd != nullptr && IsWindow(impl_->ownerHwnd)) {
         if (IsIconic(impl_->ownerHwnd)) {
             ShowWindow(impl_->ownerHwnd, SW_RESTORE);
         }
+        if (slotIndex == impl_->currentActiveSlot) {
+            impl_->syncOwnerPositionToHwnd(hwnd, /*onlyIfMonitorChanged=*/true);
+        }
         SetWindowPos(impl_->ownerHwnd, HWND_TOP, 0, 0, 0, 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_NOACTIVATE);
     }
-    HWND hwnd = impl_->slots[slotIndex].hwnd;
     if (hwnd != nullptr && IsWindow(hwnd)) {
         if (IsIconic(hwnd)) {
             ShowWindow(hwnd, SW_RESTORE);
@@ -1078,7 +1143,7 @@ MenuAction WindowHost::showContextMenu(
     AppendMenuW(menu.get(), itemFlags, CMD_COPY_FILENAME, L"Copy Filename");
     AppendMenuW(menu.get(), itemFlags, CMD_COPY_PATH, L"Copy Path\tCtrl+Shift+C");
     AppendMenuW(menu.get(), fileFlags, CMD_COPY_IMAGE, L"Copy Image\tCtrl+C");
-    AppendMenuW(menu.get(), itemFlags, CMD_OPEN_FOLDER, L"Open Folder");
+    AppendMenuW(menu.get(), itemFlags, CMD_OPEN_FOLDER, L"Open in System Explorer");
     AppendMenuW(menu.get(), (s.selectedCount > 1) ? (MF_STRING | MF_GRAYED) : itemFlags, CMD_RENAME, L"Rename...\tF2");
     AppendMenuW(menu.get(), infoFlags, CMD_IMAGE_INFO, L"Image Info\tI");
     const std::wstring deleteLabel = (s.selectedCount > 1)
@@ -1145,6 +1210,11 @@ MenuAction WindowHost::showContextMenu(
         AppendMenuW(sortMenu.get(), MF_STRING, CMD_SORT_LAST_MODIFIED, L"Last Modified");
         AppendMenuW(sortMenu.get(), MF_STRING, CMD_SORT_NAME, L"Name");
         CheckMenuRadioItem(sortMenu.get(), CMD_SORT_LAST_MODIFIED, CMD_SORT_NAME, activeSortCmd, MF_BYCOMMAND);
+        AppendMenuW(sortMenu.get(), MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(sortMenu.get(), MF_STRING, CMD_SORT_ASCENDING, L"Ascending");
+        AppendMenuW(sortMenu.get(), MF_STRING, CMD_SORT_DESCENDING, L"Descending");
+        CheckMenuRadioItem(sortMenu.get(), CMD_SORT_ASCENDING, CMD_SORT_DESCENDING,
+                s.sortAscending ? CMD_SORT_ASCENDING : CMD_SORT_DESCENDING, MF_BYCOMMAND);
         if (AppendMenuW(menu.get(), MF_POPUP, reinterpret_cast<UINT_PTR>(sortMenu.get()), L"Sort\tS")) {
             (void)sortMenu.release();
         }
@@ -1199,7 +1269,58 @@ MenuAction WindowHost::showContextMenu(
         case CMD_SLIDESHOW_SHUFFLE: return MenuAction::SlideshowShuffle;
         case CMD_SORT_LAST_MODIFIED: return MenuAction::SortLastModified;
         case CMD_SORT_NAME: return MenuAction::SortName;
+        case CMD_SORT_ASCENDING: return MenuAction::SortAscending;
+        case CMD_SORT_DESCENDING: return MenuAction::SortDescending;
         case CMD_QUIT: return MenuAction::Quit;
+        default: return MenuAction::None;
+    }
+}
+
+MenuAction WindowHost::showFolderContextMenu(
+        const int activeSlot, const int screenX, const int screenY, const FolderContextMenuState& s) {
+    if (activeSlot < 0 || activeSlot >= 2) return MenuAction::None;
+    HWND hwnd = impl_->slots[activeSlot].hwnd;
+    if (hwnd == nullptr) return MenuAction::None;
+
+    win32_internal::UniqueMenu menu(CreatePopupMenu());
+    if (!menu) return MenuAction::None;
+
+    AppendMenuW(menu.get(), MF_STRING, CMD_OPEN_IN_NEW_WINDOW, L"Open Folder");
+    AppendMenuW(menu.get(), MF_STRING, CMD_OPEN_IN_NEW_TAB, L"Open in New Tab");
+    AppendMenuW(menu.get(), MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu.get(), MF_STRING, CMD_COPY_FILENAME, L"Copy Folder Name");
+    AppendMenuW(menu.get(), MF_STRING, CMD_COPY_PATH, L"Copy Path");
+    if (s.canRename || s.canDelete) {
+        AppendMenuW(menu.get(), MF_SEPARATOR, 0, nullptr);
+        const UINT renameFlags = MF_STRING | ((s.canRename && s.selectedCount <= 1) ? MF_ENABLED : MF_GRAYED);
+        const UINT deleteFlags = MF_STRING | (s.canDelete ? MF_ENABLED : MF_GRAYED);
+        AppendMenuW(menu.get(), renameFlags, CMD_RENAME, L"Rename...\tF2");
+        const std::wstring deleteLabel = (s.selectedCount > 1)
+                ? L"Delete " + std::to_wstring(s.selectedCount) + L" Items\tDel"
+                : L"Delete\tDel";
+        AppendMenuW(menu.get(), deleteFlags, CMD_DELETE, deleteLabel.c_str());
+    }
+    AppendMenuW(menu.get(), MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu.get(), MF_STRING, CMD_OPEN_FOLDER, L"Open in System Explorer");
+
+    impl_->contextMenuOpen = true;
+    impl_->resetCursorIdle(activeSlot, true);
+    SetForegroundWindow(hwnd);
+    const UINT chosen = static_cast<UINT>(TrackPopupMenu(
+            menu.get(), TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_LEFTALIGN | TPM_TOPALIGN,
+            screenX, screenY, 0, hwnd, nullptr));
+    menu.reset();
+    impl_->contextMenuOpen = false;
+    impl_->resetCursorIdle(activeSlot, true);
+
+    switch (chosen) {
+        case CMD_OPEN_IN_NEW_WINDOW: return MenuAction::OpenInNewWindow;
+        case CMD_OPEN_IN_NEW_TAB: return MenuAction::OpenInNewTab;
+        case CMD_COPY_FILENAME: return MenuAction::CopyFilename;
+        case CMD_COPY_PATH: return MenuAction::CopyPath;
+        case CMD_RENAME: return MenuAction::Rename;
+        case CMD_DELETE: return MenuAction::Delete;
+        case CMD_OPEN_FOLDER: return MenuAction::OpenFolder;
         default: return MenuAction::None;
     }
 }

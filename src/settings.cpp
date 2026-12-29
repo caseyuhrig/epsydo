@@ -128,6 +128,8 @@ void applySettingKeyValue(AppSettings& s, const std::string& key, const std::str
     if (key == "sort_order") {
         if (val == "name" || val == "1") s.sortOrder = 1;
         else s.sortOrder = 0;
+    } else if (key == "sort_direction") {
+        s.sortAscending = (val == "ascending" || val == "asc" || val == "1" || val == "true");
     } else if (key == "thumb_cell_size") {
         const int parsed = std::atoi(val.c_str());
         if (parsed >= 96 && parsed <= 512) s.thumbCellSize = parsed;
@@ -150,14 +152,32 @@ void applySettingKeyValue(AppSettings& s, const std::string& key, const std::str
         s.thumbCaptionsVisible = (val == "1" || val == "true");
     } else if (key == "thumb_gallery_mode") {
         s.thumbGalleryMode = (val == "1" || val == "true");
+    } else if (key == "use_movie_posters") {
+        s.useMoviePosters = (val == "1" || val == "true");
     } else if (key == "nav_pane_width") {
         const int parsed = std::atoi(val.c_str());
         if (parsed >= 140 && parsed <= 520) s.navPaneWidthDip = parsed;
     }
 }
 
+void applySectionSettings(AppSettings& s, const std::vector<std::pair<std::string, std::string>>& kv) {
+    bool sawSortOrder = false;
+    bool sawSortDirection = false;
+    for (const auto& [k, v] : kv) {
+        if (k == "profile") continue;
+        if (k == "sort_order") sawSortOrder = true;
+        else if (k == "sort_direction") sawSortDirection = true;
+        applySettingKeyValue(s, k, v);
+    }
+    // Preserve natural direction for older settings.ini entries that only saved sort_order.
+    if (sawSortOrder && !sawSortDirection) {
+        s.sortAscending = (s.sortOrder == 1);
+    }
+}
+
 void writeAppSettingsBody(std::ostream& out, const AppSettings& s) {
     out << "sort_order=" << (s.sortOrder == 1 ? "name" : "last_modified") << "\n";
+    out << "sort_direction=" << (s.sortAscending ? "ascending" : "descending") << "\n";
     out << "thumb_cell_size=" << std::clamp(s.thumbCellSize, 96, 512) << "\n";
     out << "view_size_mode="
         << (s.viewSizeMode == 1 ? "fullscreen" : (s.viewSizeMode == 2 ? "actual" : "fit80")) << "\n";
@@ -168,6 +188,7 @@ void writeAppSettingsBody(std::ostream& out, const AppSettings& s) {
     out << "explorer_chrome=" << (s.explorerChromeVisible ? "1" : "0") << "\n";
     out << "thumb_captions=" << (s.thumbCaptionsVisible ? "1" : "0") << "\n";
     out << "thumb_gallery_mode=" << (s.thumbGalleryMode ? "1" : "0") << "\n";
+    out << "use_movie_posters=" << (s.useMoviePosters ? "1" : "0") << "\n";
     out << "nav_pane_width=" << std::clamp(s.navPaneWidthDip, 140, 520) << "\n";
 }
 
@@ -272,18 +293,16 @@ bool loadConfigUnlocked(SettingsConfig& cfg) {
                 } else if (k == "audio_hover_volume") {
                     const int parsed = std::atoi(v.c_str());
                     cfg.audioHoverVolume = std::clamp(parsed, 0, 100);
+                } else if (k == "tmdb_api_key") {
+                    cfg.tmdbApiKey = trimWhitespace(v);
                 }
             }
         } else if (sec.kind == RawSection::Kind::LegacyRoot) {
             AppSettings& normal = cfg.defaults[SettingsConfig::kDefaultProfileNormal];
-            for (const auto& [k, v] : sec.kv) {
-                applySettingKeyValue(normal, k, v);
-            }
+            applySectionSettings(normal, sec.kv);
         } else if (sec.kind == RawSection::Kind::DefaultsProfile) {
             AppSettings& prof = cfg.defaults[sec.name];
-            for (const auto& [k, v] : sec.kv) {
-                applySettingKeyValue(prof, k, v);
-            }
+            applySectionSettings(prof, sec.kv);
         }
     }
 
@@ -309,10 +328,7 @@ bool loadConfigUnlocked(SettingsConfig& cfg) {
         entry.displayPath = displayPath;
         entry.profile = profile;
         entry.settings = resolveProfileSettings(cfg, profile);
-        for (const auto& [k, v] : sec.kv) {
-            if (k == "profile") continue;
-            applySettingKeyValue(entry.settings, k, v);
-        }
+        applySectionSettings(entry.settings, sec.kv);
         cfg.folders[key] = std::move(entry);
     }
 
@@ -336,7 +352,11 @@ bool saveConfigUnlocked(const SettingsConfig& inputCfg) {
 
     out << "[app]\n";
     out << "default_profile=" << cfg.defaultProfile << "\n";
-    out << "audio_hover_volume=" << std::clamp(cfg.audioHoverVolume, 0, 100) << "\n\n";
+    out << "audio_hover_volume=" << std::clamp(cfg.audioHoverVolume, 0, 100) << "\n";
+    if (!cfg.tmdbApiKey.empty()) {
+        out << "tmdb_api_key=" << trimWhitespace(cfg.tmdbApiKey) << "\n";
+    }
+    out << "\n";
 
     // Always emit [defaults.normal] first for readability, then any additional named profiles.
     out << "[defaults." << SettingsConfig::kDefaultProfileNormal << "]\n";
@@ -425,5 +445,32 @@ bool SettingsStore::saveAudioHoverVolume(const int volumePercent) {
     SettingsConfig cfg;
     if (!loadConfigUnlocked(cfg)) return false;
     cfg.audioHoverVolume = std::clamp(volumePercent, 0, 100);
+    return saveConfigUnlocked(cfg);
+}
+
+std::string SettingsStore::loadTmdbApiKey() {
+    const std::lock_guard<std::mutex> lock(settingsIoMutex());
+    SettingsConfig cfg;
+    loadConfigUnlocked(cfg);
+    if (!cfg.tmdbApiKey.empty()) {
+        return cfg.tmdbApiKey;
+    }
+    if (const char* envKey = std::getenv("EPSYDO_TMDB_API_KEY"); envKey != nullptr && *envKey != '\0') {
+        return trimWhitespace(envKey);
+    }
+    if (const char* envKey = std::getenv("TMDB_API_KEY"); envKey != nullptr && *envKey != '\0') {
+        return trimWhitespace(envKey);
+    }
+    return {};
+}
+
+bool SettingsStore::saveTmdbApiKey(const std::string& apiKey) {
+    const std::lock_guard<std::mutex> lock(settingsIoMutex());
+    SettingsConfig cfg;
+    if (!loadConfigUnlocked(cfg)) return false;
+    std::string cleaned = trimWhitespace(apiKey);
+    cleaned.erase(std::remove(cleaned.begin(), cleaned.end(), '\r'), cleaned.end());
+    cleaned.erase(std::remove(cleaned.begin(), cleaned.end(), '\n'), cleaned.end());
+    cfg.tmdbApiKey = std::move(cleaned);
     return saveConfigUnlocked(cfg);
 }

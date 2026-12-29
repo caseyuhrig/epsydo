@@ -19,6 +19,7 @@ struct CompletedThumb {
     std::vector<ThumbMipLevel> mips;
     bool bottomIsLight = false;
     bool isFullFrameThumb = false;
+    bool fromMediaArt = false;
     uint16_t colorMask = 0;
     bool failed = false;
 };
@@ -68,5 +69,6 @@ public:
             uint8_t bgR,
             uint8_t bgG,
             uint8_t bgB,
-            const std::function<bool()>& isCancelled) const;
+            const std::function<bool()>& isCancelled,
+            bool useMoviePosters = false) const;
 };

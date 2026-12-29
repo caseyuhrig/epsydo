@@ -154,6 +154,12 @@ void ViewerApp::handleExplorerDropdownAction(const ExplorerMenuAction act) {
         case ExplorerMenuAction::SortName:
             applySortOrder(FolderSortOrder::Name);
             break;
+        case ExplorerMenuAction::SortAscending:
+            applySortDirection(true);
+            break;
+        case ExplorerMenuAction::SortDescending:
+            applySortDirection(false);
+            break;
         case ExplorerMenuAction::ViewGridUniform:
             setThumbGalleryMode(false);
             break;
@@ -177,6 +183,12 @@ void ViewerApp::handleExplorerDropdownAction(const ExplorerMenuAction act) {
             break;
         case ExplorerMenuAction::ToggleFilenames:
             enqueueCommand(WindowCommandKind::ToggleCaptions);
+            break;
+        case ExplorerMenuAction::ToggleMoviePosters:
+            setUseMoviePosters(!useMoviePosters);
+            break;
+        case ExplorerMenuAction::ConfigureTmdbApiKey:
+            promptTmdbApiKey();
             break;
         case ExplorerMenuAction::ToggleFavoritesOnly:
             enqueueCommand(WindowCommandKind::ToggleFavoritesFilter);
@@ -452,18 +464,109 @@ void ViewerApp::showContextMenu(const int screenX, const int screenY) {
     if (transferInProgress || activeWindow() == nullptr) return;
     stopVideoPreview();
 
-    // Right-clicking a thumbnail selects it, so the menu acts on it. If it is already part of the selection,
-    // the whole selection stays, so the menu can act on all of it.
+    // In Explorer View, right-clicking a folder link (sidebar item, breadcrumb, folder tile, or
+    // folder shortcut) opens a dedicated folder context menu where "Open Folder" launches a new
+    // in-process Explorer window.
     if (thumbnailMode) {
         int clientX = 0;
         int clientY = 0;
         if (windowHost.screenToClient(activeSlot, screenX, screenY, clientX, clientY)) {
-            const int hit = hitTestThumbnail(clientX, clientY);
-            if (hit >= 0) {
-                const size_t hitIdx = static_cast<size_t>(hit);
-                selectThumbnailIndex(hitIdx, false,
-                        thumbSelection.contains(thumbFiles[hitIdx]) ? SelectMode::FocusOnly : SelectMode::Only);
-                renderSlot(active());
+            std::filesystem::path folderTarget;
+            std::filesystem::path folderSourcePath;
+            bool isGridFolderTile = false;
+
+            const ExplorerHitResult uiHit = hitTestExplorerUi(
+                    explorerRegions, explorerState, static_cast<float>(clientX), static_cast<float>(clientY));
+            if (uiHit.action == ExplorerActionId::NavTreeActivate ||
+                uiHit.action == ExplorerActionId::NavTreeToggleExpand) {
+                if (const NavTreeItem* navItem = findNavTreeItem(navRoots, uiHit.nodeId);
+                    navItem != nullptr && !navItem->node.fsPath.empty()) {
+                    std::error_code dirEc;
+                    if (std::filesystem::is_directory(navItem->node.fsPath, dirEc) && !dirEc) {
+                        folderTarget = navItem->node.fsPath;
+                        folderSourcePath = navItem->node.fsPath;
+                    }
+                }
+                if (folderTarget.empty()) return;
+            } else if (uiHit.action == ExplorerActionId::BreadcrumbClick &&
+                       uiHit.index >= 0 &&
+                       static_cast<size_t>(uiHit.index) < explorerState.breadcrumbs.size()) {
+                const std::filesystem::path& crumbPath =
+                        explorerState.breadcrumbs[static_cast<size_t>(uiHit.index)].targetPath;
+                std::error_code dirEc;
+                if (!crumbPath.empty() && std::filesystem::is_directory(crumbPath, dirEc) && !dirEc) {
+                    folderTarget = crumbPath;
+                    folderSourcePath = crumbPath;
+                }
+            } else {
+                const int hit = hitTestThumbnail(clientX, clientY);
+                if (hit >= 0) {
+                    const size_t hitIdx = static_cast<size_t>(hit);
+                    selectThumbnailIndex(hitIdx, false,
+                            thumbSelection.contains(thumbFiles[hitIdx]) ? SelectMode::FocusOnly : SelectMode::Only);
+                    renderSlot(active());
+                    if (isThumbDirectory(hitIdx)) {
+                        folderTarget = thumbFiles[hitIdx];
+                        folderSourcePath = thumbFiles[hitIdx];
+                        isGridFolderTile = true;
+                    } else {
+                        const platform::ShellShortcutInfo lnk = platform::resolveShellShortcut(thumbFiles[hitIdx]);
+                        if (lnk.isShortcut && !lnk.hasArguments && lnk.targetExists && lnk.targetIsDirectory) {
+                            folderTarget = lnk.targetPath;
+                            folderSourcePath = thumbFiles[hitIdx];
+                            isGridFolderTile = true;
+                        }
+                    }
+                }
+            }
+
+            if (!folderTarget.empty()) {
+                platform::FolderContextMenuState fstate;
+                fstate.canRename = isGridFolderTile;
+                fstate.canDelete = isGridFolderTile;
+                fstate.selectedCount = isGridFolderTile ? thumbSelection.size() : 1;
+
+                const platform::MenuAction fchosen =
+                        windowHost.showFolderContextMenu(activeSlot, screenX, screenY, fstate);
+                switch (fchosen) {
+                    case platform::MenuAction::OpenInNewWindow:
+                        openFolderInNewWindow(folderTarget);
+                        break;
+                    case platform::MenuAction::OpenInNewTab:
+                        openNewExplorerTab(folderTarget);
+                        break;
+                    case platform::MenuAction::CopyFilename: {
+                        const std::filesystem::path full = resolveFullPath(folderSourcePath);
+                        std::string fname = utf8FromPath(full.filename());
+                        if (fname.empty()) fname = utf8FromPath(full);
+                        if (platform::copyTextToClipboard(activeWindow(), fname)) {
+                            showToast("Copied Folder Name", fname, ModalTone::Positive, 2000);
+                        }
+                        break;
+                    }
+                    case platform::MenuAction::CopyPath: {
+                        const std::filesystem::path full = resolveFullPath(folderSourcePath);
+                        const std::string fullStr = utf8FromPath(full);
+                        if (platform::copyTextToClipboard(activeWindow(), fullStr)) {
+                            std::string label = utf8FromPath(full.filename());
+                            if (label.empty()) label = fullStr;
+                            showToast("Copied Path", label, ModalTone::Positive, 2000);
+                        }
+                        break;
+                    }
+                    case platform::MenuAction::Rename:
+                        if (isGridFolderTile) renameCurrentFile();
+                        break;
+                    case platform::MenuAction::Delete:
+                        if (isGridFolderTile) deleteCurrentImage();
+                        break;
+                    case platform::MenuAction::OpenFolder:
+                        platform::revealInFileManager(folderSourcePath);
+                        break;
+                    default:
+                        break;
+                }
+                return;
             }
         }
     }
@@ -502,6 +605,7 @@ void ViewerApp::showContextMenu(const int screenX, const int screenY) {
             ? 1
             : (viewSizeMode == ViewSizeMode::Actual ? 2 : 0);
     state.activeSortMode = (folderIndex.sortOrder() == FolderSortOrder::LastModified) ? 0 : 1;
+    state.sortAscending = folderIndex.sortAscending();
 
     const platform::MenuAction chosen = windowHost.showContextMenu(activeSlot, screenX, screenY, state);
     switch (chosen) {
@@ -632,6 +736,12 @@ void ViewerApp::showContextMenu(const int screenX, const int screenY) {
             break;
         case platform::MenuAction::SortName:
             applySortOrder(FolderSortOrder::Name);
+            break;
+        case platform::MenuAction::SortAscending:
+            applySortDirection(true);
+            break;
+        case platform::MenuAction::SortDescending:
+            applySortDirection(false);
             break;
         case platform::MenuAction::Quit:
             closeRequested = true;

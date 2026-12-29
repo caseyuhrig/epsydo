@@ -2,6 +2,7 @@
 
 #include "audio_waveform.h"
 #include "file_utils.h"
+#include "image_io.h"
 
 #include <algorithm>
 #include <array>
@@ -758,6 +759,231 @@ platform::RgbaBitmap extractVideoThumbnailRgba(
         return out;
     } catch (...) {
         return {};
+    }
+}
+
+platform::RgbaBitmap extractVideoCoverArtRgba(
+        const std::filesystem::path& videoPath,
+        const int maxDim,
+        const EmbeddedArtPreference preference,
+        const int timeoutMs,
+        const std::function<bool()>& isCancelled) {
+    platform::RgbaBitmap out;
+    try {
+        if (videoPath.empty() || maxDim <= 0) return out;
+        if (isCancelled && isCancelled()) return out;
+
+        ensureAvLogQuiet();
+        const std::filesystem::path fullVideo = normalizeLocalPath(videoPath);
+        if (!isReadableLocalFile(fullVideo)) return out;
+
+        FormatGuard fmt;
+        fmt.ctx = avformat_alloc_context();
+        if (fmt.ctx == nullptr) return out;
+
+        InterruptState interrupt;
+        interrupt.hasDeadline = true;
+        interrupt.deadline = std::chrono::steady_clock::now() +
+                std::chrono::milliseconds(std::clamp(timeoutMs, 500, 10000));
+        interrupt.isCancelled = isCancelled;
+        fmt.ctx->interrupt_callback.callback = avInterruptCallback;
+        fmt.ctx->interrupt_callback.opaque = &interrupt;
+
+        const std::string url = makeFileProtocolUrl(fullVideo);
+        if (avformat_open_input(&fmt.ctx, url.c_str(), nullptr, nullptr) < 0 || fmt.ctx == nullptr) {
+            return out;
+        }
+        if (interrupt.shouldAbort()) return out;
+
+        // Avoid expensive packet probing — embedded cover art / MKV attachments live in container headers.
+        fmt.ctx->probesize = std::min<int64_t>(fmt.ctx->probesize, 256 * 1024);
+        fmt.ctx->max_analyze_duration = std::min<int64_t>(fmt.ctx->max_analyze_duration, AV_TIME_BASE / 4);
+        avformat_find_stream_info(fmt.ctx, nullptr);
+        if (interrupt.shouldAbort()) return out;
+
+        struct Candidate {
+            const uint8_t* data = nullptr;
+            size_t size = 0;
+            int score = 0;
+        };
+
+        auto lowerStr = [](const char* s) -> std::string {
+            if (s == nullptr) return {};
+            std::string r(s);
+            for (char& c : r) {
+                if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+            }
+            return r;
+        };
+
+        std::vector<Candidate> candidates;
+        for (unsigned int i = 0; i < fmt.ctx->nb_streams; i++) {
+            AVStream* st = fmt.ctx->streams[i];
+            if (st == nullptr || st->codecpar == nullptr) continue;
+
+            const AVDictionaryEntry* fnEntry = av_dict_get(st->metadata, "filename", nullptr, 0);
+            const AVDictionaryEntry* mimeEntry = av_dict_get(st->metadata, "mimetype", nullptr, 0);
+            const std::string fn = lowerStr(fnEntry ? fnEntry->value : nullptr);
+            const std::string mime = lowerStr(mimeEntry ? mimeEntry->value : nullptr);
+
+            const bool isAttachedPic = (st->disposition & AV_DISPOSITION_ATTACHED_PIC) != 0 &&
+                                       st->attached_pic.data != nullptr &&
+                                       st->attached_pic.size > 64;
+            const bool isImageAttachment =
+                    st->codecpar->codec_type == AVMEDIA_TYPE_ATTACHMENT &&
+                    st->codecpar->extradata != nullptr &&
+                    st->codecpar->extradata_size > 64 &&
+                    (mime.rfind("image/", 0) == 0 ||
+                     fn.find(".jpg") != std::string::npos ||
+                     fn.find(".jpeg") != std::string::npos ||
+                     fn.find(".png") != std::string::npos ||
+                     fn.find(".webp") != std::string::npos);
+
+            if (!isAttachedPic && !isImageAttachment) continue;
+
+            const uint8_t* data = isAttachedPic ? st->attached_pic.data : st->codecpar->extradata;
+            const size_t size = static_cast<size_t>(isAttachedPic ? st->attached_pic.size : st->codecpar->extradata_size);
+            if (size > 16ull * 1024ull * 1024ull) continue;
+
+            int score = isAttachedPic ? 20 : 15;
+            const bool namedLand = fn.find("land") != std::string::npos ||
+                                   fn.find("backdrop") != std::string::npos ||
+                                   fn.find("fanart") != std::string::npos ||
+                                   fn.find("banner") != std::string::npos;
+            const bool namedPoster = fn.find("poster") != std::string::npos ||
+                                     fn.find("cover") != std::string::npos ||
+                                     fn.find("folder") != std::string::npos;
+            if (preference == EmbeddedArtPreference::Landscape) {
+                if (namedLand) score += 30;
+                else if (namedPoster) score += 5;
+            } else {
+                if (namedPoster) score += 30;
+                else if (namedLand) score += 5;
+            }
+            if (fn.find("small_") != std::string::npos) score -= 8;
+            candidates.push_back({data, size, score});
+        }
+
+        if (candidates.empty()) return out;
+
+        // Decode candidates and score by aspect match + filename hint.
+        const int clampedDim = std::clamp(maxDim, 64, 1024);
+        int bestTotalScore = -100000;
+        LoadedImage bestImg;
+        for (const Candidate& c : candidates) {
+            if (interrupt.shouldAbort()) return {};
+            LoadedImage img = decodeImageMemory(c.data, c.size);
+            if (img.pixels == nullptr || img.width < 32 || img.height < 32) continue;
+            const float ar = static_cast<float>(img.width) / static_cast<float>(img.height);
+            int totalScore = c.score;
+            if (preference == EmbeddedArtPreference::Landscape) {
+                if (ar >= 1.35f) totalScore += 25;
+                else if (ar <= 0.85f) totalScore -= 10;
+            } else {
+                if (ar <= 0.85f) totalScore += 25;
+                else if (ar >= 1.35f) totalScore -= 10;
+            }
+            if (totalScore > bestTotalScore) {
+                bestTotalScore = totalScore;
+                bestImg = std::move(img);
+            }
+        }
+
+        if (bestImg.pixels == nullptr || bestImg.width <= 0 || bestImg.height <= 0) return out;
+
+        const double scale = std::min(1.0,
+                static_cast<double>(clampedDim) / static_cast<double>(std::max(bestImg.width, bestImg.height)));
+        const int dstW = std::clamp(static_cast<int>(std::lround(bestImg.width * scale)), 1, clampedDim);
+        const int dstH = std::clamp(static_cast<int>(std::lround(bestImg.height * scale)), 1, clampedDim);
+
+        if (dstW == bestImg.width && dstH == bestImg.height) {
+            const size_t bytes = static_cast<size_t>(dstW) * static_cast<size_t>(dstH) * 4u;
+            out.rgba.assign(bestImg.pixels, bestImg.pixels + bytes);
+        } else {
+            out.rgba = resizeRgbaSrgb(bestImg.pixels, bestImg.width, bestImg.height, dstW, dstH);
+        }
+        out.width = dstW;
+        out.height = dstH;
+        out.isThumbnail = true;
+        return out;
+    } catch (...) {
+        return {};
+    }
+}
+
+float probeVideoDisplayAspect(
+        const std::filesystem::path& videoPath,
+        const int timeoutMs,
+        const std::function<bool()>& isCancelled) {
+    try {
+        if (videoPath.empty()) return 0.0f;
+        if (isCancelled && isCancelled()) return 0.0f;
+
+        ensureAvLogQuiet();
+        const std::filesystem::path fullVideo = normalizeLocalPath(videoPath);
+        if (!isReadableLocalFile(fullVideo)) return 0.0f;
+
+        FormatGuard fmt;
+        fmt.ctx = avformat_alloc_context();
+        if (fmt.ctx == nullptr) return 0.0f;
+
+        InterruptState interrupt;
+        interrupt.hasDeadline = true;
+        interrupt.deadline = std::chrono::steady_clock::now() +
+                std::chrono::milliseconds(std::clamp(timeoutMs, 300, 8000));
+        interrupt.isCancelled = isCancelled;
+        fmt.ctx->interrupt_callback.callback = avInterruptCallback;
+        fmt.ctx->interrupt_callback.opaque = &interrupt;
+
+        const std::string url = makeFileProtocolUrl(fullVideo);
+        if (avformat_open_input(&fmt.ctx, url.c_str(), nullptr, nullptr) < 0 || fmt.ctx == nullptr) {
+            return 0.0f;
+        }
+        if (interrupt.shouldAbort()) return 0.0f;
+
+        auto findPrimaryVideoStream = [&]() -> AVStream* {
+            for (unsigned int i = 0; i < fmt.ctx->nb_streams; i++) {
+                AVStream* st = fmt.ctx->streams[i];
+                if (st == nullptr || st->codecpar == nullptr) continue;
+                if (st->codecpar->codec_type != AVMEDIA_TYPE_VIDEO) continue;
+                if ((st->disposition & AV_DISPOSITION_ATTACHED_PIC) != 0) continue;
+                return st;
+            }
+            return nullptr;
+        };
+
+        AVStream* st = findPrimaryVideoStream();
+        if (st == nullptr || st->codecpar->width <= 0 || st->codecpar->height <= 0) {
+            fmt.ctx->probesize = std::min<int64_t>(fmt.ctx->probesize, 256 * 1024);
+            fmt.ctx->max_analyze_duration = std::min<int64_t>(fmt.ctx->max_analyze_duration, AV_TIME_BASE / 4);
+            avformat_find_stream_info(fmt.ctx, nullptr);
+            if (interrupt.shouldAbort()) return 0.0f;
+            st = findPrimaryVideoStream();
+        }
+        if (st == nullptr || st->codecpar == nullptr ||
+            st->codecpar->width <= 0 || st->codecpar->height <= 0) {
+            return 0.0f;
+        }
+
+        double dispW = static_cast<double>(st->codecpar->width);
+        double dispH = static_cast<double>(st->codecpar->height);
+        const AVRational sar = (st->sample_aspect_ratio.num > 0 && st->sample_aspect_ratio.den > 0)
+                ? st->sample_aspect_ratio
+                : st->codecpar->sample_aspect_ratio;
+        if (sar.num > 0 && sar.den > 0) {
+            const double sarVal = static_cast<double>(sar.num) / static_cast<double>(sar.den);
+            if (sarVal > 0.25 && sarVal < 4.0) {
+                dispW *= sarVal;
+            }
+        }
+        const int cwDeg = getClockwiseRotationDegrees(st, nullptr);
+        if (cwDeg == 90 || cwDeg == 270) {
+            std::swap(dispW, dispH);
+        }
+        if (dispH <= 0.0) return 0.0f;
+        return static_cast<float>(std::clamp(dispW / dispH, 0.2, 5.0));
+    } catch (...) {
+        return 0.0f;
     }
 }
 

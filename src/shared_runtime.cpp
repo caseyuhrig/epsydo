@@ -72,6 +72,8 @@ void SharedRuntime::flushAudioHoverVolumeIfDue(const bool force) {
 void SharedRuntime::initEngineAndMaterials() {
     audioHoverVolume = SettingsStore::loadAudioHoverVolume();
     audioHoverVolumeDirty = false;
+    mediaArt.setTmdbApiKey(SettingsStore::loadTmdbApiKey());
+    mediaArt.start();
 
     engine = filament::Engine::Builder()
             .backend(filament::Engine::Backend::VULKAN)
@@ -192,6 +194,7 @@ void SharedRuntime::ensureUiSharedInitialized(const float dpi) {
     }
     (void)getOrCreateUiFont(dpi);
     ensureTemplateNavTreeLoaded();
+    engine->flush();
 }
 
 SharedRuntime::DpiFontEntry& SharedRuntime::getOrCreateUiFont(const float dpi) {
@@ -241,10 +244,12 @@ void SharedRuntime::syncUiFontEntryTexture(DpiFontEntry& entry) {
 }
 
 void SharedRuntime::destroy() {
+    mediaArt.requestStop();
     flushAudioHoverVolumeIfDue(/*force=*/true);
     pendingTearOff.reset();
     pendingDock.reset();
     pendingOpenImage.reset();
+    pendingNewExplorer.reset();
     if (spareWindow) {
         spareWindow->destroy();
         spareWindow.reset();
@@ -253,6 +258,7 @@ void SharedRuntime::destroy() {
         if (w) w->destroy();
     }
     windows.clear();
+    mediaArt.stop();
 
     if (engine != nullptr) {
         engine->flushAndWait();

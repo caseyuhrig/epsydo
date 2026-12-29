@@ -60,6 +60,8 @@ enum class MenuAction {
     CopyPath,
     CopyImage,
     OpenFolder,
+    OpenInNewWindow,
+    OpenInNewTab,
     Rename,
     ImageInfo,
     Delete,
@@ -92,6 +94,8 @@ enum class MenuAction {
     SlideshowShuffle,
     SortLastModified,
     SortName,
+    SortAscending,
+    SortDescending,
     Quit,
 };
 
@@ -122,6 +126,13 @@ struct ContextMenuState {
     bool slideshowShuffle = false;
     int activeSizeMode = 0;  // 0 = Fit80, 1 = Fullscreen, 2 = Actual
     int activeSortMode = 0;  // 0 = LastModified, 1 = Name
+    bool sortAscending = false;
+};
+
+struct FolderContextMenuState {
+    bool canRename = false;
+    bool canDelete = false;
+    size_t selectedCount = 0;  // More than 1 when several items are selected.
 };
 
 enum class CursorShape {
@@ -340,6 +351,20 @@ void drawCenteredTextOnRgba(
         const std::string& utf8Text, int pixelHeight, bool bold,
         uint8_t r, uint8_t g, uint8_t b, bool wordWrap);
 
+// --- Lightweight HTTPS/HTTP Client (for opt-in background media artwork lookups) ---
+struct HttpResponse {
+    int statusCode = 0;
+    std::vector<uint8_t> body;
+
+    bool ok() const { return statusCode >= 200 && statusCode < 300; }
+};
+
+HttpResponse httpGet(
+        const std::string& url,
+        int timeoutMs = 8000,
+        const std::vector<std::pair<std::string, std::string>>& headers = {},
+        const std::function<bool()>& isCancelled = {});
+
 // --- Native Window Host (Borderless Frame, VBlank, Cursor Auto-Hide, Menus & Dialogs) ---
 class WindowHost {
 public:
@@ -393,6 +418,7 @@ public:
             const WindowHost* excludeHost,
             int screenX, int screenY);
     MenuAction showContextMenu(int activeSlot, int screenX, int screenY, const ContextMenuState& state);
+    MenuAction showFolderContextMenu(int activeSlot, int screenX, int screenY, const FolderContextMenuState& state);
 
     bool isMetadataWindowOpen() const;
     void openMetadataWindow(const Rect& monitorRect, const std::string& title, const std::string& text);

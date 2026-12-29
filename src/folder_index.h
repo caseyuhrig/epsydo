@@ -17,6 +17,10 @@ enum class FolderSortOrder {
     Name,
 };
 
+inline bool defaultSortAscending(const FolderSortOrder order) {
+    return order == FolderSortOrder::Name;
+}
+
 class FolderIndex {
 public:
     FolderIndex() = default;
@@ -31,12 +35,17 @@ public:
     // Scans a directory directly (selecting the first image once indexed).
     void setDirectory(const std::filesystem::path& dirPath);
 
-    // Returns the active sort order (defaults to LastModified).
+    // Returns the active sort order (defaults to LastModified) and direction (false = Descending).
     FolderSortOrder sortOrder() const;
+    bool sortAscending() const;
 
-    // Updates the sort order and re-sorts the indexed files in place, keeping focusFile
-    // (or the current image if focusFile is omitted) selected.
-    void setSortOrder(FolderSortOrder order, const std::optional<std::filesystem::path>& focusFile = std::nullopt);
+    // Updates the sort order (and optional direction) and re-sorts the indexed files in place,
+    // keeping focusFile (or the current image if focusFile is omitted) selected.
+    // When ascending is omitted and the sort field changes, the field's natural default direction is used.
+    void setSortOrder(
+            FolderSortOrder order,
+            const std::optional<std::filesystem::path>& focusFile = std::nullopt,
+            std::optional<bool> ascending = std::nullopt);
 
     // Advances the active index by delta (e.g. +1 next, -1 previous) with wrap-around.
     // Waits only if a background scan for the active directory is still in progress.
@@ -54,6 +63,10 @@ public:
 
     // Snapshot of visible non-image files in the active sort order (waits if scan is still running).
     std::vector<std::filesystem::path> allOtherFiles();
+
+    // Snapshot of all visible non-directory files (images + non-images merged together) in the active
+    // sort order and direction (waits if scan is still running).
+    std::vector<std::filesystem::path> allNonDirectoryFiles();
 
     // Current selected index in the folder (waits if scan is still running).
     size_t currentIndex();
@@ -103,7 +116,7 @@ private:
 
     void cancelAndJoinWorker();
     void startScan(const std::filesystem::path& dir, const std::optional<std::filesystem::path>& focusFile);
-    static void sortEntries(std::vector<Entry>& entries, FolderSortOrder order);
+    static void sortEntries(std::vector<Entry>& entries, FolderSortOrder order, bool ascending);
 
     mutable std::mutex mutex_;
     std::condition_variable readyCv_;
@@ -112,6 +125,7 @@ private:
     std::vector<Entry> directories_;
     std::vector<Entry> otherFiles_;
     FolderSortOrder sortOrder_ = FolderSortOrder::LastModified;
+    bool sortAscending_ = false;
     size_t currentIndex_ = 0;
     bool ready_ = true;
     bool stopping_ = false;

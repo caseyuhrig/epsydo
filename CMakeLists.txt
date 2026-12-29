@@ -148,6 +148,7 @@ if(WIN32)
         src/platform/win32_file_ops.cpp
         src/platform/win32_audio_text.cpp
         src/platform/win32_dialogs.cpp
+        src/platform/win32_http.cpp
         src/platform/win32_window_host.cpp
         assets/epsydo.rc
     )
@@ -178,6 +179,7 @@ add_executable(epsydo
     src/install.cpp
     src/item_selection.cpp
     src/logging.cpp
+    src/media_art.cpp
     src/media_decode.cpp
     src/metadata.cpp
     src/modal_dialog.cpp
@@ -236,6 +238,7 @@ if(WIN32)
         strmiids
         psapi
         ws2_32
+        winhttp
     )
     target_link_options(epsydo PRIVATE /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup)
     if(MSVC)
@@ -251,13 +254,16 @@ add_executable(epsydo_tests EXCLUDE_FROM_ALL
     src/delete_plan.cpp
     src/favorites.cpp
     src/file_utils.cpp
+    src/folder_index.cpp
     src/image_io.cpp
     src/item_selection.cpp
     src/logging.cpp
+    src/media_art.cpp
     src/settings.cpp
     src/similar_images.cpp
     src/platform/win32_crash.cpp
     src/platform/win32_file_ops.cpp
+    src/platform/win32_http.cpp
     src/platform/win32_system.cpp
 )
 target_compile_features(epsydo_tests PRIVATE cxx_std_20)
@@ -277,5 +283,6 @@ if(WIN32)
         advapi32
         dwmapi
         psapi
+        winhttp
     )
 endif()

@@ -474,11 +474,13 @@ void ViewerApp::toggleSlideshow() {
                     req.imagePath = allImgs.front();
                     req.monitor = (activeWindow() != nullptr) ? monitorForWindow(activeWindow()) : fullscreenMonitor;
                     req.sortOrder = folderIndex.sortOrder();
+                    req.sortAscending = folderIndex.sortAscending();
                     req.thumbCellSize = thumbLayout.cellSize;
                     req.navPaneWidthDip = navPaneWidthDip;
                     req.chromeVisible = explorerChromeVisible;
                     req.captionsVisible = thumbCaptionsVisible;
                     req.galleryMode = thumbGalleryMode;
+                    req.useMoviePosters = useMoviePosters;
                     req.startSlideshow = true;
                     shared->pendingOpenImage = std::move(req);
                 }
@@ -1887,6 +1889,7 @@ void ViewerApp::destroy() {
     folderIndex.requestStop();
     prefetcher.requestStop();
     thumbCache.requestStop();
+    if (shared != nullptr) shared->mediaArt.cancelWindow(windowId);
     folderWatcher.stop();
     folderIndex.stop();
     prefetcher.stop();

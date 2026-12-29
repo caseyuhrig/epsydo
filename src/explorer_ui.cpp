@@ -386,6 +386,9 @@ ExplorerRegions computeExplorerRegions(
             if (state.openDropdown == ExplorerDropdownKind::Sort) {
                 pushItem(ExplorerMenuAction::SortLastModified, "Last modified", "S", state.sortOrder == 0, true);
                 pushItem(ExplorerMenuAction::SortName, "Name", "", state.sortOrder == 1, true);
+                pushSep();
+                pushItem(ExplorerMenuAction::SortAscending, "Ascending", "", state.sortAscending, true);
+                pushItem(ExplorerMenuAction::SortDescending, "Descending", "", !state.sortAscending, true);
             } else if (state.openDropdown == ExplorerDropdownKind::View) {
                 pushItem(ExplorerMenuAction::ViewGridUniform, "Uniform grid", "G", !state.galleryMode, true);
                 pushItem(ExplorerMenuAction::ViewGalleryJustified, "Justified gallery", "G", state.galleryMode, true);
@@ -397,8 +400,13 @@ ExplorerRegions computeExplorerRegions(
                 pushItem(ExplorerMenuAction::SizeCompact, "Compact icons", "", state.thumbCellSize < 128, true);
                 pushSep();
                 pushItem(ExplorerMenuAction::ToggleFilenames, "Filenames", "C", state.captionsVisible, false);
+                pushItem(ExplorerMenuAction::ToggleMoviePosters, "Use movie posters", "", state.useMoviePosters, false);
                 pushItem(ExplorerMenuAction::ToggleFavoritesOnly, "Favorites only", "F", state.favoritesOnly, false);
                 pushItem(ExplorerMenuAction::ToggleMinimalMode, "Minimal mode", "N", !state.chromeVisible, false);
+                pushSep();
+                pushItem(ExplorerMenuAction::ConfigureTmdbApiKey,
+                        state.hasTmdbApiKey ? "TMDB API key (set)..." : "Set TMDB API key...",
+                        "", false, false);
             } else if (state.openDropdown == ExplorerDropdownKind::Filter) {
                 pushItem(ExplorerMenuAction::FilterTypeAll, "All items", "", state.filterType == ExplorerFilterType::All, true);
                 pushItem(ExplorerMenuAction::FilterTypeImages, "Images only", "", state.filterType == ExplorerFilterType::Images, true);

@@ -97,8 +97,7 @@ struct StartupTarget {
     std::filesystem::path path;
     LoadedImage image;
     std::vector<std::filesystem::path> folderDirs;
-    std::vector<std::filesystem::path> folderFiles;
-    std::vector<std::filesystem::path> folderOtherFiles;
+    std::vector<std::filesystem::path> folderAllFiles;
 };
 
 CommandLineOptions parseCommandLine(const int argc, char** argv) {
@@ -110,7 +109,12 @@ CommandLineOptions parseCommandLine(const int argc, char** argv) {
         } else if (arg == "uninstall") {
             options.uninstall = true;
         } else if (options.imagePath.empty()) {
-            options.imagePath = pathFromUtf8(arg);
+            // Windows Explorer expands "%V" / "%1" on a drive root as "C:\", whose \" is parsed as a
+            // trailing quote ("C:\"") by CommandLineToArgvW; restore it cleanly to "C:\".
+            std::string cleaned = arg;
+            while (!cleaned.empty() && cleaned.back() == '"') cleaned.pop_back();
+            if (cleaned.size() == 2 && cleaned[1] == ':') cleaned.push_back('\\');
+            options.imagePath = pathFromUtf8(cleaned);
         }
     }
     return options;
@@ -289,6 +293,7 @@ void dockWindowIntoTarget(SharedRuntime& shared, PendingDock&& req) {
         target->thumbScrollY = movingTab.scrollY;
     }
     target->thumbCache.setFolder(target->thumbFolderGen, target->thumbFiles);
+    target->scheduleMediaArtForCurrentFolder();
     target->thumbGridDirty = true;
     target->starDirty = true;
     target->uiDirty = true;
@@ -347,7 +352,10 @@ std::unique_ptr<ViewerApp> createWindowApp(
     app.slots[1].index = 1;
 
     app.thumbLayout.cellSize = std::clamp(savedSettings.thumbCellSize, 96, 512);
-    app.folderIndex.setSortOrder(savedSettings.sortOrder == 1 ? FolderSortOrder::Name : FolderSortOrder::LastModified);
+    app.folderIndex.setSortOrder(
+            savedSettings.sortOrder == 1 ? FolderSortOrder::Name : FolderSortOrder::LastModified,
+            std::nullopt,
+            savedSettings.sortAscending);
     app.viewSizeMode = (savedSettings.viewSizeMode == 1) ? ViewSizeMode::Fullscreen
             : (savedSettings.viewSizeMode == 2 ? ViewSizeMode::Actual : ViewSizeMode::Fit80);
     app.blackBackground = savedSettings.blackBackground;
@@ -357,6 +365,8 @@ std::unique_ptr<ViewerApp> createWindowApp(
     app.explorerChromeVisible = savedSettings.explorerChromeVisible;
     app.thumbCaptionsVisible = savedSettings.thumbCaptionsVisible;
     app.thumbGalleryMode = savedSettings.thumbGalleryMode;
+    app.useMoviePosters = savedSettings.useMoviePosters;
+    app.thumbCache.setUseMoviePosters(app.useMoviePosters);
     app.navPaneWidthDip = std::clamp(savedSettings.navPaneWidthDip, 140, 520);
     app.launchedIntoExplorer = launchedIntoExplorer;
     app.explorerTheme = ExplorerTheme::fromWindowsSystem();
@@ -449,8 +459,12 @@ std::unique_ptr<ViewerApp> createWindowApp(
     displayInfo.refreshRate = 0.0f;  // Let Vulkan FIFO handle VSync; don't drop live resize frames.
 
     for (WindowSlot& slot : app.slots) {
-        slot.swapChain = app.engine->createSwapChain(app.windowHost.nativeSwapChainHandle(slot.window));
-        app.windowHost.getClientSize(slot.index, slot.swapChainWidth, slot.swapChainHeight);
+        // Only create the active slot's SwapChain up front; the hidden standby slot creates its
+        // SwapChain lazily in renderSlot() at its exact target dimensions without an extra destroy/flush.
+        if (slot.index == app.activeSlot) {
+            slot.swapChain = app.engine->createSwapChain(app.windowHost.nativeSwapChainHandle(slot.window));
+            app.windowHost.getClientSize(slot.index, slot.swapChainWidth, slot.swapChainHeight);
+        }
         slot.renderer = app.engine->createRenderer();
         slot.renderer->setDisplayInfo(displayInfo);
         slot.renderer->setClearOptions(clear);
@@ -514,7 +528,9 @@ void spawnTornOffWindow(SharedRuntime& shared, PendingTearOff&& req) {
     s.explorerChromeVisible = req.chromeVisible;
     s.thumbCaptionsVisible = req.captionsVisible;
     s.thumbGalleryMode = req.galleryMode;
+    s.useMoviePosters = req.useMoviePosters;
     s.sortOrder = (req.sortOrder == FolderSortOrder::Name) ? 1 : 0;
+    s.sortAscending = req.sortAscending;
 
     int curX = 0, curY = 0;
     WindowRect initialRect = req.rect;
@@ -534,7 +550,9 @@ void spawnTornOffWindow(SharedRuntime& shared, PendingTearOff&& req) {
         w.explorerChromeVisible = s.explorerChromeVisible;
         w.thumbCaptionsVisible = s.thumbCaptionsVisible;
         w.thumbGalleryMode = s.thumbGalleryMode;
-        w.folderIndex.setSortOrder(req.sortOrder);
+        w.useMoviePosters = s.useMoviePosters;
+        w.thumbCache.setUseMoviePosters(w.useMoviePosters);
+        w.folderIndex.setSortOrder(req.sortOrder, std::nullopt, req.sortAscending);
         if (src != nullptr) {
             w.explorerTheme = src->explorerTheme;
         }
@@ -636,6 +654,7 @@ void spawnTornOffWindow(SharedRuntime& shared, PendingTearOff&& req) {
         win.thumbScrollY = req.tab.scrollY;
     }
     win.thumbCache.setFolder(win.thumbFolderGen, win.thumbFiles);
+    win.scheduleMediaArtForCurrentFolder();
     win.updateWindowTitle(req.tab.directory);
     win.prepareExplorerStateAndRegions(initialRect.width, initialRect.height);
     if (!transferredGpuThumbs) {
@@ -725,11 +744,13 @@ void spawnImageViewerWindow(SharedRuntime& shared, PendingOpenImage&& req) {
     const AppSettings saved = SettingsStore::loadForFolder(req.imagePath.parent_path());
     AppSettings s = saved;
     s.sortOrder = (req.sortOrder == FolderSortOrder::Name) ? 1 : 0;
+    s.sortAscending = req.sortAscending;
     s.thumbCellSize = req.thumbCellSize;
     s.navPaneWidthDip = req.navPaneWidthDip;
     s.explorerChromeVisible = req.chromeVisible;
     s.thumbCaptionsVisible = req.captionsVisible;
     s.thumbGalleryMode = req.galleryMode;
+    s.useMoviePosters = req.useMoviePosters;
 
     const ViewSizeMode vMode = req.initialViewSizeMode.has_value()
             ? *req.initialViewSizeMode
@@ -782,6 +803,89 @@ void spawnImageViewerWindow(SharedRuntime& shared, PendingOpenImage&& req) {
             std::chrono::steady_clock::now() - t0).count();
     log("Opened image viewer window over Explorer in " + std::to_string(msTotal) +
             "ms: " + utf8FromPath(req.imagePath));
+}
+
+void spawnExplorerWindow(SharedRuntime& shared, PendingNewExplorerWindow&& req) {
+    const auto t0 = std::chrono::steady_clock::now();
+    const std::filesystem::path cleanDir = resolveFullPath(stripTrailingSeparators(req.directory));
+    std::error_code dirEc;
+    if (cleanDir.empty() || !std::filesystem::is_directory(cleanDir, dirEc) || dirEc) return;
+
+    const AppSettings saved = SettingsStore::loadForFolder(cleanDir);
+    ViewerApp* src = shared.findWindow(req.sourceId);
+
+    const MonitorBounds mon = (req.monitor.width > 0 && req.monitor.height > 0)
+            ? req.monitor
+            : MonitorBounds{0, 0, DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT};
+    WindowRect initialRect = ViewerApp::defaultExplorerWindowRect(mon);
+    if (src != nullptr && src->thumbnailMode && !src->explorerMaximized) {
+        const WindowRect srcRect = src->currentWindowRect();
+        if (srcRect.width >= MIN_WINDOW_SIZE && srcRect.height >= MIN_WINDOW_SIZE) {
+            constexpr int kCascadePx = 36;
+            const int maxX = mon.x + std::max(0, mon.width - srcRect.width);
+            const int maxY = mon.y + std::max(0, mon.height - srcRect.height);
+            initialRect = {
+                std::clamp(srcRect.x + kCascadePx, mon.x, maxX),
+                std::clamp(srcRect.y + kCascadePx, mon.y, maxY),
+                srcRect.width,
+                srcRect.height
+            };
+        }
+    }
+
+    const bool reusedSpare = (shared.spareWindow != nullptr);
+    std::unique_ptr<ViewerApp> winPtr;
+    if (reusedSpare) {
+        winPtr = std::move(shared.spareWindow);
+        ViewerApp& w = *winPtr;
+        w.applyFolderSettings(cleanDir);
+        if (src != nullptr) {
+            w.explorerTheme = src->explorerTheme;
+        }
+        int curW = 0, curH = 0;
+        w.windowHost.getClientSize(w.activeSlot, curW, curH);
+        if (curW != initialRect.width || curH != initialRect.height) {
+            w.windowHost.moveAndResizeSlot(w.activeSlot, initialRect, /*isHidden=*/true, w.suppressResizeRender);
+        } else {
+            w.windowHost.setSlotPosition(w.activeSlot, initialRect.x, initialRect.y);
+        }
+    } else {
+        winPtr = createWindowApp(shared, initialRect, saved, /*launchedIntoExplorer=*/true);
+        winPtr->ensureUiResourcesInitialized();
+    }
+
+    ViewerApp& win = *winPtr;
+    win.ensureThumbResourcesInitialized();
+    win.thumbnailMode = true;
+    win.clearAllFilters(/*refresh=*/false);
+    win.applyBackgroundClearColors();
+    win.explorerTabs.clear();
+    ExplorerTab tab;
+    tab.directory = cleanDir;
+    win.explorerTabs.push_back(std::move(tab));
+    win.activeTabIndex = 0;
+    win.thumbFolderGen = 1;
+    win.thumbScrollY = 0.0;
+
+    win.folderIndex.setDirectory(cleanDir);
+    win.folderWatcher.watch(cleanDir);
+    win.syncThumbFilesFromFolderIndex(std::nullopt, 0);
+    win.syncActiveTabState(cleanDir);
+    win.thumbCache.setFolder(win.thumbFolderGen, win.thumbFiles);
+    win.scheduleMediaArtForCurrentFolder();
+    win.updateWindowTitle(cleanDir);
+    win.prepareExplorerStateAndRegions(initialRect.width, initialRect.height);
+    win.preloadVisibleThumbsBeforePresent(initialRect.width, initialRect.height, 350);
+    win.updateSlotLayout(win.active(), initialRect.width, initialRect.height);
+    win.setSceneMode(true);
+    win.renderSlot(win.active(), /*waitForPresent=*/true, /*revealIfFirst=*/true);
+    win.resetCursorIdle(false);
+    shared.windows.push_back(std::move(winPtr));
+
+    const auto msTotal = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - t0).count();
+    log("Opened new Explorer window in " + std::to_string(msTotal) + "ms"
+            + (reusedSpare ? " (reused spare): " : ": ") + utf8FromPath(cleanDir));
 }
 
 void tickWindowApp(ViewerApp& app) {
@@ -876,7 +980,7 @@ void run(StartupTarget target) {
             cursorWorkRect.x, cursorWorkRect.y, cursorWorkRect.width, cursorWorkRect.height
         };
         const size_t initialThumbCount =
-                target.folderDirs.size() + target.folderFiles.size() + target.folderOtherFiles.size();
+                target.folderDirs.size() + target.folderAllFiles.size();
         WindowRect initialRect;
         if (target.isDirectory) {
             initialRect = savedSettings.explorerChromeVisible
@@ -907,10 +1011,9 @@ void run(StartupTarget target) {
             app.thumbFiles.clear();
             app.thumbFilenamesUtf8.clear();
             app.thumbFiles.reserve(
-                    target.folderDirs.size() + target.folderFiles.size() + target.folderOtherFiles.size());
+                    target.folderDirs.size() + target.folderAllFiles.size());
             for (auto& d : target.folderDirs) app.thumbFiles.push_back(std::move(d));
-            for (auto& f : target.folderFiles) app.thumbFiles.push_back(std::move(f));
-            for (auto& o : target.folderOtherFiles) app.thumbFiles.push_back(std::move(o));
+            for (auto& f : target.folderAllFiles) app.thumbFiles.push_back(std::move(f));
             app.populateThumbAspectRatios(/*probeUncachedImages=*/app.thumbGalleryMode);
             app.thumbSelected = 0;
             app.thumbSelection.clear();
@@ -920,6 +1023,7 @@ void run(StartupTarget target) {
             app.folderWatcher.watch(target.path);
             app.syncActiveTabState(target.path);
             app.thumbCache.setFolder(app.thumbFolderGen, app.thumbFiles);
+            app.scheduleMediaArtForCurrentFolder();
             app.updateWindowTitle(target.path);
             app.prepareExplorerStateAndRegions(initialRect.width, initialRect.height);
             app.preloadVisibleThumbsBeforePresent(initialRect.width, initialRect.height, 550);
@@ -979,6 +1083,16 @@ void run(StartupTarget target) {
                     logError("spawnImageViewerWindow unknown exception");
                 }
             }
+            if (shared.pendingNewExplorer.has_value()) {
+                try {
+                    PendingNewExplorerWindow req = std::exchange(shared.pendingNewExplorer, std::nullopt).value();
+                    spawnExplorerWindow(shared, std::move(req));
+                } catch (const std::exception& e) {
+                    logError(std::string("spawnExplorerWindow exception: ") + e.what());
+                } catch (...) {
+                    logError("spawnExplorerWindow unknown exception");
+                }
+            }
             double waitSeconds = 0.05;
             for (size_t i = 0; i < shared.windows.size(); ) {
                 ViewerApp& w = *shared.windows[i];
@@ -1023,6 +1137,9 @@ void run(StartupTarget target) {
                 if (w.thumbnailMode && w.thumbCache.hasPendingWork()) {
                     waitSeconds = std::min(waitSeconds, 0.012);
                 }
+                if (w.thumbnailMode && shared.mediaArt.hasPendingOrCompletedWork()) {
+                    waitSeconds = std::min(waitSeconds, 0.025);
+                }
                 if (w.thumbnailMode && (w.videoPreviewActive || w.videoPreviewPending)) {
                     waitSeconds = std::min(waitSeconds, w.videoPreviewActive ? 0.008 : 0.025);
                 }
@@ -1054,7 +1171,8 @@ void run(StartupTarget target) {
                 i++;
             }
             if (shared.windows.empty()) break;
-            if (shared.pendingTearOff.has_value() || shared.pendingDock.has_value() || shared.pendingOpenImage.has_value()) continue;
+            if (shared.pendingTearOff.has_value() || shared.pendingDock.has_value() ||
+                shared.pendingOpenImage.has_value() || shared.pendingNewExplorer.has_value()) continue;
 
             // Quietly pre-warm one hidden spare Explorer window whenever any window has 2+ tabs
             // and the UI is idle, so tearing off a tab opens in ~5ms with zero creation stall.
@@ -1084,7 +1202,9 @@ void run(StartupTarget target) {
                         spareSettings.explorerChromeVisible = multiTabWin->explorerChromeVisible;
                         spareSettings.thumbCaptionsVisible = multiTabWin->thumbCaptionsVisible;
                         spareSettings.thumbGalleryMode = multiTabWin->thumbGalleryMode;
+                        spareSettings.useMoviePosters = multiTabWin->useMoviePosters;
                         spareSettings.sortOrder = (multiTabWin->folderIndex.sortOrder() == FolderSortOrder::Name) ? 1 : 0;
+                        spareSettings.sortAscending = multiTabWin->folderIndex.sortAscending();
                         auto sp = createWindowApp(shared, matchRect, spareSettings, /*launchedIntoExplorer=*/true);
                         sp->ensureUiResourcesInitialized();
                         shared.spareWindow = std::move(sp);
@@ -1161,14 +1281,15 @@ int main(int argc, char** argv) {
         target.launchedIntoExplorer = true;
         const AppSettings initSettings = SettingsStore::loadForFolder(cleanTarget);
         FolderIndex probe;
-        probe.setSortOrder(initSettings.sortOrder == 1 ? FolderSortOrder::Name : FolderSortOrder::LastModified);
+        probe.setSortOrder(
+                initSettings.sortOrder == 1 ? FolderSortOrder::Name : FolderSortOrder::LastModified,
+                std::nullopt,
+                initSettings.sortAscending);
         probe.setDirectory(cleanTarget);
         target.folderDirs = probe.allDirectories();
-        target.folderFiles = probe.allFiles();
-        target.folderOtherFiles = probe.allOtherFiles();
+        target.folderAllFiles = probe.allNonDirectoryFiles();
         log("Startup directory indexed: dirs=" + std::to_string(target.folderDirs.size())
-                + ", images=" + std::to_string(target.folderFiles.size())
-                + ", other=" + std::to_string(target.folderOtherFiles.size()));
+                + ", files=" + std::to_string(target.folderAllFiles.size()));
     } else {
         std::error_code sizeEc;
         if (std::filesystem::file_size(cleanTarget, sizeEc) == 0 && !sizeEc) {

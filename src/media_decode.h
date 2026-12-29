@@ -19,6 +19,27 @@ platform::RgbaBitmap extractVideoThumbnailRgba(
         int timeoutMs = 6000,
         const std::function<bool()>& isCancelled = {});
 
+enum class EmbeddedArtPreference {
+    Landscape,
+    Poster,
+};
+
+// Extracts embedded cover art / poster / landscape attachment from a video container
+// (MP4/M4V/MOV covr attached_pic or MKV image attachments). Returns empty bitmap if none exists.
+platform::RgbaBitmap extractVideoCoverArtRgba(
+        const std::filesystem::path& videoPath,
+        int maxDim,
+        EmbeddedArtPreference preference = EmbeddedArtPreference::Poster,
+        int timeoutMs = 2500,
+        const std::function<bool()>& isCancelled = {});
+
+// Fast header-only probe of a video's display aspect ratio (width / height, accounting for SAR
+// and 90/270-degree display-matrix rotation). Returns 0.0f if unavailable.
+float probeVideoDisplayAspect(
+        const std::filesystem::path& videoPath,
+        int timeoutMs = 1500,
+        const std::function<bool()>& isCancelled = {});
+
 struct AudioPcmData {
     int sampleRate = 0;
     int channels = 0;  // 1..16 discrete channels
