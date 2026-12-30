@@ -34,12 +34,26 @@ void ImagePrefetcher::requestNeighbors() {
     cv_.notify_one();
 }
 
+void ImagePrefetcher::invalidateAll() {
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        cache_.clear();
+        generation_++;
+    }
+    cv_.notify_one();
+}
+
 std::optional<LoadedImage> ImagePrefetcher::take(const std::filesystem::path& path) {
+    const file_utils::FileStamp currentStamp = file_utils::readFileStamp(path);
     const std::lock_guard<std::mutex> lock(mutex_);
     for (auto it = cache_.begin(); it != cache_.end(); ++it) {
         if (it->path == path) {
+            const bool fresh = !it->stamp.valid || !currentStamp.valid || it->stamp == currentStamp;
             LoadedImage image = std::move(it->image);
             cache_.erase(it);
+            if (!fresh) {
+                return std::nullopt;
+            }
             return image;
         }
     }
@@ -95,13 +109,25 @@ void ImagePrefetcher::runLoop() {
         }
 
         for (const std::filesystem::path& target : targets) {
+            const file_utils::FileStamp targetStamp = file_utils::readFileStamp(target);
             {
                 const std::lock_guard<std::mutex> lock(mutex_);
                 if (stopping_) return;
                 if (generation_ != seenGeneration) break;
-                const bool alreadyCached = std::any_of(cache_.begin(), cache_.end(),
-                        [&](const CachedEntry& entry) { return entry.path == target; });
-                if (alreadyCached) continue;
+                bool alreadyFresh = false;
+                for (auto it = cache_.begin(); it != cache_.end(); ) {
+                    if (it->path == target) {
+                        if (it->stamp.valid && targetStamp.valid && it->stamp == targetStamp) {
+                            alreadyFresh = true;
+                            ++it;
+                        } else {
+                            it = cache_.erase(it);
+                        }
+                    } else {
+                        ++it;
+                    }
+                }
+                if (alreadyFresh) continue;
             }
 
             LoadedImage decoded = decodeImageFile(target, /*decodeAnimation=*/true);
@@ -112,7 +138,7 @@ void ImagePrefetcher::runLoop() {
                 if (stopping_) return;
                 break;
             }
-            cache_.push_back({target, std::move(decoded)});
+            cache_.push_back({target, targetStamp, std::move(decoded)});
         }
     }
 }

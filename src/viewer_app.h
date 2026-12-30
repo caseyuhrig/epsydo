@@ -77,6 +77,7 @@ struct ViewerApp {
     platform::WindowHost windowHost;
     std::string currentTitle = "epsydo";
     std::filesystem::path currentFilePath;
+    file_utils::FileStamp currentFileStamp;
     WindowSlot slots[2];
     int activeSlot = 0;
 

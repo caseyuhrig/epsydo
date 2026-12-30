@@ -155,10 +155,12 @@ DeletePrompt describeDelete(const DeletePlan& plan) {
         prompt.message += " That includes " + countText(plan.folders, "folder", "folders") + ".";
     }
     if (plan.links > 0) {
-        prompt.message += (plan.links == count)
-                ? " These are all links, not the actual files."
-                : " " + countText(plan.links, "is a link, not the actual file.", "are links, not the actual files.");
-        prompt.message += " Only the links will be deleted" + unless;
+        if (plan.links == count) {
+            prompt.message += " These are all links, not the actual files. Only the links will be deleted" + unless;
+        } else {
+            prompt.message += " " + countText(plan.links, "is a link, not the actual file.", "are links, not the actual files.") +
+                    " All " + std::to_string(count) + " selected items will be deleted, while the link targets will stay" + unless;
+        }
     }
     if (!plan.sources.empty()) {
         prompt.checkboxLabel = "Also delete ";

@@ -1491,7 +1491,8 @@ bool fetchAndCacheItunesMovie(
         const MediaArtMode mode,
         CachedIndexEntry& indexEntry,
         platform::RgbaBitmap& outBitmap,
-        const std::function<bool()>& isCancelled) {
+        const std::function<bool()>& isCancelled,
+        bool& outGotServerResponse) {
     if (query.kind != MediaQueryKind::Movie) return false;
 
     const std::string searchUrl =
@@ -1499,6 +1500,7 @@ bool fetchAndCacheItunesMovie(
     const platform::HttpResponse resp = platform::httpGet(searchUrl, 8000, {}, isCancelled);
     if (isCancelled && isCancelled()) return false;
     if (!resp.ok()) return false;
+    outGotServerResponse = true;
 
     JsonValue root;
     if (!parseJsonBytes(resp.body, root) || !root.isObject()) return false;
@@ -1589,7 +1591,8 @@ bool fetchAndCacheWikipediaMovie(
         const MediaArtMode mode,
         CachedIndexEntry& indexEntry,
         platform::RgbaBitmap& outBitmap,
-        const std::function<bool()>& isCancelled) {
+        const std::function<bool()>& isCancelled,
+        bool& outGotServerResponse) {
     if (query.kind != MediaQueryKind::Movie) return false;
 
     std::vector<std::string> candidateTitles;
@@ -1632,6 +1635,9 @@ bool fetchAndCacheWikipediaMovie(
         const platform::HttpResponse resp = platform::httpGet(
                 url, 8000, {{"Accept", "application/json"}}, isCancelled);
         if (isCancelled && isCancelled()) return false;
+        if (resp.ok() || resp.statusCode == 404) {
+            outGotServerResponse = true;
+        }
         if (!resp.ok()) continue;
 
         JsonValue root;
@@ -2501,16 +2507,17 @@ platform::RgbaBitmap MediaArtService::fetchOrLoadOnlineArt(
 
     // Zero-key Apple iTunes + Wikipedia fallback for movies (no API key required).
     if (query.kind == MediaQueryKind::Movie) {
-        if (fetchAndCacheItunesMovie(query, mode, indexEntry, result, isCancelled)) {
+        bool gotServerResponse = false;
+        if (fetchAndCacheItunesMovie(query, mode, indexEntry, result, isCancelled, gotServerResponse)) {
             return result;
         }
         if (isCancelled && isCancelled()) return {};
-        if (fetchAndCacheWikipediaMovie(query, mode, indexEntry, result, isCancelled)) {
+        if (fetchAndCacheWikipediaMovie(query, mode, indexEntry, result, isCancelled, gotServerResponse)) {
             return result;
         }
         if (isCancelled && isCancelled()) return {};
-        // Record negative cache entry so non-movie videos aren't re-queried on every folder open.
-        if (!indexEntry.found) {
+        // Only record a negative cache entry when at least one provider actually responded (not when offline/timed out).
+        if (gotServerResponse && !indexEntry.found) {
             indexEntry.found = true;
             indexEntry.isHit = false;
             indexEntry.checkedAt = nowEpochSeconds();

@@ -106,6 +106,12 @@ void ImageViewMode::onExternalFolderChange(ViewerApp& app) {
             latest.begin(), latest.end(),
             [&](const std::filesystem::path& p) { return pathsEqual(p, app.currentFilePath); });
     if (stillPresent) {
+        app.prefetcher.invalidateAll();
+        const file_utils::FileStamp latestStamp = file_utils::readFileStamp(app.currentFilePath);
+        if (app.currentFileStamp.valid && latestStamp.valid && latestStamp != app.currentFileStamp) {
+            app.loadImage(app.currentFilePath, /*resizeWindow=*/false, /*updateFolderIndex=*/false);
+            return;
+        }
         app.prefetcher.requestNeighbors();
         app.starDirty = true;
         app.needsRender = true;
@@ -1511,7 +1517,11 @@ void ViewerApp::uploadDecodedImage(LoadedImage& decoded, const std::string& labe
 bool ViewerApp::loadImage(const std::filesystem::path& filePath, const bool resizeWindow, const bool updateFolderIndex) {
     if (thumbnailMode) {
         thumbCache.clearPending();
+        if (shared != nullptr) {
+            shared->mediaArt.cancelWindow(windowId);
+        }
     }
+    const file_utils::FileStamp loadedStamp = file_utils::readFileStamp(filePath);
     LoadedImage decoded;
     if (std::optional<LoadedImage> prefetched = prefetcher.take(filePath)) {
         decoded = std::move(*prefetched);
@@ -1523,6 +1533,7 @@ bool ViewerApp::loadImage(const std::filesystem::path& filePath, const bool resi
         return false;
     }
     currentFilePath = resolveFullPathKeepLink(filePath);  // Delete and rename act on this path.
+    currentFileStamp = loadedStamp;
     if (updateFolderIndex) {
         const std::filesystem::path nextDir = currentFilePath.parent_path();
         if (!nextDir.empty() && !pathsEqual(folderIndex.directory(), nextDir)) {
@@ -1809,8 +1820,12 @@ bool ViewerApp::loadNextNonPendingImage(const std::unordered_set<std::string>& p
 void ViewerApp::setViewSizeMode(const ViewSizeMode targetMode) {
     if (showingEmptyMessage || activeWindow() == nullptr) return;
     if (thumbnailMode) {
-        if (thumbSelected < thumbFiles.size() && isThumbDirectory(thumbSelected)) {
-            navigateThumbnailDirectory(thumbFiles[thumbSelected]);
+        // Image size/fullscreen shortcuts in Explorer only apply when a supported image is selected;
+        // never trigger generic shell file execution (e.g. launching an .exe or script).
+        if (thumbSelection.empty() || thumbSelected >= thumbFiles.size() || isThumbDirectory(thumbSelected)) {
+            return;
+        }
+        if (!FolderIndex::isSupportedImageExtension(thumbFiles[thumbSelected])) {
             return;
         }
         exitThumbnailModeAndOpenSelected(false, targetMode, false);

@@ -684,6 +684,67 @@ void mediaTitleParsingAndCompositing() {
     }
 }
 
+void reviewRegressionChecks() {
+    // 1. FolderIndex::refresh must never insert a focused directory or non-image into the image list.
+    {
+        const fs::path dir = gRoot / "refresh-focus-check";
+        const fs::path subDir = dir / "subfolder";
+        const fs::path imgFile = dir / "photo.png";
+        const fs::path vidFile = dir / "clip.mp4";
+        fs::create_directories(subDir);
+        writeText(imgFile, "png");
+        writeText(vidFile, "mp4");
+
+        FolderIndex idx;
+        idx.setDirectory(dir);
+        CHECK(idx.allFiles().size() == 1);
+        CHECK(idx.allDirectories().size() == 1);
+        CHECK(idx.allOtherFiles().size() == 1);
+
+        // Refresh focusing on a folder or video must keep categories mutually exclusive.
+        idx.refresh(subDir);
+        CHECK(idx.allFiles().size() == 1);
+        CHECK(idx.allDirectories().size() == 1);
+        CHECK(idx.allNonDirectoryFiles().size() == 2);
+
+        idx.refresh(vidFile);
+        CHECK(idx.allFiles().size() == 1);
+        CHECK(idx.allOtherFiles().size() == 1);
+        CHECK(idx.allNonDirectoryFiles().size() == 2);
+        idx.stop();
+    }
+
+    // 2. Mixed link + regular file delete confirmation must not claim "Only the links will be deleted".
+    {
+        DeletePlan mixed;
+        mixed.items = {gRoot / "photo.jpg", gRoot / "shortcut.lnk"};
+        mixed.links = 1;
+        mixed.sources = {gRoot / "target.jpg"};
+        const DeletePrompt prompt = describeDelete(mixed);
+        CHECK(prompt.message.find("Only the links will be deleted") == std::string::npos);
+        CHECK(prompt.message.find("All 2 selected items will be deleted") != std::string::npos);
+
+        DeletePlan allLinks;
+        allLinks.items = {gRoot / "a.lnk", gRoot / "b.lnk"};
+        allLinks.links = 2;
+        allLinks.sources = {gRoot / "t1.jpg", gRoot / "t2.jpg"};
+        const DeletePrompt linksPrompt = describeDelete(allLinks);
+        CHECK(linksPrompt.message.find("Only the links will be deleted") != std::string::npos);
+    }
+
+    // 3. FileStamp detects in-place file overwrites.
+    {
+        const fs::path p = gRoot / "stamp-test.png";
+        writeText(p, "version1");
+        const file_utils::FileStamp s1 = file_utils::readFileStamp(p);
+        CHECK(s1.valid);
+        writeText(p, "version2-longer-content");
+        const file_utils::FileStamp s2 = file_utils::readFileStamp(p);
+        CHECK(s2.valid);
+        CHECK(s1 != s2);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -729,6 +790,7 @@ int main() {
             {"unified sorting and ascending/descending directions", unifiedSortingAndDirections},
             {"settings persist sort direction cleanly", settingsSortDirectionPersistence},
             {"media art title parsing, compositing, and settings", mediaTitleParsingAndCompositing},
+            {"folder refresh, mixed delete prompt, and file stamp checks", reviewRegressionChecks},
     };
     for (const Test& test : tests) {
         std::printf("%s\n", test.name);

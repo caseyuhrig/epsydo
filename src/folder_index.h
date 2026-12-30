@@ -115,7 +115,10 @@ private:
     };
 
     void cancelAndJoinWorker();
-    void startScan(const std::filesystem::path& dir, const std::optional<std::filesystem::path>& focusFile);
+    void startScan(
+            const std::filesystem::path& dir,
+            const std::optional<std::filesystem::path>& focusFile,
+            bool allowNonStandardFocusImage = false);
     static void sortEntries(std::vector<Entry>& entries, FolderSortOrder order, bool ascending);
 
     mutable std::mutex mutex_;

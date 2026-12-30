@@ -207,7 +207,7 @@ void FolderIndex::setCurrentFile(const std::filesystem::path& filePath) {
         }
     }
 
-    startScan(dir, normalized);
+    startScan(dir, normalized, /*allowNonStandardFocusImage=*/true);
 }
 
 void FolderIndex::setDirectory(const std::filesystem::path& dirPath) {
@@ -219,11 +219,13 @@ void FolderIndex::setDirectory(const std::filesystem::path& dirPath) {
             return;
         }
     }
-    startScan(dir, std::nullopt);
+    startScan(dir, std::nullopt, /*allowNonStandardFocusImage=*/false);
 }
 
 void FolderIndex::startScan(
-        const std::filesystem::path& dir, const std::optional<std::filesystem::path>& focusFile) {
+        const std::filesystem::path& dir,
+        const std::optional<std::filesystem::path>& focusFile,
+        const bool allowNonStandardFocusImage) {
     cancelAndJoinWorker();
 
     FolderSortOrder initialOrder = FolderSortOrder::LastModified;
@@ -240,7 +242,7 @@ void FolderIndex::startScan(
         initialAscending = sortAscending_;
     }
 
-    worker_ = std::thread([this, dir, focusFile, initialOrder, initialAscending]() {
+    worker_ = std::thread([this, dir, focusFile, allowNonStandardFocusImage, initialOrder, initialAscending]() {
         try {
         platform::setCurrentThreadLowPriority();
         std::vector<Entry> found;
@@ -286,14 +288,18 @@ void FolderIndex::startScan(
             return;
         }
 
-        if (focusFile.has_value() && !focusFile->empty()) {
-            // Ensure the currently opened image is present even if its extension was non-standard.
+        if (allowNonStandardFocusImage && focusFile.has_value() && !focusFile->empty()) {
+            // Ensure a directly opened image is present even if its extension was non-standard.
+            // Never inject directories or ordinary Explorer-selected non-images into the image list.
             const bool hasCurrent = std::any_of(found.begin(), found.end(), [&](const Entry& item) {
                 return sameFilename(item.path, *focusFile);
             });
             if (!hasCurrent) {
-                std::error_code existEc;
-                if (std::filesystem::exists(*focusFile, existEc) && !existEc) {
+                std::error_code typeEc;
+                if (std::filesystem::is_regular_file(*focusFile, typeEc) && !typeEc) {
+                    std::erase_if(foundOther, [&](const Entry& item) {
+                        return sameFilename(item.path, *focusFile);
+                    });
                     std::error_code timeEc;
                     const auto writeTime = std::filesystem::last_write_time(*focusFile, timeEc);
                     found.push_back({*focusFile, file_utils::utf8FromPath(focusFile->filename()), writeTime, !timeEc});
@@ -615,7 +621,7 @@ void FolderIndex::refresh(const std::optional<std::filesystem::path>& focusFile)
         dir = directory_;
     }
     if (dir.empty()) return;
-    startScan(dir, focusFile);
+    startScan(dir, focusFile, /*allowNonStandardFocusImage=*/false);
 }
 
 std::vector<std::filesystem::path> FolderIndex::neighborFiles() {

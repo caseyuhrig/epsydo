@@ -229,6 +229,7 @@ struct ThumbGpuSlot {
     bool isFullFrameThumb = false;
     bool fromMediaArt = false;
     bool isMoviePoster = false;
+    file_utils::FileStamp fileStamp;
     uint64_t lastUsedTick = 0;
 };
 

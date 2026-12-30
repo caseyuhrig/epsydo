@@ -81,10 +81,49 @@ void ExplorerViewMode::onExternalFolderChange(ViewerApp& app) {
             + ", dirs=" + std::to_string(latestDirs.size())
             + ", other=" + std::to_string(latestOther.size()) + ")");
 
+    // Invalidate GPU thumbnails & cached metadata for files whose contents changed on disk
+    // (e.g. overwritten in place by an external editor or generator) and retry previously failed files.
+    bool anySlotInvalidated = !app.thumbFailedIndices.empty();
+    app.thumbFailedIndices.clear();
+    for (auto it = app.thumbFileToSlot.begin(); it != app.thumbFileToSlot.end(); ) {
+        const size_t fileIdx = it->first;
+        const uint32_t slotIdx = it->second;
+        ThumbGpuSlot& gs = app.thumbGpuSlots[slotIdx];
+        if (fileIdx < app.thumbFiles.size() && !app.isThumbDirectory(fileIdx) && gs.fileStamp.valid) {
+            const file_utils::FileStamp curStamp = file_utils::readFileStamp(app.thumbFiles[fileIdx]);
+            if (!curStamp.valid || curStamp != gs.fileStamp) {
+                if (app.shared != nullptr && !gs.pathKey.empty()) {
+                    app.shared->aspectRatioCache.erase(gs.pathKey);
+                    app.shared->colorMaskCache.erase(gs.pathKey);
+                }
+                gs.occupied = false;
+                gs.fromMediaArt = false;
+                gs.isMoviePoster = false;
+                gs.fileStamp = {};
+                gs.pathKey.clear();
+                it = app.thumbFileToSlot.erase(it);
+                anySlotInvalidated = true;
+                continue;
+            }
+        }
+        ++it;
+    }
+    app.prefetcher.invalidateAll();
+
     // In Explorer / Thumbnail View, always stay inside Explorer View even when a folder becomes empty.
     const std::optional<std::filesystem::path> thumbFocus =
             prevItemPath.empty() ? std::nullopt : std::optional<std::filesystem::path>(prevItemPath);
     app.syncThumbFilesFromFolderIndex(thumbFocus, app.thumbSelected);
+    if (anySlotInvalidated) {
+        // Ensure invalidated or newly writable files are re-scheduled even when the filename list is unchanged.
+        app.thumbFolderGen++;
+        for (auto& gs : app.thumbGpuSlots) {
+            if (gs.occupied) gs.folderGeneration = app.thumbFolderGen;
+        }
+        app.thumbCache.setFolder(app.thumbFolderGen, app.thumbFiles);
+        app.scheduleMediaArtForCurrentFolder();
+        app.cachedGalleryValid = false;
+    }
     app.ensureSelectedThumbVisible(app.active().viewportWidth, app.active().viewportHeight);
     app.thumbQueueDirty = true;
     app.thumbGridDirty = true;
@@ -1784,6 +1823,11 @@ bool ViewerApp::pollAndUploadCompletedThumbs() {
                 }
             }
             if (!foundFree) {
+                // Never let offscreen background media-art upgrades evict a thumbnail currently resident
+                // for the active folder; the cached art on disk will load automatically when scrolled into view.
+                if (isMediaArtUpgrade && !hasInactive) {
+                    return;
+                }
                 slotIdx = hasInactive ? oldestInactiveSlot : oldestActiveSlot;
                 if (thumbGpuSlots[slotIdx].folderGeneration == thumbFolderGen) {
                     thumbFileToSlot.erase(thumbGpuSlots[slotIdx].fileIndex);
@@ -1803,6 +1847,9 @@ bool ViewerApp::pollAndUploadCompletedThumbs() {
         gpuSlot.isFullFrameThumb = done.isFullFrameThumb;
         gpuSlot.fromMediaArt = done.fromMediaArt || isMediaArtUpgrade;
         gpuSlot.isMoviePoster = done.isMoviePoster;
+        gpuSlot.fileStamp = (done.fileIndex < thumbFiles.size() && !isThumbDirectory(done.fileIndex))
+                ? file_utils::readFileStamp(thumbFiles[done.fileIndex])
+                : file_utils::FileStamp{};
         gpuSlot.lastUsedTick = thumbLruTick;
         thumbFileToSlot[done.fileIndex] = slotIdx;
         thumbFailedIndices.erase(done.fileIndex);
@@ -2452,7 +2499,7 @@ void ViewerApp::syncThumbFilesFromFolderIndex(
             std::vector<std::filesystem::path> filtered;
             filtered.reserve(files.size());
             for (auto& f : files) {
-                if (FolderIndex::isSupportedImageExtension(f) && favorites.contains(f)) {
+                if (favorites.contains(f)) {
                     filtered.push_back(std::move(f));
                 }
             }
@@ -3000,8 +3047,9 @@ void ViewerApp::promptTmdbApiKey() {
     ModalDialogConfig cfg;
     cfg.tone = ModalTone::Info;
     cfg.title = "TMDB API Key";
-    cfg.message = "Paste a free TMDB API key (v3 key or v4 Read Access Token) from themoviedb.org "
-                  "to fetch movie & TV artwork in the background. Leave blank to clear (TV shows still use TVmaze).";
+    cfg.message = "Optional: paste a free TMDB Developer API key (v3 key or v4 Read Access Token) from "
+                  "themoviedb.org for 16:9 studio backdrops and title logos. Leave blank to use the built-in "
+                  "free sources (Apple iTunes, Wikipedia, and TVmaze).";
     cfg.confirmLabel = "Save";
     cfg.cancelLabel = "Cancel";
     cfg.hasInput = true;
@@ -3028,8 +3076,8 @@ void ViewerApp::promptTmdbApiKey() {
     }
     showToast(
             key.empty() ? "TMDB Key Cleared" : "TMDB Key Saved",
-            key.empty() ? "Movies will use local/embedded art; TV shows still use TVmaze"
-                        : "Fetching movie & TV artwork in the background",
+            key.empty() ? "Using built-in free media art sources (iTunes, Wikipedia, TVmaze)"
+                        : "Fetching TMDB backdrops, logos, and posters in the background",
             ModalTone::Positive, 2800);
 }
 
@@ -3239,6 +3287,9 @@ void ViewerApp::exitThumbnailModeAndOpenSelected(
         const std::filesystem::path chosen = thumbFiles[thumbSelected];
         if (FolderIndex::isSupportedImageExtension(chosen)) {
             imageToOpen = chosen;
+        } else if (initialViewSizeMode.has_value() || startSlideshow) {
+            // Image presentation commands (Fullscreen, Actual Size, Slideshow) must never invoke the OS shell launcher.
+            return;
         } else {
             const platform::ShellShortcutInfo lnk = platform::resolveShellShortcut(chosen);
             if (lnk.isShortcut) {

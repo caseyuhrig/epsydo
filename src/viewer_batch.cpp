@@ -384,6 +384,10 @@ void ViewerApp::moveFavorites() {
     const std::filesystem::path destDir = resolveFullPath(stripTrailingSeparators(*destOpt));
     const std::filesystem::path activeDir = activeFolderPath();
     const bool destIsCurrentDir = !activeDir.empty() && pathsEqual(activeDir, destDir);
+    if (destIsCurrentDir) {
+        showToast("Already in Folder", "Favorites are already in that folder.", ModalTone::Info, 2400);
+        return;
+    }
 
     if (thumbnailMode && !isThumbDirectory(thumbSelected) && thumbSelected < thumbFiles.size()) {
         selectFolderIndexByPath(thumbFiles[thumbSelected]);
@@ -485,12 +489,11 @@ void ViewerApp::moveFavorites() {
                         continue;
                     }
 
-                    movedCount++;
-                    favorites.remove(ev.src);
-                    invalidateFavoritesCache();
-
                     const bool actuallyRelocated = !pathsEqual(ev.src, ev.finalDest);
                     if (actuallyRelocated) {
+                        movedCount++;
+                        favorites.remove(ev.src);
+                        invalidateFavoritesCache();
                         const bool removedFromFolder = folderIndex.removeFile(ev.src);
                         if (destIsCurrentDir) {
                             anyMovedIntoCurrentDir = true;

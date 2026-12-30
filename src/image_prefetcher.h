@@ -1,5 +1,6 @@
 #pragma once
 
+#include "file_utils.h"
 #include "image_io.h"
 
 #include <condition_variable>
@@ -24,6 +25,7 @@ public:
 
     void start(FolderIndex& folderIndex);
     void requestNeighbors();
+    void invalidateAll();
     std::optional<LoadedImage> take(const std::filesystem::path& path);
     void requestStop();
     void stop();
@@ -31,6 +33,7 @@ public:
 private:
     struct CachedEntry {
         std::filesystem::path path;
+        file_utils::FileStamp stamp;
         LoadedImage image;
     };
 

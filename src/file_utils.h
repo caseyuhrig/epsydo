@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <filesystem>
 #include <string>
 #include <string_view>
@@ -50,5 +51,32 @@ ReadFileStatus readTextFile(const std::filesystem::path& p, std::string& out);
 
 std::filesystem::path makeUniqueTempPath(const std::filesystem::path& targetPath);
 bool writeFileAtomic(const std::filesystem::path& targetPath, std::string_view bytes);
+
+// Lightweight content-version stamp (last write time + byte size) used to detect in-place
+// external overwrites without re-hashing files.
+struct FileStamp {
+    bool valid = false;
+    int64_t mtimeTicks = 0;
+    uint64_t size = 0;
+
+    bool operator==(const FileStamp& o) const {
+        return valid && o.valid && mtimeTicks == o.mtimeTicks && size == o.size;
+    }
+    bool operator!=(const FileStamp& o) const { return !(*this == o); }
+};
+
+inline FileStamp readFileStamp(const std::filesystem::path& p) {
+    FileStamp s;
+    std::error_code ec1;
+    std::error_code ec2;
+    const auto mt = std::filesystem::last_write_time(p, ec1);
+    const auto sz = std::filesystem::file_size(p, ec2);
+    if (!ec1 && !ec2) {
+        s.valid = true;
+        s.mtimeTicks = static_cast<int64_t>(mt.time_since_epoch().count());
+        s.size = static_cast<uint64_t>(sz);
+    }
+    return s;
+}
 
 }  // namespace file_utils
