@@ -41,9 +41,38 @@ struct ParsedMediaQuery {
     bool valid() const { return kind != MediaQueryKind::None && !title.empty() && !cacheKey.empty(); }
 };
 
+struct MediaOverlayInfo {
+    MediaQueryKind kind = MediaQueryKind::None;
+    std::string title;
+    std::string cacheKey;
+    std::optional<int> year;
+    std::optional<int> season;
+    std::optional<int> episode;
+
+    bool valid() const { return kind != MediaQueryKind::None && !title.empty(); }
+};
+
 // Parses a video file or media folder path into a normalized Movie / TV Show / TV Episode query.
 // Skips obvious non-movie files (camera dumps, screen recordings, generic clips) and system folders.
 ParsedMediaQuery parseMediaTitle(const std::filesystem::path& path, bool isDirectory);
+
+// Formats a parsed media title into clean Title Case (preserving mixed-case titles like
+// "VisionQuest", acronyms like "CSI"/"FBI", and lowercasing minor words unless first/last).
+std::string formatDisplayTitle(const std::string& rawTitle);
+
+// Strips trailing service disambiguation suffixes like " (2026 film)", " (film)", " (TV series)",
+// or trailing " (2026)" from official service titles so overlay headings stay clean.
+std::string cleanServiceTitleForDisplay(const std::string& rawTitle);
+
+// Reads the official service-cased title cached in ~/.epsydo/media/index/<hash>.json, if any.
+std::optional<std::string> tryReadCachedMediaTitle(const std::string& cacheKey);
+
+// Resolves media overlay metadata (title + season/episode for TV, or year for movies) for video files only.
+// Returns std::nullopt for directories, non-video files, and personal clips without a year or cached match.
+std::optional<MediaOverlayInfo> resolveMediaOverlayInfo(
+        const std::filesystem::path& path,
+        bool isDirectory,
+        bool checkDiskCache = true);
 
 // Composes a 16:9 widescreen card (default 512x288) from a backdrop and transparent title logo
 // with a subtle dark bottom vignette and logo drop shadow.
@@ -56,6 +85,13 @@ std::vector<uint8_t> composeLandscapeCardWithLogo(
 // (or the poster itself if backdropRgba is null) and framing the sharp poster cleanly on top.
 std::vector<uint8_t> composeLandscapeCardFromPoster(
         const uint8_t* backdropRgba, int backdropW, int backdropH,
+        const uint8_t* posterRgba, int posterW, int posterH,
+        int outW = 512, int outH = 288);
+
+// Composes a crisp scene/episode thumbnail with a rectangular mini-poster overlaid cleanly in
+// the top-left corner at 2/3 the thumbnail height with a soft drop shadow.
+std::vector<uint8_t> composeSceneWithCornerPoster(
+        const uint8_t* sceneRgba, int sceneW, int sceneH,
         const uint8_t* posterRgba, int posterW, int posterH,
         int outW = 512, int outH = 288);
 
@@ -150,7 +186,11 @@ private:
             const ParsedMediaQuery& query,
             MediaArtMode mode,
             const std::string& tmdbKey,
-            const std::function<bool()>& isCancelled);
+            int targetW,
+            int targetH,
+            const std::function<bool()>& isCancelled,
+            std::string* outOfficialTitle = nullptr,
+            const std::filesystem::path& sourceVideoPath = {});
 
     mutable std::mutex mutex_;
     std::condition_variable cv_;

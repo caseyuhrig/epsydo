@@ -1021,20 +1021,6 @@ public:
             const ThumbRequestCtx& ctx,
             ThumbGenerationResult& result,
             std::vector<uint8_t>& rgba) const override {
-        const MediaArtMode artMode = ctx.useMoviePosters
-                ? MediaArtMode::MoviePoster
-                : MediaArtMode::LandscapeCard;
-        bool isPoster = false;
-        platform::RgbaBitmap mediaArt = media_art::tryLoadLocalOrCachedMediaArt(
-                ctx.sourcePath, /*isDirectory=*/true, artMode, ThumbGenerator::MAX_THUMB_DIM,
-                /*checkEmbeddedCoverArt=*/false, ctx.cancelCallback(), &isPoster);
-        if (ctx.cancelled()) return false;
-        if (applyRgbaBitmap(mediaArt, false, result, rgba, /*forceFullFrame=*/true)) {
-            result.fromMediaArt = true;
-            result.isMoviePoster = isPoster;
-            return true;
-        }
-
         const std::filesystem::path folderThumbPath = ThumbGenerator::cachePathFor(ctx.sourcePath);
         if (loadCachedThumbForProvider(ctx, folderThumbPath, /*fullFrame=*/false, result, rgba)) {
             return true;

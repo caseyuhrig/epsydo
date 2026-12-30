@@ -223,7 +223,8 @@ SharedRuntime::DpiFontEntry& SharedRuntime::getOrCreateUiFont(const float dpi) {
                 platform::defaultUiFontPath(),
                 entry.dpi,
                 platform::defaultUiIconFontPath(),
-                platform::defaultUiFallbackFontPaths());
+                platform::defaultUiFallbackFontPaths(),
+                platform::defaultUiBoldFontPath());
     }
     syncUiFontEntryTexture(entry);
     return entry;

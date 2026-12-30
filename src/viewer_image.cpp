@@ -1679,6 +1679,8 @@ void ViewerApp::toggleFavorite() {
         ensureSelectedThumbVisible(active().viewportWidth, active().viewportHeight);
         thumbQueueDirty = true;
         thumbGridDirty = true;
+    } else if (thumbnailMode) {
+        thumbGridDirty = true;
     }
     starDirty = true;
     needsRender = true;

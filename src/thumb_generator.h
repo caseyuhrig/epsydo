@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <string>
 #include <vector>
 
 struct ThumbMipLevel {
@@ -22,6 +23,7 @@ struct CompletedThumb {
     bool fromMediaArt = false;
     bool isMoviePoster = false;
     uint16_t colorMask = 0;
+    std::string mediaTitle;
     bool failed = false;
 };
 

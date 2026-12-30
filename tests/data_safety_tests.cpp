@@ -23,6 +23,7 @@
 // Lightweight stubs so epsydo_tests can link src/media_art.cpp without FFmpeg or ThumbGenerator.
 namespace {
 float gStubVideoDisplayAspect = 16.0f / 9.0f;
+platform::RgbaBitmap gStubExtractedScene;
 }
 
 namespace media {
@@ -33,6 +34,10 @@ platform::RgbaBitmap extractVideoCoverArtRgba(
 float probeVideoDisplayAspect(
         const std::filesystem::path&, int, const std::function<bool()>&) {
     return gStubVideoDisplayAspect;
+}
+platform::RgbaBitmap extractBestVideoSceneRgba(
+        const std::filesystem::path&, int, int, const std::function<bool()>&) {
+    return gStubExtractedScene;
 }
 }  // namespace media
 
@@ -596,6 +601,29 @@ void mediaTitleParsingAndCompositing() {
         CHECK(!media_art::parseMediaTitle(gRoot / "2025-04-12_14-30-00.mp4", false).valid());
         CHECK(!media_art::parseMediaTitle(gRoot / "Screen Recording 2025.mp4", false).valid());
         CHECK(!media_art::parseMediaTitle(gRoot / "Downloads", true).valid());
+
+        // Personal folders (e.g. "Mama" with family videos, or "Vacation 2025" with photos + a video)
+        // must keep the normal folder look and never be misidentified as movies.
+        const fs::path mamaDir = gRoot / "personal-folders" / "Mama";
+        fs::create_directories(mamaDir);
+        writeText(mamaDir / "clip1.mp4", "dummy");
+        CHECK(!media_art::parseMediaTitle(mamaDir, true).valid());
+
+        const fs::path vacDir = gRoot / "personal-folders" / "Vacation 2025";
+        fs::create_directories(vacDir);
+        writeText(vacDir / "clip1.mp4", "dummy");
+        writeText(vacDir / "p1.jpg", "dummy");
+        writeText(vacDir / "p2.jpg", "dummy");
+        writeText(vacDir / "p3.jpg", "dummy");
+        CHECK(!media_art::parseMediaTitle(vacDir, true).valid());
+
+        // Folders must NEVER be treated as movies/shows — only video files with a video extension.
+        const fs::path releaseDir = gRoot / "personal-folders" / "Mama (2013) [1080p]";
+        fs::create_directories(releaseDir);
+        writeText(releaseDir / "Mama.2013.mkv", "dummy");
+        CHECK(!media_art::parseMediaTitle(releaseDir, true).valid());
+        const auto relQ = media_art::parseMediaTitle(releaseDir / "Mama.2013.mkv", false);
+        CHECK(relQ.valid() && relQ.kind == media_art::MediaQueryKind::Movie);
     }
     // 6. Compositors produce crisp opaque 512x288 RGBA 16:9 cards.
     {
@@ -629,6 +657,15 @@ void mediaTitleParsingAndCompositing() {
         // Center pixel should show the crisp red foreground poster.
         const size_t mid = (144u * 512u + 256u) * 4u;
         CHECK(fromPoster[mid + 0] > 170 && fromPoster[mid + 2] < 80);
+
+        // Top-left corner mini-poster overlay (2/3 height): top-left shows red poster, right side stays blue scene.
+        const auto cornerOverlay = media_art::composeSceneWithCornerPoster(
+                backdrop.data(), 320, 180, poster.data(), 200, 300, 512, 288);
+        CHECK(cornerOverlay.size() == 512u * 288u * 4u);
+        const size_t topLeftPosterPx = (80u * 512u + 60u) * 4u;
+        const size_t rightScenePx = (144u * 512u + 420u) * 4u;
+        CHECK(cornerOverlay[topLeftPosterPx + 0] > 170 && cornerOverlay[topLeftPosterPx + 2] < 80);
+        CHECK(cornerOverlay[rightScenePx + 2] > 140 && cornerOverlay[rightScenePx + 0] < 70);
     }
     // 7. Local sidecar artwork preserves exact video aspect in Landscape mode and poster aspect in Poster mode,
     //    and never hijacks bare sibling "<stem>.png" files or widens portrait/square videos.
@@ -745,6 +782,184 @@ void reviewRegressionChecks() {
     }
 }
 
+void tvOverlayTitleCasingAndResolution() {
+    // 1. Smart Title Case fallback formatting & service disambiguation cleanup.
+    CHECK(media_art::formatDisplayTitle("blade runner 2099") == "Blade Runner 2099");
+    CHECK(media_art::formatDisplayTitle("the lord of the rings") == "The Lord of the Rings");
+    CHECK(media_art::formatDisplayTitle("csi miami") == "CSI Miami");
+    CHECK(media_art::formatDisplayTitle("VisionQuest") == "VisionQuest");
+    CHECK(media_art::formatDisplayTitle("spider-man and the x-files") == "Spider-Man and the X-Files");
+    CHECK(media_art::formatDisplayTitle("marvel's agents of shield") == "Marvel's Agents of Shield");
+    CHECK(media_art::formatDisplayTitle("BLADE RUNNER 2099") == "Blade Runner 2099");
+    CHECK(media_art::cleanServiceTitleForDisplay("The Odyssey (2026 film)") == "The Odyssey");
+    CHECK(media_art::cleanServiceTitleForDisplay("Musk (film)") == "Musk");
+    CHECK(media_art::cleanServiceTitleForDisplay("The Matrix (1999)") == "The Matrix");
+    CHECK(media_art::cleanServiceTitleForDisplay("The Office (US)") == "The Office (US)");
+
+    // 2. Non-video items, folders, and yearless personal clips return std::nullopt;
+    //    TV episodes and movies with release year return overlay info.
+    CHECK(!media_art::resolveMediaOverlayInfo(gRoot / "photo.jpg", false).has_value());
+    CHECK(!media_art::resolveMediaOverlayInfo(gRoot / "my_render.mp4", false, /*checkDiskCache=*/false).has_value());
+    CHECK(!media_art::resolveMediaOverlayInfo(gRoot / "Blade Runner 2099" / "Season 1", true).has_value());
+    CHECK(!media_art::resolveMediaOverlayInfo(gRoot / "Inception (2010)", true).has_value());
+
+    const auto mov = media_art::resolveMediaOverlayInfo(
+            gRoot / "Inception.2010.1080p.mkv", false, /*checkDiskCache=*/false);
+    CHECK(mov.has_value());
+    CHECK(mov->kind == media_art::MediaQueryKind::Movie);
+    CHECK(mov->title == "Inception");
+    CHECK(mov->year.has_value() && *mov->year == 2010);
+
+    const auto ep = media_art::resolveMediaOverlayInfo(
+            gRoot / "blade.runner.2099.s01e02.1080p.mkv", false, /*checkDiskCache=*/false);
+    CHECK(ep.has_value());
+    CHECK(ep->kind == media_art::MediaQueryKind::TvEpisode);
+    CHECK(ep->title == "Blade Runner 2099");
+    CHECK(ep->season.has_value() && *ep->season == 1);
+    CHECK(ep->episode.has_value() && *ep->episode == 2);
+
+    auto fnvHashHex = [](const std::string& s) -> std::string {
+        uint64_t hash = 14695981039346656037ULL;
+        for (const unsigned char ch : s) {
+            hash ^= ch;
+            hash *= 1099511628211ULL;
+        }
+        char hashBuf[24];
+        std::snprintf(hashBuf, sizeof(hashBuf), "%016llx", static_cast<unsigned long long>(hash));
+        return std::string(hashBuf);
+    };
+
+    // 3. Cached service-cased TV title in ~/.epsydo/media/index/<hash>.json overrides fallback casing.
+    const auto vqParsed = media_art::resolveMediaOverlayInfo(
+            gRoot / "visionquest.s01e03.1080p.mkv", false, /*checkDiskCache=*/false);
+    CHECK(vqParsed.has_value());
+    CHECK(vqParsed->title == "Visionquest");
+    const fs::path idxFile = media_art::mediaCacheRootDir() / "index" / (fnvHashHex(vqParsed->cacheKey) + ".json");
+    writeText(idxFile,
+            "{\n"
+            "  \"status\": \"ok\",\n"
+            "  \"checked_at\": 1700000000,\n"
+            "  \"provider\": \"tvmaze\",\n"
+            "  \"media_type\": \"tv\",\n"
+            "  \"media_id\": \"12345\",\n"
+            "  \"title\": \"VisionQuest\"\n"
+            "}\n");
+
+    const auto vqCached = media_art::resolveMediaOverlayInfo(
+            gRoot / "visionquest.s01e03.1080p.mkv", false, /*checkDiskCache=*/true);
+    CHECK(vqCached.has_value());
+    CHECK(vqCached->title == "VisionQuest");
+    CHECK(vqCached->season.has_value() && *vqCached->season == 1);
+    CHECK(vqCached->episode.has_value() && *vqCached->episode == 3);
+
+    // 4. Cached Wikipedia movie title strips "(2026 film)" and poster-only movie extracts video_scene.png.
+    const fs::path odysseyVideo = gRoot / "The.Odyssey.2026.2160p.HDR.AV1.Opus.Multi5.mkv";
+    writeText(odysseyVideo, "dummy");
+    const media_art::ParsedMediaQuery odysseyQ = media_art::parseMediaTitle(odysseyVideo, false);
+    CHECK(odysseyQ.valid() && odysseyQ.kind == media_art::MediaQueryKind::Movie);
+    const std::string odysseyHash = fnvHashHex(odysseyQ.cacheKey);
+    writeText(media_art::mediaCacheRootDir() / "index" / (odysseyHash + ".json"),
+            "{\n"
+            "  \"status\": \"ok\",\n"
+            "  \"checked_at\": 1700000000,\n"
+            "  \"provider\": \"wiki\",\n"
+            "  \"media_type\": \"movie\",\n"
+            "  \"media_id\": \"" + odysseyHash + "\",\n"
+            "  \"title\": \"The Odyssey (2026 film)\"\n"
+            "}\n");
+    const auto odysseyOv = media_art::resolveMediaOverlayInfo(odysseyVideo, false, /*checkDiskCache=*/true);
+    CHECK(odysseyOv.has_value());
+    CHECK(odysseyOv->title == "The Odyssey");
+    CHECK(odysseyOv->year.has_value() && *odysseyOv->year == 2026);
+
+    const fs::path wikiDir = media_art::mediaCacheRootDir() / "wiki" / ("movie-" + odysseyHash);
+    fs::create_directories(wikiDir);
+    std::vector<uint8_t> redPoster(160u * 240u * 4u, 255);
+    for (size_t i = 0; i < redPoster.size(); i += 4) {
+        redPoster[i + 0] = 220;
+        redPoster[i + 1] = 35;
+        redPoster[i + 2] = 35;
+        redPoster[i + 3] = 255;
+    }
+    CHECK(writePngFileAtomic(wikiDir / "poster.png", redPoster.data(), 160, 240));
+    gStubExtractedScene.width = 320;
+    gStubExtractedScene.height = 180;
+    gStubExtractedScene.isThumbnail = true;
+    gStubExtractedScene.rgba.assign(320u * 180u * 4u, 255);
+    for (size_t i = 0; i < gStubExtractedScene.rgba.size(); i += 4) {
+        gStubExtractedScene.rgba[i + 0] = 35;
+        gStubExtractedScene.rgba[i + 1] = 175;
+        gStubExtractedScene.rgba[i + 2] = 85;
+        gStubExtractedScene.rgba[i + 3] = 255;
+    }
+    const platform::RgbaBitmap movieCard = media_art::tryLoadLocalOrCachedMediaArt(
+            odysseyVideo, false, MediaArtMode::LandscapeCard, 512, false);
+    gStubExtractedScene = {};
+    CHECK(!movieCard.rgba.empty() && movieCard.width == 512 && movieCard.height == 288);
+    CHECK(fs::is_regular_file(wikiDir / "video_scene.png"));
+    // Top-left inside mini-poster should be reddish; right side should be the green extracted video scene.
+    const size_t posterPx = (40u * 512u + 40u) * 4u;
+    const size_t scenePx = (144u * 512u + 420u) * 4u;
+    CHECK(movieCard.rgba[posterPx + 0] > 180 && movieCard.rgba[posterPx + 1] < 80);
+    CHECK(movieCard.rgba[scenePx + 1] > 140 && movieCard.rgba[scenePx + 0] < 80);
+
+    // 5. Smart video scene frame scoring prefers rich scenes with subjects over black/text/flat/white frames.
+    const int sw = 160, sh = 90;
+    std::vector<uint8_t> blackFrame(static_cast<size_t>(sw) * sh * 4u, 0);
+    std::vector<uint8_t> whiteFrame(static_cast<size_t>(sw) * sh * 4u, 252);
+    std::vector<uint8_t> flatFrame(static_cast<size_t>(sw) * sh * 4u, 0);
+    std::vector<uint8_t> textCard(static_cast<size_t>(sw) * sh * 4u, 0);
+    std::vector<uint8_t> richScene(static_cast<size_t>(sw) * sh * 4u, 0);
+    std::vector<uint8_t> letterboxScene(static_cast<size_t>(sw) * sh * 4u, 0);
+    for (int y = 0; y < sh; y++) {
+        for (int x = 0; x < sw; x++) {
+            const size_t o = (static_cast<size_t>(y) * sw + x) * 4u;
+            blackFrame[o + 3] = 255;
+            whiteFrame[o + 3] = 255;
+            flatFrame[o + 0] = 60; flatFrame[o + 1] = 90; flatFrame[o + 2] = 140; flatFrame[o + 3] = 255;
+            // White text pixels on pure black background.
+            const bool isText = (y >= 38 && y <= 50 && x >= 35 && x <= 125 && ((x + y) % 5 == 0));
+            textCard[o + 0] = isText ? 245 : 4;
+            textCard[o + 1] = isText ? 245 : 4;
+            textCard[o + 2] = isText ? 245 : 4;
+            textCard[o + 3] = 255;
+            // Rich colorful outdoor scene + localized warm skin-tone portrait subject on center-right.
+            const bool inSubject = (x >= 88 && x <= 126 && y >= 18 && y <= 62);
+            uint8_t r = 0, g = 0, b = 0;
+            if (inSubject) {
+                r = static_cast<uint8_t>(192 + ((x * 3 + y) % 24));
+                g = static_cast<uint8_t>(138 + ((x + y * 2) % 20));
+                b = static_cast<uint8_t>(104 + ((x + y) % 16));
+            } else if (y < 42) {
+                r = static_cast<uint8_t>(75 + (x % 35));
+                g = static_cast<uint8_t>(135 + ((x * 2 + y) % 45));
+                b = static_cast<uint8_t>(195 + (y % 30));
+            } else {
+                r = static_cast<uint8_t>(65 + ((x * 5 + y * 3) % 55));
+                g = static_cast<uint8_t>(115 + ((x * 3 + y * 7) % 65));
+                b = static_cast<uint8_t>(55 + ((x + y * 5) % 45));
+            }
+            richScene[o + 0] = r; richScene[o + 1] = g; richScene[o + 2] = b; richScene[o + 3] = 255;
+            const bool inBar = (y < 10 || y >= sh - 10);
+            letterboxScene[o + 0] = inBar ? 2 : r;
+            letterboxScene[o + 1] = inBar ? 2 : g;
+            letterboxScene[o + 2] = inBar ? 2 : b;
+            letterboxScene[o + 3] = 255;
+        }
+    }
+    const float scBlack = media::scoreVideoSceneFrame(blackFrame.data(), sw, sh);
+    const float scWhite = media::scoreVideoSceneFrame(whiteFrame.data(), sw, sh);
+    const float scFlat = media::scoreVideoSceneFrame(flatFrame.data(), sw, sh);
+    const float scText = media::scoreVideoSceneFrame(textCard.data(), sw, sh);
+    const float scRich = media::scoreVideoSceneFrame(richScene.data(), sw, sh);
+    const float scLetter = media::scoreVideoSceneFrame(letterboxScene.data(), sw, sh);
+    CHECK(scRich > scBlack + 60.0f);
+    CHECK(scRich > scWhite + 40.0f);
+    CHECK(scRich > scFlat + 35.0f);
+    CHECK(scRich > scText + 50.0f);
+    CHECK(scLetter > scText + 40.0f);
+}
+
 }  // namespace
 
 int main() {
@@ -791,6 +1006,7 @@ int main() {
             {"settings persist sort direction cleanly", settingsSortDirectionPersistence},
             {"media art title parsing, compositing, and settings", mediaTitleParsingAndCompositing},
             {"folder refresh, mixed delete prompt, and file stamp checks", reviewRegressionChecks},
+            {"TV overlay title casing and cached service lookup", tvOverlayTitleCasingAndResolution},
     };
     for (const Test& test : tests) {
         std::printf("%s\n", test.name);

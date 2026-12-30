@@ -51,6 +51,7 @@ struct UiFontAtlas::Impl {
     std::shared_ptr<cobbletext::Library> library;
     std::unique_ptr<cobbletext::Engine> engine;
     cobbletext::FontID primaryFont = 0;
+    cobbletext::FontID boldFont = 0;
     cobbletext::FontID iconFont = 0;
 
     struct FontChainEntry {
@@ -60,6 +61,8 @@ struct UiFontAtlas::Impl {
     };
     FT_Library ftLib = nullptr;
     std::vector<FontChainEntry> fontChain;
+    FT_Face boldFtFace = nullptr;
+    std::vector<uint8_t> boldFontBytes;
     std::unordered_map<uint32_t, cobbletext::FontID> codepointFontCache;
 
     ~Impl() {
@@ -78,11 +81,16 @@ struct UiFontAtlas::Impl {
             }
         }
         fontChain.clear();
+        if (boldFtFace != nullptr) {
+            FT_Done_Face(boldFtFace);
+            boldFtFace = nullptr;
+        }
+        boldFontBytes.clear();
         codepointFontCache.clear();
     }
 
-    float pixelSizes[static_cast<int>(UiFontSize::Count)] = {12.0f, 13.5f, 15.5f};
-    float lineHeights[static_cast<int>(UiFontSize::Count)] = {16.0f, 18.0f, 21.0f};
+    float pixelSizes[static_cast<int>(UiFontSize::Count)] = {12.0f, 13.5f, 15.5f, 13.5f, 16.0f};
+    float lineHeights[static_cast<int>(UiFontSize::Count)] = {16.0f, 18.0f, 21.0f, 18.0f, 21.0f};
 
     struct ParagraphCacheKey {
         int sizeIdx = 0;
@@ -325,7 +333,8 @@ struct UiFontAtlas::Impl {
         engine->textAlignment = cobbletext::TextAlignment::Start;
 
         bool hasNonAscii = false;
-        if (fontId == primaryFont && fontChain.size() > 1u) {
+        const bool isPrimaryOrBold = (fontId == primaryFont || (boldFont != 0 && fontId == boldFont));
+        if (isPrimaryOrBold && fontChain.size() > 1u) {
             for (unsigned char ch : cleaned) {
                 if (ch >= 0x80u) {
                     hasNonAscii = true;
@@ -337,14 +346,22 @@ struct UiFontAtlas::Impl {
             // Split into per-font spans using exact FreeType cmap coverage so mixed symbol/fullwidth/CJK
             // runs (e.g. " ⚡ ｜ ") each render from the first fallback font that supports that codepoint.
             size_t spanStart = 0;
-            cobbletext::FontID spanFont = primaryFont;
+            cobbletext::FontID spanFont = fontId;
             bool haveSpan = false;
             size_t i = 0;
             while (i < cleaned.size()) {
                 const size_t charStart = i;
                 uint32_t cp = 0;
                 decodeUtf8Next(cleaned, i, cp);
-                const cobbletext::FontID f = resolveFontForCodepoint(cp);
+                cobbletext::FontID f = fontId;
+                if (cp >= 0x80u) {
+                    if (fontId == boldFont && boldFtFace != nullptr &&
+                        FT_Get_Char_Index(boldFtFace, static_cast<FT_ULong>(cp)) != 0) {
+                        f = boldFont;
+                    } else {
+                        f = resolveFontForCodepoint(cp);
+                    }
+                }
                 if (!haveSpan) {
                     spanStart = charStart;
                     spanFont = f;
@@ -427,7 +444,9 @@ struct UiFontAtlas::Impl {
 
     ShapedRun shapeRun(const std::string& utf8, const UiFontSize size, const uint32_t lineLength) {
         const int sIdx = std::clamp(static_cast<int>(size), 0, static_cast<int>(UiFontSize::Count) - 1);
-        return shapeWithFont(utf8, primaryFont, static_cast<double>(pixelSizes[sIdx]), lineLength);
+        const bool wantBold = (size == UiFontSize::RegularBold || size == UiFontSize::MediumBold);
+        const cobbletext::FontID fontId = (wantBold && boldFont != 0) ? boldFont : primaryFont;
+        return shapeWithFont(utf8, fontId, static_cast<double>(pixelSizes[sIdx]), lineLength);
     }
 
     const ShapedRun& getCachedIcon(const uint32_t codepoint, const float pixelSize) {
@@ -501,7 +520,8 @@ bool UiFontAtlas::build(
         const std::filesystem::path& fontPath,
         const float dpiScale,
         const std::filesystem::path& iconFontPath,
-        const std::vector<std::filesystem::path>& fallbackFontPaths) {
+        const std::vector<std::filesystem::path>& fallbackFontPaths,
+        const std::filesystem::path& boldFontPath) {
     impl_->valid = false;
     impl_->dpiScale = std::clamp(dpiScale, 1.0f, 3.0f);
     for (auto& c : impl_->lineCache) c.clear();
@@ -510,6 +530,7 @@ bool UiFontAtlas::build(
     impl_->atlasTable.clear();
     impl_->atlasSize = 512;
     impl_->primaryFont = 0;
+    impl_->boldFont = 0;
     impl_->iconFont = 0;
     impl_->releaseFreeTypeFaces();
 
@@ -533,11 +554,36 @@ bool UiFontAtlas::build(
                 }
             }
         }
+        if (!boldFontPath.empty()) {
+            std::vector<uint8_t> bytes;
+            if (impl_->readFontFileBytes(boldFontPath, bytes)) {
+                const cobbletext::FontID bid = impl_->library->loadFontBytes(bytes.data(), bytes.size(), 0);
+                if (bid != 0) {
+                    impl_->boldFont = bid;
+                    impl_->boldFontBytes = std::move(bytes);
+                    if (impl_->ftLib != nullptr) {
+                        FT_Face face = nullptr;
+                        if (FT_New_Memory_Face(
+                                    impl_->ftLib,
+                                    impl_->boldFontBytes.data(),
+                                    static_cast<FT_Long>(impl_->boldFontBytes.size()),
+                                    0,
+                                    &face) == 0 && face != nullptr) {
+                            FT_Select_Charmap(face, FT_ENCODING_UNICODE);
+                            impl_->boldFtFace = face;
+                        }
+                    }
+                    if (impl_->primaryFont != 0) {
+                        impl_->library->setFontAlternative(impl_->boldFont, impl_->primaryFont);
+                    }
+                }
+            }
+        }
         if (!iconFontPath.empty()) {
             impl_->iconFont = impl_->loadFontFromPath(iconFontPath);
         }
 
-        const float baseDip[static_cast<int>(UiFontSize::Count)] = {11.5f, 13.0f, 15.0f};
+        const float baseDip[static_cast<int>(UiFontSize::Count)] = {11.5f, 13.0f, 15.0f, 13.0f, 15.5f};
         for (int i = 0; i < static_cast<int>(UiFontSize::Count); i++) {
             impl_->pixelSizes[i] = std::round(baseDip[i] * impl_->dpiScale);
             impl_->lineHeights[i] = std::round(impl_->pixelSizes[i] * 1.35f);

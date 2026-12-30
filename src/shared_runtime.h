@@ -111,6 +111,7 @@ struct SharedRuntime {
     static constexpr size_t MAX_METADATA_CACHE_ENTRIES = 50000;
     std::unordered_map<std::string, float> aspectRatioCache;
     std::unordered_map<std::string, uint16_t> colorMaskCache;
+    std::unordered_map<std::string, std::string> mediaTitleCache;
 
     void cacheAspectRatio(const std::string& key, const float ar) {
         if (key.empty()) return;
@@ -128,6 +129,15 @@ struct SharedRuntime {
             colorMaskCache.clear();
         }
         colorMaskCache[key] = mask;
+    }
+
+    void cacheMediaTitle(const std::string& cacheKey, const std::string& officialTitle) {
+        if (cacheKey.empty() || officialTitle.empty()) return;
+        if (mediaTitleCache.size() >= MAX_METADATA_CACHE_ENTRIES &&
+            mediaTitleCache.find(cacheKey) == mediaTitleCache.end()) {
+            mediaTitleCache.clear();
+        }
+        mediaTitleCache[cacheKey] = officialTitle;
     }
 
     WindowId nextWindowId = 1;

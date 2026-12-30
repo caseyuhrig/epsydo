@@ -1209,6 +1209,143 @@ void buildExplorerUiMesh(
         }
     }
 
+    // 7a. Top-right TV episode bold title + season/episode screen-space overlays (video files only).
+    if (!state.visibleTvOverlays.empty() && r.gridRect.valid()) {
+        const float padRight = dip(8.0f, s);
+        const float padTop = dip(7.0f, s);
+        const float titleLineGap = dip(1.0f, s);
+        const float subGap = dip(2.0f, s);
+        const float capHSmall = font.lineHeight(UiFontSize::Small);
+        const float bottomReserve = state.captionsVisible ? (capHSmall + dip(10.0f, s)) : dip(8.0f, s);
+        const float starSize = std::clamp(static_cast<float>(state.thumbCellSize) * 0.14f, 18.0f, 30.0f);
+
+        auto wrapTitleTwoLines = [&](const std::string& title, const UiFontSize sz,
+                                     const float maxW, const bool allowTwoLines) -> std::vector<std::string> {
+            if (font.measureWidth(title, sz) <= maxW) {
+                return {title};
+            }
+            if (allowTwoLines) {
+                size_t bestSpace = std::string::npos;
+                for (size_t i = 0; i < title.size(); i++) {
+                    if (title[i] == ' ' && i > 0 && i + 1 < title.size()) {
+                        if (font.measureWidth(title.substr(0, i), sz) <= maxW) {
+                            bestSpace = i;
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                if (bestSpace != std::string::npos) {
+                    const std::string l1 = title.substr(0, bestSpace);
+                    const std::string l2 = font.truncateToWidth(title.substr(bestSpace + 1), sz, maxW);
+                    if (!l1.empty() && !l2.empty()) {
+                        return {l1, l2};
+                    }
+                }
+            }
+            const std::string single = font.truncateToWidth(title, sz, maxW);
+            return single.empty() ? std::vector<std::string>{} : std::vector<std::string>{single};
+        };
+
+        for (const ExplorerTileTvOverlay& ov : state.visibleTvOverlays) {
+            if (ov.title.empty()) continue;
+            const float tileW = ov.x1 - ov.x0;
+            const float tileH = ov.y1 - ov.y0;
+            if (tileW < dip(96.0f, s) || tileH < dip(64.0f, s)) continue;
+
+            // Avoid colliding with top-right multi-select badge or favorite star when present.
+            float rightInset = padRight;
+            if (ov.isSelectedMulti) {
+                rightInset = std::max(rightInset, dip(7.0f, s) + dip(20.0f, s) + dip(6.0f, s));
+            }
+            if (ov.isStarred) {
+                rightInset = std::max(rightInset, 6.0f + starSize + dip(5.0f, s));
+            }
+
+            // Avoid colliding with the top-left 2/3-height mini-poster on widescreen scene cards.
+            float leftInset = dip(8.0f, s);
+            if (ov.hasCornerPoster && tileW > tileH * 1.15f) {
+                leftInset = std::max(leftInset, std::min(tileW * 0.42f, tileH * 0.56f));
+            }
+
+            const float rightEdge = ov.x1 - rightInset;
+            const float leftEdge = ov.x0 + leftInset;
+            const float maxTextW = rightEdge - leftEdge;
+            if (maxTextW < dip(40.0f, s)) continue;
+
+            const UiFontSize titleSize = (maxTextW >= dip(96.0f, s) && tileH >= dip(100.0f, s))
+                    ? UiFontSize::MediumBold
+                    : UiFontSize::RegularBold;
+            const UiFontSize subSize = UiFontSize::Small;
+            const float titleH = font.lineHeight(titleSize);
+            const float subH = font.lineHeight(subSize);
+
+            std::string subText;
+            if (!ov.subtitleLong.empty()) {
+                if (font.measureWidth(ov.subtitleLong, subSize) <= maxTextW) {
+                    subText = ov.subtitleLong;
+                } else if (!ov.subtitleShort.empty() && font.measureWidth(ov.subtitleShort, subSize) <= maxTextW) {
+                    subText = ov.subtitleShort;
+                } else {
+                    const std::string& base = !ov.subtitleShort.empty() ? ov.subtitleShort : ov.subtitleLong;
+                    subText = font.truncateToWidth(base, subSize, maxTextW);
+                }
+            }
+
+            const float maxAvailH = (ov.y1 - bottomReserve) - (ov.y0 + padTop);
+            const bool allowTwoTitleLines = (tileH >= dip(115.0f, s));
+            std::vector<std::string> titleLines = wrapTitleTwoLines(ov.title, titleSize, maxTextW, allowTwoTitleLines);
+            if (titleLines.empty()) continue;
+
+            auto computeBlockHeight = [&](const size_t numTitleLines) {
+                float h = static_cast<float>(numTitleLines) * titleH;
+                if (numTitleLines > 1) h += titleLineGap;
+                if (!subText.empty()) h += subGap + subH;
+                return h;
+            };
+
+            float blockH = computeBlockHeight(titleLines.size());
+            if (blockH > maxAvailH && titleLines.size() > 1) {
+                titleLines = wrapTitleTwoLines(ov.title, titleSize, maxTextW, false);
+                if (titleLines.empty()) continue;
+                blockH = computeBlockHeight(titleLines.size());
+            }
+            if (blockH > maxAvailH) continue;
+
+            const float topY = std::round(ov.y0 + padTop);
+            if (rightEdge <= r.gridRect.x0 || leftEdge >= r.gridRect.x1 ||
+                topY + blockH <= r.gridRect.y0 || topY >= r.gridRect.y1) {
+                continue;
+            }
+
+            const ThemeColor titleCol{252, 253, 255, 255};
+            const ThemeColor titleShadowSoft{0, 0, 0, 150};
+            const ThemeColor titleShadowCore{0, 0, 0, 230};
+            const ThemeColor subCol{236, 240, 246, 250};
+            const ThemeColor subShadow{0, 0, 0, 215};
+
+            float curY = topY;
+            for (size_t li = 0; li < titleLines.size(); li++) {
+                const float lw = font.measureWidth(titleLines[li], titleSize);
+                const float tx = std::round(rightEdge - lw);
+                const float ty = std::round(curY);
+                mb.text(font, titleLines[li], titleSize, tx + 1.0f, ty + 2.0f, titleH, false, titleShadowSoft, &r.gridRect);
+                mb.text(font, titleLines[li], titleSize, tx + 1.0f, ty + 1.0f, titleH, false, titleShadowCore, &r.gridRect);
+                mb.text(font, titleLines[li], titleSize, tx, ty, titleH, false, titleCol, &r.gridRect);
+                curY += titleH + (li + 1 < titleLines.size() ? titleLineGap : 0.0f);
+            }
+
+            if (!subText.empty()) {
+                curY += subGap;
+                const float subW = font.measureWidth(subText, subSize);
+                const float sx = std::round(rightEdge - subW);
+                const float sy = std::round(curY);
+                mb.text(font, subText, subSize, sx + 1.0f, sy + 1.0f, subH, false, subShadow, &r.gridRect);
+                mb.text(font, subText, subSize, sx, sy, subH, false, subCol, &r.gridRect);
+            }
+        }
+    }
+
     // Checkmark badge on each selected tile, so a selection of several items is easy to see on any picture.
     if (state.selectedCount > 1) {
         const float side = dip(20.0f, s);

@@ -42,6 +42,19 @@ struct ExplorerTileCaption {
     bool bottomIsLight = false;
 };
 
+struct ExplorerTileTvOverlay {
+    float x0 = 0.0f;
+    float y0 = 0.0f;
+    float x1 = 0.0f;
+    float y1 = 0.0f;
+    std::string title;
+    std::string subtitleLong;
+    std::string subtitleShort;
+    bool hasCornerPoster = false;
+    bool isSelectedMulti = false;
+    bool isStarred = false;
+};
+
 enum class ExplorerDropdownKind {
     None,
     Sort,
@@ -281,6 +294,7 @@ struct ExplorerUiState {
     std::vector<ExplorerBreadcrumb> breadcrumbs;
     std::vector<ExplorerNavRow> navRows;
     std::vector<ExplorerTileCaption> visibleCaptions;
+    std::vector<ExplorerTileTvOverlay> visibleTvOverlays;
     std::vector<UiRect> visibleSelectedTiles;  // Get a checkmark when more than one item is selected.
 
     ExplorerHitResult hovered;

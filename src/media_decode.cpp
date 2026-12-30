@@ -762,6 +762,181 @@ platform::RgbaBitmap extractVideoThumbnailRgba(
     }
 }
 
+platform::RgbaBitmap extractBestVideoSceneRgba(
+        const std::filesystem::path& videoPath,
+        const int maxDim,
+        const int timeoutMs,
+        const std::function<bool()>& isCancelled) {
+    platform::RgbaBitmap best;
+    try {
+        if (videoPath.empty() || maxDim <= 0) return best;
+        if (isCancelled && isCancelled()) return best;
+
+        ensureAvLogQuiet();
+        const std::filesystem::path fullVideo = normalizeLocalPath(videoPath);
+        if (!isReadableLocalFile(fullVideo)) return best;
+
+        const int clampedDim = std::clamp(maxDim, 64, 1024);
+        const int clampedTimeout = std::clamp(timeoutMs, 1000, 30000);
+        const auto startedAt = std::chrono::steady_clock::now();
+
+        AvDecoderSession session;
+        if (!session.open(
+                fullVideo,
+                AVMEDIA_TYPE_VIDEO,
+                clampedTimeout,
+                isCancelled,
+                /*threadCount=*/4)) {
+            return best;
+        }
+
+        PacketGuard pkt;
+        FrameGuard frame;
+        if (pkt.pkt == nullptr || frame.frame == nullptr) return best;
+
+        auto decodeOneFrame = [&](const int maxPackets) -> bool {
+            int packetsRead = 0;
+            while (packetsRead < maxPackets && !session.shouldAbort()) {
+                const int r = av_read_frame(session.fmt.ctx, pkt.pkt);
+                if (r < 0) break;
+                if (pkt.pkt->stream_index != session.streamIndex) {
+                    av_packet_unref(pkt.pkt);
+                    continue;
+                }
+                packetsRead++;
+                const int sendRes = avcodec_send_packet(session.codec.ctx, pkt.pkt);
+                av_packet_unref(pkt.pkt);
+                if (sendRes < 0 && sendRes != AVERROR(EAGAIN)) {
+                    continue;
+                }
+                const int recvRes = avcodec_receive_frame(session.codec.ctx, frame.frame);
+                if (recvRes == 0 && frame.frame->width > 0 && frame.frame->height > 0) {
+                    return true;
+                }
+            }
+            if (session.shouldAbort()) return false;
+            avcodec_send_packet(session.codec.ctx, nullptr);
+            return avcodec_receive_frame(session.codec.ctx, frame.frame) == 0 &&
+                   frame.frame->width > 0 && frame.frame->height > 0;
+        };
+
+        const int64_t durationUs = session.fmt.ctx->duration;
+        const int64_t startTs = (session.fmt.ctx->start_time != AV_NOPTS_VALUE) ? session.fmt.ctx->start_time : 0;
+
+        // Sample keyframes across the body of the movie/video, skipping studio logos, intros, and end credits.
+        std::vector<int64_t> targetsUs;
+        if (durationUs >= 90LL * AV_TIME_BASE) {
+            constexpr double kFracs[] = {0.14, 0.27, 0.41, 0.55, 0.69};
+            for (double f : kFracs) {
+                targetsUs.push_back(static_cast<int64_t>(static_cast<double>(durationUs) * f));
+            }
+        } else if (durationUs >= 15LL * AV_TIME_BASE) {
+            constexpr double kFracs[] = {0.18, 0.44, 0.68};
+            for (double f : kFracs) {
+                targetsUs.push_back(static_cast<int64_t>(static_cast<double>(durationUs) * f));
+            }
+        } else if (durationUs > 0) {
+            targetsUs.push_back(durationUs / 3);
+        } else {
+            targetsUs.push_back(AV_TIME_BASE);
+        }
+
+        SwsGuard sws;
+        int cSw = 0, cSh = 0, cDw = 0, cDh = 0;
+        AVPixelFormat cFmt = AV_PIX_FMT_NONE;
+        std::vector<uint8_t> rgbaScratch;
+
+        float bestScore = -1e9f;
+        int evaluated = 0;
+
+        for (const int64_t seekUs : targetsUs) {
+            if (session.shouldAbort()) break;
+            // On very heavy 4K AV1 files, return early once we have a strong scene after >= 2 samples
+            // if more than half the timeout budget has elapsed.
+            if (evaluated >= 2 && bestScore >= 58.0f) {
+                const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now() - startedAt).count();
+                if (elapsedMs >= std::min(2400, clampedTimeout / 2)) {
+                    break;
+                }
+            }
+
+            if (av_seek_frame(session.fmt.ctx, -1, startTs + seekUs, AVSEEK_FLAG_BACKWARD) < 0) {
+                continue;
+            }
+            avcodec_flush_buffers(session.codec.ctx);
+            if (!decodeOneFrame(140) || session.shouldAbort()) {
+                continue;
+            }
+
+            const int cwDeg = getClockwiseRotationDegrees(session.stream, frame.frame);
+            const AVRational sar = (frame.frame->sample_aspect_ratio.num > 0 && frame.frame->sample_aspect_ratio.den > 0)
+                    ? frame.frame->sample_aspect_ratio
+                    : session.stream->sample_aspect_ratio;
+            int scaledW = 0, scaledH = 0;
+            computeFitDims(frame.frame->width, frame.frame->height, sar, clampedDim, clampedDim, false, scaledW, scaledH);
+
+            if (!scaleFrameToRgba(frame.frame, scaledW, scaledH, sws, cSw, cSh, cFmt, cDw, cDh, rgbaScratch)) {
+                continue;
+            }
+
+            platform::RgbaBitmap candidate;
+            if (cwDeg != 0) {
+                std::vector<uint8_t> rotated;
+                int rotW = 0, rotH = 0;
+                rotateRgbaClockwise(rgbaScratch.data(), scaledW, scaledH, cwDeg, rotated, rotW, rotH);
+                candidate.width = rotW;
+                candidate.height = rotH;
+                candidate.rgba = std::move(rotated);
+            } else {
+                candidate.width = scaledW;
+                candidate.height = scaledH;
+                candidate.rgba = rgbaScratch;
+            }
+            candidate.isThumbnail = true;
+
+            const float sc = scoreVideoSceneFrame(candidate.rgba.data(), candidate.width, candidate.height);
+            evaluated++;
+            if (sc > bestScore || best.rgba.empty()) {
+                bestScore = sc;
+                best = std::move(candidate);
+            }
+        }
+
+        // Fallback to start of stream if seeking failed completely.
+        if (best.rgba.empty() && !session.shouldAbort()) {
+            av_seek_frame(session.fmt.ctx, -1, startTs, AVSEEK_FLAG_BACKWARD);
+            avcodec_flush_buffers(session.codec.ctx);
+            if (decodeOneFrame(140) && !session.shouldAbort()) {
+                const int cwDeg = getClockwiseRotationDegrees(session.stream, frame.frame);
+                const AVRational sar = (frame.frame->sample_aspect_ratio.num > 0 && frame.frame->sample_aspect_ratio.den > 0)
+                        ? frame.frame->sample_aspect_ratio
+                        : session.stream->sample_aspect_ratio;
+                int scaledW = 0, scaledH = 0;
+                computeFitDims(frame.frame->width, frame.frame->height, sar, clampedDim, clampedDim, false, scaledW, scaledH);
+                if (scaleFrameToRgba(frame.frame, scaledW, scaledH, sws, cSw, cSh, cFmt, cDw, cDh, rgbaScratch)) {
+                    if (cwDeg != 0) {
+                        std::vector<uint8_t> rotated;
+                        int rotW = 0, rotH = 0;
+                        rotateRgbaClockwise(rgbaScratch.data(), scaledW, scaledH, cwDeg, rotated, rotW, rotH);
+                        best.width = rotW;
+                        best.height = rotH;
+                        best.rgba = std::move(rotated);
+                    } else {
+                        best.width = scaledW;
+                        best.height = scaledH;
+                        best.rgba = std::move(rgbaScratch);
+                    }
+                    best.isThumbnail = true;
+                }
+            }
+        }
+        return best;
+    } catch (...) {
+        return best;
+    }
+}
+
 platform::RgbaBitmap extractVideoCoverArtRgba(
         const std::filesystem::path& videoPath,
         const int maxDim,

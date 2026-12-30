@@ -7,10 +7,12 @@
 #include <vector>
 
 enum class UiFontSize : int {
-    Small = 0,    // ~11.5 DIP (tile captions, status bar)
-    Regular = 1,  // ~13.0 DIP (tabs, breadcrumbs, command bar, nav tree)
-    Medium = 2,   // ~15.0 DIP (headers)
-    Count = 3,
+    Small = 0,        // ~11.5 DIP (tile captions, status bar)
+    Regular = 1,      // ~13.0 DIP (tabs, breadcrumbs, command bar, nav tree)
+    Medium = 2,       // ~15.0 DIP (headers)
+    RegularBold = 3,  // ~13.0 DIP bold
+    MediumBold = 4,   // ~15.5 DIP bold (TV show tile title overlays)
+    Count = 5,
 };
 
 struct UiGlyphQuad {
@@ -34,12 +36,13 @@ public:
     UiFontAtlas(const UiFontAtlas&) = delete;
     UiFontAtlas& operator=(const UiFontAtlas&) = delete;
 
-    // Initializes Cobbletext and loads the primary UI font (plus optional icon & fallback fonts) at the given DPI scale.
+    // Initializes Cobbletext and loads the primary UI font (plus optional icon, fallback, & bold fonts) at the given DPI scale.
     bool build(
             const std::filesystem::path& fontPath,
             float dpiScale,
             const std::filesystem::path& iconFontPath = {},
-            const std::vector<std::filesystem::path>& fallbackFontPaths = {});
+            const std::vector<std::filesystem::path>& fallbackFontPaths = {},
+            const std::filesystem::path& boldFontPath = {});
 
     bool isValid() const;
     bool hasIconFont() const;

@@ -658,37 +658,6 @@ std::string cleanMediaTitleString(
     return collapseSpaces(trimAscii(joined));
 }
 
-bool folderLooksLikeMediaContainer(const std::filesystem::path& dirPath, bool& outLooksLikeTvShow) {
-    outLooksLikeTvShow = false;
-    std::error_code ec;
-    int checked = 0;
-    int videoCount = 0;
-    int tvVideoCount = 0;
-    int seasonDirCount = 0;
-    for (const auto& entry : std::filesystem::directory_iterator(
-                 dirPath, std::filesystem::directory_options::skip_permission_denied, ec)) {
-        if (ec || ++checked > 28) break;
-        std::error_code itemEc;
-        if (entry.is_directory(itemEc) && !itemEc) {
-            if (parseSeasonFolderNumber(file_utils::utf8FromPath(entry.path().filename())).has_value()) {
-                seasonDirCount++;
-            }
-        } else if (entry.is_regular_file(itemEc) && !itemEc) {
-            if (file_utils::isVideoPath(entry.path())) {
-                videoCount++;
-                if (findTvEpisodeTag(file_utils::utf8FromPath(entry.path().stem())).found) {
-                    tvVideoCount++;
-                }
-            }
-        }
-    }
-    if (seasonDirCount > 0 || tvVideoCount > 0) {
-        outLooksLikeTvShow = true;
-        return true;
-    }
-    return videoCount > 0 && videoCount <= 6;
-}
-
 bool directoryHasSingleMainVideo(const std::filesystem::path& dirPath) {
     std::error_code ec;
     int checked = 0;
@@ -948,18 +917,129 @@ bool tryLoadCachedAssetForEntry(
         const ParsedMediaQuery& query,
         const MediaArtMode mode,
         platform::RgbaBitmap& out,
-        const int maxDim) {
+        const int maxDim,
+        const int targetW = kCardW,
+        const int targetH = kCardH,
+        const std::filesystem::path& sourceVideoPath = {},
+        const std::function<bool()>& isCancelled = {}) {
     if (!entry.found || !entry.isHit || entry.provider.empty() || entry.mediaId.empty()) return false;
     const std::filesystem::path dir = assetDirFor(entry.provider, entry.mediaType, entry.mediaId);
+    const std::filesystem::path posterPath = dir / "poster.png";
     if (mode == MediaArtMode::MoviePoster) {
-        return tryLoadCachedPng(dir / "poster.png", out, maxDim);
+        return tryLoadCachedPng(posterPath, out, maxDim);
     }
+
+    const int cardW = std::clamp(targetW, 32, maxDim);
+    const int cardH = std::clamp(targetH, 32, maxDim);
+    std::error_code ec;
+    const bool hasPoster = std::filesystem::is_regular_file(posterPath, ec) && !ec;
+    ec.clear();
+    const bool noPoster = std::filesystem::is_regular_file(dir / "no_poster.flag", ec) && !ec;
+
+    auto loadSceneWithOptionalCornerPoster = [&](const std::filesystem::path& scenePath) -> bool {
+        platform::RgbaBitmap sceneBmp;
+        if (!tryLoadCachedPng(scenePath, sceneBmp, maxDim)) return false;
+        if (hasPoster) {
+            platform::RgbaBitmap posterBmp;
+            if (tryLoadCachedPng(posterPath, posterBmp, maxDim)) {
+                std::vector<uint8_t> comp = composeSceneWithCornerPoster(
+                        sceneBmp.rgba.data(), sceneBmp.width, sceneBmp.height,
+                        posterBmp.rgba.data(), posterBmp.width, posterBmp.height,
+                        cardW, cardH);
+                if (!comp.empty()) {
+                    out.rgba = std::move(comp);
+                    out.width = cardW;
+                    out.height = cardH;
+                    out.isThumbnail = true;
+                    return true;
+                }
+            }
+        }
+        if (!noPoster && !hasPoster) {
+            // Scene still is cached, but show/movie poster hasn't been fetched yet;
+            // let the background worker grab poster.png once so the corner poster overlay can be applied.
+            return false;
+        }
+        std::vector<uint8_t> fitted = coverCropResizeRgba(
+                sceneBmp.rgba.data(), sceneBmp.width, sceneBmp.height, cardW, cardH);
+        if (fitted.empty()) return false;
+        out.rgba = std::move(fitted);
+        out.width = cardW;
+        out.height = cardH;
+        out.isThumbnail = true;
+        return true;
+    };
+
     if (query.kind == MediaQueryKind::TvEpisode && query.season.has_value() && query.episode.has_value()) {
-        if (tryLoadCachedPng(dir / pathFromUtf8(episodeStillFilename(*query.season, *query.episode)), out, maxDim)) {
+        const std::filesystem::path epPath = dir / pathFromUtf8(episodeStillFilename(*query.season, *query.episode));
+        std::error_code epEc;
+        if (std::filesystem::is_regular_file(epPath, epEc) && !epEc) {
+            return loadSceneWithOptionalCornerPoster(epPath);
+        }
+    }
+
+    const std::filesystem::path scenePath = dir / "scene_16x9.png";
+    ec.clear();
+    if (std::filesystem::is_regular_file(scenePath, ec) && !ec) {
+        if (loadSceneWithOptionalCornerPoster(scenePath)) {
             return true;
         }
     }
-    return tryLoadCachedPng(dir / "card_16x9.png", out, maxDim);
+
+    // For poster-only movies (e.g. Wikipedia/iTunes or TMDB without backdrop), extract and cache a
+    // clean scene frame directly from the movie video file and overlay the mini-poster in the top-left.
+    if (query.kind == MediaQueryKind::Movie && !sourceVideoPath.empty() && hasPoster) {
+        const std::filesystem::path videoScenePath = dir / "video_scene.png";
+        ec.clear();
+        if (std::filesystem::is_regular_file(videoScenePath, ec) && !ec) {
+            if (loadSceneWithOptionalCornerPoster(videoScenePath)) {
+                return true;
+            }
+        }
+        ec.clear();
+        const bool isPosterOnly =
+                entry.provider == "wiki" ||
+                entry.provider == "itunes" ||
+                (std::filesystem::is_regular_file(dir / "poster_only.flag", ec) && !ec);
+        if (isPosterOnly) {
+            platform::RgbaBitmap sceneBmp = media::extractBestVideoSceneRgba(
+                    sourceVideoPath, maxDim, /*timeoutMs=*/5500, isCancelled);
+            if (isCancelled && isCancelled()) return false;
+            if (!sceneBmp.rgba.empty() && sceneBmp.width > 0 && sceneBmp.height > 0) {
+                writePngFileAtomic(videoScenePath, sceneBmp.rgba.data(), sceneBmp.width, sceneBmp.height);
+                platform::RgbaBitmap posterBmp;
+                if (tryLoadCachedPng(posterPath, posterBmp, maxDim)) {
+                    std::vector<uint8_t> comp = composeSceneWithCornerPoster(
+                            sceneBmp.rgba.data(), sceneBmp.width, sceneBmp.height,
+                            posterBmp.rgba.data(), posterBmp.width, posterBmp.height,
+                            cardW, cardH);
+                    if (!comp.empty()) {
+                        out.rgba = std::move(comp);
+                        out.width = cardW;
+                        out.height = cardH;
+                        out.isThumbnail = true;
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+
+    platform::RgbaBitmap cardBmp;
+    if (tryLoadCachedPng(dir / "card_16x9.png", cardBmp, maxDim)) {
+        if (cardBmp.width != cardW || cardBmp.height != cardH) {
+            std::vector<uint8_t> fitted = coverCropResizeRgba(
+                    cardBmp.rgba.data(), cardBmp.width, cardBmp.height, cardW, cardH);
+            if (!fitted.empty()) {
+                cardBmp.rgba = std::move(fitted);
+                cardBmp.width = cardW;
+                cardBmp.height = cardH;
+            }
+        }
+        out = std::move(cardBmp);
+        return true;
+    }
+    return false;
 }
 
 // --- TMDB HTTP Helpers ---
@@ -1037,6 +1117,8 @@ bool fetchAndCacheTmdb(
         const ParsedMediaQuery& query,
         const MediaArtMode mode,
         const std::string& apiKey,
+        const int targetW,
+        const int targetH,
         CachedIndexEntry& indexEntry,
         platform::RgbaBitmap& outBitmap,
         const std::function<bool()>& isCancelled) {
@@ -1121,39 +1203,100 @@ bool fetchAndCacheTmdb(
 
     const std::filesystem::path dir = assetDirFor("tmdb", mediaType, mediaId);
     const std::filesystem::path cardPath = dir / "card_16x9.png";
+    const std::filesystem::path scenePath = dir / "scene_16x9.png";
     const std::filesystem::path posterPath = dir / "poster.png";
+    const int cardW = std::clamp(targetW, 32, ThumbGenerator::MAX_THUMB_DIM);
+    const int cardH = std::clamp(targetH, 32, ThumbGenerator::MAX_THUMB_DIM);
 
     // Check if the specific requested asset already exists on disk before calling /images.
-    if (tryLoadCachedAssetForEntry(indexEntry, query, mode, outBitmap, ThumbGenerator::MAX_THUMB_DIM)) {
+    if (tryLoadCachedAssetForEntry(indexEntry, query, mode, outBitmap, ThumbGenerator::MAX_THUMB_DIM, cardW, cardH)) {
         return true;
     }
 
-    // For TV episodes in Landscape mode, try fetching the official 16:9 episode still first.
+    auto ensureTmdbPosterCached = [&](const std::string& candidatePosterPath) -> platform::RgbaBitmap {
+        platform::RgbaBitmap pBmp;
+        if (tryLoadCachedPng(posterPath, pBmp, ThumbGenerator::MAX_THUMB_DIM)) {
+            return pBmp;
+        }
+        std::string pPath = candidatePosterPath;
+        if (pPath.empty()) {
+            const platform::HttpResponse detResp = tmdbGetJson("/" + mediaType + "/" + mediaId, apiKey, isCancelled);
+            JsonValue detRoot;
+            if (detResp.ok() && parseJsonBytes(detResp.body, detRoot) && detRoot.isObject()) {
+                pPath = detRoot.getString("poster_path");
+            }
+        }
+        if (!pPath.empty()) {
+            LoadedImage pImg = downloadImageUrl("https://image.tmdb.org/t/p/w500" + pPath, isCancelled);
+            if (!(isCancelled && isCancelled()) && pImg.pixels != nullptr && pImg.width > 0 && pImg.height > 0) {
+                pBmp = fitImageToMaxDim(pImg, ThumbGenerator::MAX_THUMB_DIM);
+                if (!pBmp.rgba.empty()) {
+                    writePngFileAtomic(posterPath, pBmp.rgba.data(), pBmp.width, pBmp.height);
+                    return pBmp;
+                }
+            }
+        }
+        return {};
+    };
+
+    // For TV episodes in Landscape mode, reuse or fetch the official 16:9 episode still
+    // and overlay the show's mini-poster in the top-left corner (2/3 height).
     if (mode == MediaArtMode::LandscapeCard &&
         query.kind == MediaQueryKind::TvEpisode &&
         query.season.has_value() && query.episode.has_value()) {
-        const std::string epUrl = "/tv/" + mediaId + "/season/" + std::to_string(*query.season) +
-                "/episode/" + std::to_string(*query.episode);
-        const platform::HttpResponse epResp = tmdbGetJson(epUrl, apiKey, isCancelled);
-        if (isCancelled && isCancelled()) return false;
-        JsonValue epRoot;
-        if (epResp.ok() && parseJsonBytes(epResp.body, epRoot) && epRoot.isObject()) {
-            const std::string stillPath = epRoot.getString("still_path");
-            if (!stillPath.empty()) {
-                LoadedImage still = downloadImageUrl("https://image.tmdb.org/t/p/w500" + stillPath, isCancelled);
-                if (isCancelled && isCancelled()) return false;
-                if (still.pixels != nullptr && still.width > 0 && still.height > 0) {
-                    std::vector<uint8_t> card = coverCropResizeRgba(still.pixels, still.width, still.height, kCardW, kCardH);
-                    if (!card.empty()) {
-                        writePngFileAtomic(dir / pathFromUtf8(episodeStillFilename(*query.season, *query.episode)),
-                                card.data(), kCardW, kCardH);
-                        outBitmap.rgba = std::move(card);
-                        outBitmap.width = kCardW;
-                        outBitmap.height = kCardH;
-                        outBitmap.isThumbnail = true;
-                        return true;
+        const std::filesystem::path epPath = dir / pathFromUtf8(episodeStillFilename(*query.season, *query.episode));
+        platform::RgbaBitmap stillBmp;
+        if (!tryLoadCachedPng(epPath, stillBmp, ThumbGenerator::MAX_THUMB_DIM)) {
+            const std::string epUrl = "/tv/" + mediaId + "/season/" + std::to_string(*query.season) +
+                    "/episode/" + std::to_string(*query.episode);
+            const platform::HttpResponse epResp = tmdbGetJson(epUrl, apiKey, isCancelled);
+            if (isCancelled && isCancelled()) return false;
+            JsonValue epRoot;
+            if (epResp.ok() && parseJsonBytes(epResp.body, epRoot) && epRoot.isObject()) {
+                const std::string stillPath = epRoot.getString("still_path");
+                if (!stillPath.empty()) {
+                    LoadedImage still = downloadImageUrl("https://image.tmdb.org/t/p/w500" + stillPath, isCancelled);
+                    if (isCancelled && isCancelled()) return false;
+                    if (still.pixels != nullptr && still.width > 0 && still.height > 0) {
+                        std::vector<uint8_t> rawStill = coverCropResizeRgba(
+                                still.pixels, still.width, still.height, kCardW, kCardH);
+                        if (!rawStill.empty()) {
+                            writePngFileAtomic(epPath, rawStill.data(), kCardW, kCardH);
+                            stillBmp.rgba = std::move(rawStill);
+                            stillBmp.width = kCardW;
+                            stillBmp.height = kCardH;
+                            stillBmp.isThumbnail = true;
+                        }
                     }
                 }
+            }
+        }
+        if (!stillBmp.rgba.empty()) {
+            platform::RgbaBitmap posterBmp = ensureTmdbPosterCached(fallbackPosterPath);
+            if (isCancelled && isCancelled()) return false;
+            if (!posterBmp.rgba.empty()) {
+                std::vector<uint8_t> comp = composeSceneWithCornerPoster(
+                        stillBmp.rgba.data(), stillBmp.width, stillBmp.height,
+                        posterBmp.rgba.data(), posterBmp.width, posterBmp.height,
+                        cardW, cardH);
+                if (!comp.empty()) {
+                    outBitmap.rgba = std::move(comp);
+                    outBitmap.width = cardW;
+                    outBitmap.height = cardH;
+                    outBitmap.isThumbnail = true;
+                    return true;
+                }
+            } else {
+                file_utils::writeFileAtomic(dir / "no_poster.flag", "1\n");
+            }
+            std::vector<uint8_t> fitted = coverCropResizeRgba(
+                    stillBmp.rgba.data(), stillBmp.width, stillBmp.height, cardW, cardH);
+            if (!fitted.empty()) {
+                outBitmap.rgba = std::move(fitted);
+                outBitmap.width = cardW;
+                outBitmap.height = cardH;
+                outBitmap.isThumbnail = true;
+                return true;
             }
         }
     }
@@ -1248,6 +1391,27 @@ bool fetchAndCacheTmdb(
             if (!fittedPoster.rgba.empty()) {
                 writePngFileAtomic(posterPath, fittedPoster.rgba.data(), fittedPoster.width, fittedPoster.height);
             }
+            if (bdImg.pixels != nullptr && bdImg.width > 0 && bdImg.height > 0) {
+                // Save raw scene backdrop and overlay the 2/3-height mini-poster cleanly in the top-left corner.
+                std::vector<uint8_t> rawScene = coverCropResizeRgba(bdImg.pixels, bdImg.width, bdImg.height, kCardW, kCardH);
+                if (!rawScene.empty()) {
+                    writePngFileAtomic(scenePath, rawScene.data(), kCardW, kCardH);
+                }
+                std::vector<uint8_t> comp = composeSceneWithCornerPoster(
+                        bdImg.pixels, bdImg.width, bdImg.height,
+                        posterImg.pixels, posterImg.width, posterImg.height,
+                        cardW, cardH);
+                if (!comp.empty()) {
+                    outBitmap.rgba = std::move(comp);
+                    outBitmap.width = cardW;
+                    outBitmap.height = cardH;
+                    outBitmap.isThumbnail = true;
+                    return true;
+                }
+            }
+            if (bdImg.pixels == nullptr) {
+                file_utils::writeFileAtomic(dir / "poster_only.flag", "1\n");
+            }
             cardRgba = composeLandscapeCardFromPoster(
                     bdImg.pixels, bdImg.width, bdImg.height,
                     posterImg.pixels, posterImg.width, posterImg.height,
@@ -1277,6 +1441,8 @@ bool fetchAndCacheTmdb(
 bool fetchAndCacheTvMaze(
         const ParsedMediaQuery& query,
         const MediaArtMode mode,
+        const int targetW,
+        const int targetH,
         CachedIndexEntry& indexEntry,
         platform::RgbaBitmap& outBitmap,
         const std::function<bool()>& isCancelled) {
@@ -1339,49 +1505,21 @@ bool fetchAndCacheTvMaze(
     }
 
     const std::filesystem::path dir = assetDirFor("tvmaze", "tv", showId);
-    if (tryLoadCachedAssetForEntry(indexEntry, query, mode, outBitmap, ThumbGenerator::MAX_THUMB_DIM)) {
+    const std::filesystem::path posterPath = dir / "poster.png";
+    const std::filesystem::path scenePath = dir / "scene_16x9.png";
+    const std::filesystem::path cardPath = dir / "card_16x9.png";
+    const int cardW = std::clamp(targetW, 32, ThumbGenerator::MAX_THUMB_DIM);
+    const int cardH = std::clamp(targetH, 32, ThumbGenerator::MAX_THUMB_DIM);
+
+    if (tryLoadCachedAssetForEntry(indexEntry, query, mode, outBitmap, ThumbGenerator::MAX_THUMB_DIM, cardW, cardH)) {
         return true;
     }
 
-    // For TV episodes in Landscape mode, try fetching episode still from TVmaze first.
-    if (mode == MediaArtMode::LandscapeCard &&
-        query.kind == MediaQueryKind::TvEpisode &&
-        query.season.has_value() && query.episode.has_value()) {
-        const std::string epUrl = "https://api.tvmaze.com/shows/" + showId +
-                "/episodebynumber?season=" + std::to_string(*query.season) +
-                "&number=" + std::to_string(*query.episode);
-        const platform::HttpResponse epResp = platform::httpGet(epUrl, 8000, {}, isCancelled);
-        if (isCancelled && isCancelled()) return false;
-        JsonValue epRoot;
-        if (epResp.ok() && parseJsonBytes(epResp.body, epRoot) && epRoot.isObject()) {
-            if (const JsonValue* imgObj = epRoot.get("image"); imgObj != nullptr && imgObj->isObject()) {
-                std::string stillUrl = imgObj->getString("original");
-                if (stillUrl.empty()) stillUrl = imgObj->getString("medium");
-                if (!stillUrl.empty()) {
-                    LoadedImage still = downloadImageUrl(stillUrl, isCancelled);
-                    if (isCancelled && isCancelled()) return false;
-                    if (still.pixels != nullptr && still.width > 0 && still.height > 0) {
-                        std::vector<uint8_t> card = coverCropResizeRgba(still.pixels, still.width, still.height, kCardW, kCardH);
-                        if (!card.empty()) {
-                            writePngFileAtomic(dir / pathFromUtf8(episodeStillFilename(*query.season, *query.episode)),
-                                    card.data(), kCardW, kCardH);
-                            outBitmap.rgba = std::move(card);
-                            outBitmap.width = kCardW;
-                            outBitmap.height = kCardH;
-                            outBitmap.isThumbnail = true;
-                            return true;
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // If we reused an existing index entry without image URLs, query /shows/{id}/images.
-    if (posterUrl.empty() && bgUrl.empty()) {
+    auto fetchTvMazeShowImageUrlsIfNeeded = [&]() {
+        if (!posterUrl.empty() || !bgUrl.empty()) return;
         const platform::HttpResponse imgResp = platform::httpGet(
                 "https://api.tvmaze.com/shows/" + showId + "/images", 8000, {}, isCancelled);
-        if (isCancelled && isCancelled()) return false;
+        if (isCancelled && isCancelled()) return;
         JsonValue imgs;
         if (imgResp.ok() && parseJsonBytes(imgResp.body, imgs) && imgs.isArray()) {
             for (const JsonValue& it : imgs.arrVal) {
@@ -1396,25 +1534,114 @@ bool fetchAndCacheTvMaze(
                 else if (type == "poster" && posterUrl.empty()) posterUrl = u;
             }
         }
-    }
-
-    const std::filesystem::path posterPath = dir / "poster.png";
-    const std::filesystem::path cardPath = dir / "card_16x9.png";
-
-    LoadedImage posterImg;
-    if (!posterUrl.empty()) {
-        posterImg = downloadImageUrl(posterUrl, isCancelled);
-        if (isCancelled && isCancelled()) return false;
-        if (posterImg.pixels != nullptr && posterImg.width > 0 && posterImg.height > 0) {
-            platform::RgbaBitmap fitted = fitImageToMaxDim(posterImg, ThumbGenerator::MAX_THUMB_DIM);
-            if (!fitted.rgba.empty()) {
-                writePngFileAtomic(posterPath, fitted.rgba.data(), fitted.width, fitted.height);
-                if (mode == MediaArtMode::MoviePoster) {
-                    outBitmap = std::move(fitted);
-                    return true;
+        if (posterUrl.empty()) {
+            const platform::HttpResponse showResp = platform::httpGet(
+                    "https://api.tvmaze.com/shows/" + showId, 8000, {}, isCancelled);
+            JsonValue showRoot;
+            if (showResp.ok() && parseJsonBytes(showResp.body, showRoot) && showRoot.isObject()) {
+                if (const JsonValue* imgObj = showRoot.get("image"); imgObj != nullptr && imgObj->isObject()) {
+                    posterUrl = imgObj->getString("original");
+                    if (posterUrl.empty()) posterUrl = imgObj->getString("medium");
                 }
             }
         }
+    };
+
+    auto ensureTvMazePosterCached = [&]() -> platform::RgbaBitmap {
+        platform::RgbaBitmap pBmp;
+        if (tryLoadCachedPng(posterPath, pBmp, ThumbGenerator::MAX_THUMB_DIM)) {
+            return pBmp;
+        }
+        fetchTvMazeShowImageUrlsIfNeeded();
+        if (isCancelled && isCancelled()) return {};
+        if (!posterUrl.empty()) {
+            LoadedImage pImg = downloadImageUrl(posterUrl, isCancelled);
+            if (!(isCancelled && isCancelled()) && pImg.pixels != nullptr && pImg.width > 0 && pImg.height > 0) {
+                pBmp = fitImageToMaxDim(pImg, ThumbGenerator::MAX_THUMB_DIM);
+                if (!pBmp.rgba.empty()) {
+                    writePngFileAtomic(posterPath, pBmp.rgba.data(), pBmp.width, pBmp.height);
+                    return pBmp;
+                }
+            }
+        }
+        return {};
+    };
+
+    // For TV episodes in Landscape mode, reuse or fetch the episode still and overlay
+    // the show's mini-poster cleanly in the top-left corner (2/3 height).
+    if (mode == MediaArtMode::LandscapeCard &&
+        query.kind == MediaQueryKind::TvEpisode &&
+        query.season.has_value() && query.episode.has_value()) {
+        const std::filesystem::path epPath = dir / pathFromUtf8(episodeStillFilename(*query.season, *query.episode));
+        platform::RgbaBitmap stillBmp;
+        if (!tryLoadCachedPng(epPath, stillBmp, ThumbGenerator::MAX_THUMB_DIM)) {
+            const std::string epUrl = "https://api.tvmaze.com/shows/" + showId +
+                    "/episodebynumber?season=" + std::to_string(*query.season) +
+                    "&number=" + std::to_string(*query.episode);
+            const platform::HttpResponse epResp = platform::httpGet(epUrl, 8000, {}, isCancelled);
+            if (isCancelled && isCancelled()) return false;
+            JsonValue epRoot;
+            if (epResp.ok() && parseJsonBytes(epResp.body, epRoot) && epRoot.isObject()) {
+                if (const JsonValue* imgObj = epRoot.get("image"); imgObj != nullptr && imgObj->isObject()) {
+                    std::string stillUrl = imgObj->getString("original");
+                    if (stillUrl.empty()) stillUrl = imgObj->getString("medium");
+                    if (!stillUrl.empty()) {
+                        LoadedImage still = downloadImageUrl(stillUrl, isCancelled);
+                        if (isCancelled && isCancelled()) return false;
+                        if (still.pixels != nullptr && still.width > 0 && still.height > 0) {
+                            std::vector<uint8_t> rawStill = coverCropResizeRgba(
+                                    still.pixels, still.width, still.height, kCardW, kCardH);
+                            if (!rawStill.empty()) {
+                                writePngFileAtomic(epPath, rawStill.data(), kCardW, kCardH);
+                                stillBmp.rgba = std::move(rawStill);
+                                stillBmp.width = kCardW;
+                                stillBmp.height = kCardH;
+                                stillBmp.isThumbnail = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (!stillBmp.rgba.empty()) {
+            platform::RgbaBitmap posterBmp = ensureTvMazePosterCached();
+            if (isCancelled && isCancelled()) return false;
+            if (!posterBmp.rgba.empty()) {
+                std::vector<uint8_t> comp = composeSceneWithCornerPoster(
+                        stillBmp.rgba.data(), stillBmp.width, stillBmp.height,
+                        posterBmp.rgba.data(), posterBmp.width, posterBmp.height,
+                        cardW, cardH);
+                if (!comp.empty()) {
+                    outBitmap.rgba = std::move(comp);
+                    outBitmap.width = cardW;
+                    outBitmap.height = cardH;
+                    outBitmap.isThumbnail = true;
+                    return true;
+                }
+            } else {
+                file_utils::writeFileAtomic(dir / "no_poster.flag", "1\n");
+            }
+            std::vector<uint8_t> fitted = coverCropResizeRgba(
+                    stillBmp.rgba.data(), stillBmp.width, stillBmp.height, cardW, cardH);
+            if (!fitted.empty()) {
+                outBitmap.rgba = std::move(fitted);
+                outBitmap.width = cardW;
+                outBitmap.height = cardH;
+                outBitmap.isThumbnail = true;
+                return true;
+            }
+        }
+    }
+
+    // Ensure poster is cached for MoviePoster mode or show-level card fallback.
+    fetchTvMazeShowImageUrlsIfNeeded();
+    if (isCancelled && isCancelled()) return false;
+
+    platform::RgbaBitmap posterBmp = ensureTvMazePosterCached();
+    if (isCancelled && isCancelled()) return false;
+    if (mode == MediaArtMode::MoviePoster && !posterBmp.rgba.empty()) {
+        outBitmap = std::move(posterBmp);
+        return true;
     }
 
     if (mode == MediaArtMode::LandscapeCard) {
@@ -1423,20 +1650,40 @@ bool fetchAndCacheTvMaze(
             bgImg = downloadImageUrl(bgUrl, isCancelled);
             if (isCancelled && isCancelled()) return false;
         }
+        if (bgImg.pixels != nullptr && bgImg.width > 0 && bgImg.height > 0 && !posterBmp.rgba.empty()) {
+            std::vector<uint8_t> rawScene = coverCropResizeRgba(bgImg.pixels, bgImg.width, bgImg.height, kCardW, kCardH);
+            if (!rawScene.empty()) {
+                writePngFileAtomic(scenePath, rawScene.data(), kCardW, kCardH);
+            }
+            std::vector<uint8_t> comp = composeSceneWithCornerPoster(
+                    bgImg.pixels, bgImg.width, bgImg.height,
+                    posterBmp.rgba.data(), posterBmp.width, posterBmp.height,
+                    cardW, cardH);
+            if (!comp.empty()) {
+                outBitmap.rgba = std::move(comp);
+                outBitmap.width = cardW;
+                outBitmap.height = cardH;
+                outBitmap.isThumbnail = true;
+                return true;
+            }
+        }
         std::vector<uint8_t> card;
-        if (posterImg.pixels != nullptr && posterImg.width > 0 && posterImg.height > 0) {
+        if (!posterBmp.rgba.empty()) {
             card = composeLandscapeCardFromPoster(
                     bgImg.pixels, bgImg.width, bgImg.height,
-                    posterImg.pixels, posterImg.width, posterImg.height,
+                    posterBmp.rgba.data(), posterBmp.width, posterBmp.height,
                     kCardW, kCardH);
         } else if (bgImg.pixels != nullptr && bgImg.width > 0 && bgImg.height > 0) {
             card = coverCropResizeRgba(bgImg.pixels, bgImg.width, bgImg.height, kCardW, kCardH);
         }
         if (!card.empty()) {
             writePngFileAtomic(cardPath, card.data(), kCardW, kCardH);
+            if (cardW != kCardW || cardH != kCardH) {
+                card = coverCropResizeRgba(card.data(), kCardW, kCardH, cardW, cardH);
+            }
             outBitmap.rgba = std::move(card);
-            outBitmap.width = kCardW;
-            outBitmap.height = kCardH;
+            outBitmap.width = cardW;
+            outBitmap.height = cardH;
             outBitmap.isThumbnail = true;
             return true;
         }
@@ -1459,11 +1706,16 @@ bool savePosterAndCardFromImage(
         const LoadedImage& posterImg,
         const std::filesystem::path& dir,
         const MediaArtMode mode,
-        platform::RgbaBitmap& outBitmap) {
+        platform::RgbaBitmap& outBitmap,
+        const std::filesystem::path& sourceVideoPath = {},
+        const int targetW = kCardW,
+        const int targetH = kCardH,
+        const std::function<bool()>& isCancelled = {}) {
     if (posterImg.pixels == nullptr || posterImg.width < 80 || posterImg.height < 80) return false;
     platform::RgbaBitmap fittedPoster = fitImageToMaxDim(posterImg, ThumbGenerator::MAX_THUMB_DIM);
     if (fittedPoster.rgba.empty()) return false;
     writePngFileAtomic(dir / "poster.png", fittedPoster.rgba.data(), fittedPoster.width, fittedPoster.height);
+    file_utils::writeFileAtomic(dir / "poster_only.flag", "1\n");
 
     std::vector<uint8_t> card = composeLandscapeCardFromPoster(
             nullptr, 0, 0, posterImg.pixels, posterImg.width, posterImg.height, kCardW, kCardH);
@@ -1475,6 +1727,29 @@ bool savePosterAndCardFromImage(
         outBitmap = std::move(fittedPoster);
         return true;
     }
+
+    // Prefer an actual scored scene frame from the movie file + top-left mini-poster when available.
+    if (!sourceVideoPath.empty()) {
+        const int cardW = std::clamp(targetW, 32, ThumbGenerator::MAX_THUMB_DIM);
+        const int cardH = std::clamp(targetH, 32, ThumbGenerator::MAX_THUMB_DIM);
+        platform::RgbaBitmap sceneBmp = media::extractBestVideoSceneRgba(
+                sourceVideoPath, ThumbGenerator::MAX_THUMB_DIM, /*timeoutMs=*/5500, isCancelled);
+        if (!(isCancelled && isCancelled()) && !sceneBmp.rgba.empty() && sceneBmp.width > 0 && sceneBmp.height > 0) {
+            writePngFileAtomic(dir / "video_scene.png", sceneBmp.rgba.data(), sceneBmp.width, sceneBmp.height);
+            std::vector<uint8_t> comp = composeSceneWithCornerPoster(
+                    sceneBmp.rgba.data(), sceneBmp.width, sceneBmp.height,
+                    fittedPoster.rgba.data(), fittedPoster.width, fittedPoster.height,
+                    cardW, cardH);
+            if (!comp.empty()) {
+                outBitmap.rgba = std::move(comp);
+                outBitmap.width = cardW;
+                outBitmap.height = cardH;
+                outBitmap.isThumbnail = true;
+                return true;
+            }
+        }
+    }
+
     if (!card.empty()) {
         outBitmap.rgba = std::move(card);
         outBitmap.width = kCardW;
@@ -1492,7 +1767,10 @@ bool fetchAndCacheItunesMovie(
         CachedIndexEntry& indexEntry,
         platform::RgbaBitmap& outBitmap,
         const std::function<bool()>& isCancelled,
-        bool& outGotServerResponse) {
+        bool& outGotServerResponse,
+        const std::filesystem::path& sourceVideoPath = {},
+        const int targetW = kCardW,
+        const int targetH = kCardH) {
     if (query.kind != MediaQueryKind::Movie) return false;
 
     const std::string searchUrl =
@@ -1572,7 +1850,9 @@ bool fetchAndCacheItunesMovie(
 
     const std::string idStr = std::to_string(trackId);
     const std::filesystem::path dir = assetDirFor("itunes", "movie", idStr);
-    if (!savePosterAndCardFromImage(posterImg, dir, mode, outBitmap)) return false;
+    if (!savePosterAndCardFromImage(posterImg, dir, mode, outBitmap, sourceVideoPath, targetW, targetH, isCancelled)) {
+        return false;
+    }
 
     indexEntry.found = true;
     indexEntry.isHit = true;
@@ -1592,7 +1872,10 @@ bool fetchAndCacheWikipediaMovie(
         CachedIndexEntry& indexEntry,
         platform::RgbaBitmap& outBitmap,
         const std::function<bool()>& isCancelled,
-        bool& outGotServerResponse) {
+        bool& outGotServerResponse,
+        const std::filesystem::path& sourceVideoPath = {},
+        const int targetW = kCardW,
+        const int targetH = kCardH) {
     if (query.kind != MediaQueryKind::Movie) return false;
 
     std::vector<std::string> candidateTitles;
@@ -1668,7 +1951,9 @@ bool fetchAndCacheWikipediaMovie(
 
         const std::string idStr = hexHash64(query.cacheKey);
         const std::filesystem::path dir = assetDirFor("wiki", "movie", idStr);
-        if (!savePosterAndCardFromImage(posterImg, dir, mode, outBitmap)) continue;
+        if (!savePosterAndCardFromImage(posterImg, dir, mode, outBitmap, sourceVideoPath, targetW, targetH, isCancelled)) {
+            continue;
+        }
 
         indexEntry.found = true;
         indexEntry.isHit = true;
@@ -1712,63 +1997,233 @@ std::filesystem::path mediaCacheRootDir() {
     return platform::epsydoHomeDir() / "media";
 }
 
-ParsedMediaQuery parseMediaTitle(const std::filesystem::path& path, const bool isDirectory) {
-    ParsedMediaQuery out;
-    if (path.empty()) return out;
+std::string formatDisplayTitle(const std::string& rawTitle) {
+    const std::string trimmed = trimAscii(rawTitle);
+    if (trimmed.empty()) return {};
 
-    const std::string rawName = isDirectory
-            ? file_utils::utf8FromPath(path.filename())
-            : file_utils::utf8FromPath(path.stem());
-    if (rawName.empty()) return out;
+    // Determine whether the entire input is uniform case (all lower or all upper ASCII letters).
+    bool hasLower = false;
+    bool hasUpper = false;
+    for (const unsigned char ch : trimmed) {
+        if (ch >= 'a' && ch <= 'z') hasLower = true;
+        else if (ch >= 'A' && ch <= 'Z') hasUpper = true;
+    }
+    const bool hasMixedCase = hasLower && hasUpper;
 
-    const std::string lowerRaw = toLowerAscii(trimAscii(rawName));
+    auto isMinorWord = [](const std::string& w) {
+        static const char* const kMinor[] = {
+            "a", "an", "and", "as", "at", "but", "by", "for", "from",
+            "in", "into", "nor", "of", "off", "on", "onto", "or", "out",
+            "over", "per", "the", "to", "up", "via", "vs", "with",
+        };
+        for (const char* m : kMinor) {
+            if (w == m) return true;
+        }
+        return false;
+    };
 
-    if (isDirectory) {
-        if (isIgnoredFolderName(lowerRaw)) return out;
+    auto isKnownAcronym = [](const std::string& w) {
+        static const char* const kAcronyms[] = {
+            "csi", "fbi", "ncis", "cia", "nsa", "nypd", "lapd", "swat",
+            "usa", "uk", "nyc", "ufc", "wwe", "nfl", "nba", "mlb", "nhl",
+            "snl", "bbc", "hbo", "mtv", "tv", "dc", "fx",
+            "ii", "iii", "iv", "vi", "vii", "viii", "ix", "xi", "xii",
+        };
+        for (const char* a : kAcronyms) {
+            if (w == a) return true;
+        }
+        return false;
+    };
 
-        // Handle "Show Name/Season 1" folders by inheriting the parent show name.
-        if (const auto seasonNum = parseSeasonFolderNumber(rawName); seasonNum.has_value()) {
-            const std::filesystem::path parent = path.parent_path();
-            const std::string parentName = file_utils::utf8FromPath(parent.filename());
-            if (!parentName.empty() && !isIgnoredFolderName(toLowerAscii(trimAscii(parentName)))) {
-                std::optional<int> parentYear;
-                bool dummyMarker = false;
-                const std::string showTitle = cleanMediaTitleString(parentName, parentYear, dummyMarker);
-                if (showTitle.size() >= 2 && !isNonMovieStem(toLowerAscii(showTitle))) {
-                    out.kind = MediaQueryKind::TvShow;
-                    out.title = showTitle;
-                    out.year = parentYear;
-                    out.season = seasonNum;
-                    out.cacheKey = "tv|" + toLowerAscii(showTitle);
-                    return out;
-                }
+    // Split on ASCII whitespace into tokens.
+    std::vector<std::string> tokens;
+    size_t pos = 0;
+    while (pos < trimmed.size()) {
+        while (pos < trimmed.size() && std::isspace(static_cast<unsigned char>(trimmed[pos]))) pos++;
+        if (pos >= trimmed.size()) break;
+        const size_t start = pos;
+        while (pos < trimmed.size() && !std::isspace(static_cast<unsigned char>(trimmed[pos]))) pos++;
+        tokens.push_back(trimmed.substr(start, pos - start));
+    }
+    if (tokens.empty()) return {};
+
+    auto formatSegment = [&](const std::string& seg, const bool forceCap) -> std::string {
+        if (seg.empty()) return seg;
+
+        // Analyze ASCII letters inside this segment.
+        size_t firstLetter = std::string::npos;
+        size_t letterCount = 0;
+        bool segAllUpper = true;
+        bool hasInternalUpper = false;
+        std::string alphaCore;
+        for (size_t i = 0; i < seg.size(); i++) {
+            const unsigned char ch = static_cast<unsigned char>(seg[i]);
+            if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')) {
+                if (firstLetter == std::string::npos) firstLetter = i;
+                else if (ch >= 'A' && ch <= 'Z') hasInternalUpper = true;
+                if (ch >= 'a' && ch <= 'z') segAllUpper = false;
+                letterCount++;
+                alphaCore.push_back(static_cast<char>(std::tolower(ch)));
+            }
+        }
+        if (letterCount == 0) return seg;
+
+        // Preserve deliberate mixed-case names (e.g. "VisionQuest", "iCarly", "S.H.I.E.L.D.")
+        // or short all-caps acronyms (e.g. "LA", "NYC", "CSI") when the overall string is mixed-case.
+        if (hasMixedCase) {
+            if (hasInternalUpper && !segAllUpper) return seg;
+            if (segAllUpper && letterCount >= 2 && letterCount <= 4) return seg;
+        }
+
+        if (isKnownAcronym(alphaCore)) {
+            std::string out = seg;
+            for (char& c : out) {
+                if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
             }
             return out;
         }
 
-        std::optional<int> year;
-        bool hasExplicitMarker = false;
-        const std::string cleaned = cleanMediaTitleString(rawName, year, hasExplicitMarker);
-        if (cleaned.size() < 2 || isNonMovieStem(toLowerAscii(cleaned))) return out;
+        if (!forceCap && isMinorWord(alphaCore)) {
+            std::string out = seg;
+            for (char& c : out) {
+                if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+            }
+            return out;
+        }
 
-        // Only treat folders as media items if they look like a media release folder or actually contain videos/seasons.
-        bool looksLikeTv = false;
-        const bool containsMedia = folderLooksLikeMediaContainer(path, looksLikeTv);
-        if (!containsMedia && !hasExplicitMarker) return out;
-
-        out.kind = looksLikeTv ? MediaQueryKind::TvShow : MediaQueryKind::Movie;
-        out.title = cleaned;
-        out.year = year;
-        if (out.kind == MediaQueryKind::TvShow) {
-            out.cacheKey = "tv|" + toLowerAscii(cleaned);
-        } else {
-            out.cacheKey = "movie|" + toLowerAscii(cleaned) + (year.has_value() ? ("|" + std::to_string(*year)) : "");
+        // Standard Title Case: capitalize the first ASCII letter, lowercase remaining ASCII letters
+        // (keeps apostrophe contractions/possessives like "Don't" and "Marvel's" natural).
+        std::string out = seg;
+        for (size_t i = 0; i < out.size(); i++) {
+            char& c = out[i];
+            if (i == firstLetter) {
+                if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+            } else if (c >= 'A' && c <= 'Z') {
+                c = static_cast<char>(c - 'A' + 'a');
+            }
         }
         return out;
+    };
+
+    std::string result;
+    result.reserve(trimmed.size());
+    bool afterSubtitlePunct = false;
+
+    for (size_t ti = 0; ti < tokens.size(); ti++) {
+        if (ti > 0) result.push_back(' ');
+        const std::string& tok = tokens[ti];
+        const bool isFirstOrLast = (ti == 0 || ti + 1 == tokens.size());
+
+        // Split hyphenated compounds (e.g. "spider-man" -> "Spider-Man", "x-files" -> "X-Files").
+        if (tok.find('-') != std::string::npos && tok.size() > 1) {
+            size_t segStart = 0;
+            bool firstSeg = true;
+            while (segStart <= tok.size()) {
+                const size_t dash = tok.find('-', segStart);
+                const std::string seg = (dash == std::string::npos)
+                        ? tok.substr(segStart)
+                        : tok.substr(segStart, dash - segStart);
+                if (!firstSeg) result.push_back('-');
+                result += formatSegment(seg, true);
+                firstSeg = false;
+                if (dash == std::string::npos) break;
+                segStart = dash + 1;
+            }
+        } else {
+            result += formatSegment(tok, isFirstOrLast || afterSubtitlePunct);
+        }
+
+        const char back = tok.back();
+        afterSubtitlePunct = (back == ':' || back == '-' || back == '/' || back == '!' || back == '?');
     }
 
-    // Video file parsing.
+    return result;
+}
+
+std::string cleanServiceTitleForDisplay(const std::string& rawTitle) {
+    std::string out = trimAscii(rawTitle);
+    // Strip trailing disambiguation parens from Wikipedia / iTunes (e.g. " (2026 film)",
+    // " (film)", " (2025 documentary)", " (TV series)", " (miniseries)", " (1999)").
+    while (out.size() > 4 && out.back() == ')') {
+        const size_t open = out.rfind(" (");
+        if (open == std::string::npos || open == 0) break;
+        const std::string inside = toLowerAscii(trimAscii(out.substr(open + 2, out.size() - open - 3)));
+        const bool isYearOnly = (inside.size() == 4 && isDigitsOnly(inside) && isValidReleaseYear(std::atoi(inside.c_str())));
+        const bool isMediaDisambig =
+                inside == "film" ||
+                inside == "movie" ||
+                inside == "documentary" ||
+                inside == "tv series" ||
+                inside == "television series" ||
+                inside == "miniseries" ||
+                inside == "tv miniseries" ||
+                inside == "animated series" ||
+                (inside.size() >= 6 && isDigitsOnly(inside.substr(0, 4)) && inside[4] == ' ' &&
+                 (inside.find("film", 5) != std::string::npos ||
+                  inside.find("movie", 5) != std::string::npos ||
+                  inside.find("documentary", 5) != std::string::npos ||
+                  inside.find("series", 5) != std::string::npos));
+        if (!isYearOnly && !isMediaDisambig) break;
+        out = trimAscii(out.substr(0, open));
+    }
+    return out;
+}
+
+std::optional<std::string> tryReadCachedMediaTitle(const std::string& cacheKey) {
+    if (cacheKey.empty()) return std::nullopt;
+    const CachedIndexEntry entry = readIndexEntry(cacheKey);
+    if (entry.found && entry.isHit && !entry.title.empty()) {
+        const std::string cleaned = cleanServiceTitleForDisplay(entry.title);
+        if (!cleaned.empty()) return cleaned;
+    }
+    return std::nullopt;
+}
+
+std::optional<MediaOverlayInfo> resolveMediaOverlayInfo(
+        const std::filesystem::path& path,
+        const bool isDirectory,
+        const bool checkDiskCache) {
+    if (isDirectory) return std::nullopt;
+    const ParsedMediaQuery query = parseMediaTitle(path, false);
+    if (!query.valid()) return std::nullopt;
+    if (query.kind != MediaQueryKind::TvEpisode && query.kind != MediaQueryKind::Movie) {
+        return std::nullopt;
+    }
+
+    std::optional<std::string> officialTitle;
+    if (checkDiskCache) {
+        officialTitle = tryReadCachedMediaTitle(query.cacheKey);
+    }
+
+    // For movies, require either an explicit release year in the filename or a confirmed cached
+    // movie match so random personal/AI clips (e.g. "my_render.mp4") never get fake movie overlays.
+    if (query.kind == MediaQueryKind::Movie && !query.year.has_value() && !officialTitle.has_value()) {
+        return std::nullopt;
+    }
+
+    MediaOverlayInfo info;
+    info.kind = query.kind;
+    info.cacheKey = query.cacheKey;
+    info.year = query.year;
+    info.season = query.season;
+    info.episode = query.episode;
+    info.title = officialTitle.has_value() ? *officialTitle : formatDisplayTitle(query.title);
+    if (info.title.empty()) return std::nullopt;
+    return info;
+}
+
+ParsedMediaQuery parseMediaTitle(const std::filesystem::path& path, const bool isDirectory) {
+    ParsedMediaQuery out;
+    if (path.empty() || isDirectory) return out;
+
+    // Only video files (with a video extension) get media-art lookup; folders always keep
+    // the normal folder thumbnail look.
     if (!file_utils::isVideoPath(path)) return out;
+
+    const std::string rawName = file_utils::utf8FromPath(path.stem());
+    if (rawName.empty()) return out;
+
+    const std::string lowerRaw = toLowerAscii(trimAscii(rawName));
 
     // 1. Check for TV episode tag (S01E02 / 1x02) in filename.
     const TvEpisodeMatch epMatch = findTvEpisodeTag(rawName);
@@ -2065,6 +2520,77 @@ std::vector<uint8_t> composeLandscapeCardFromPoster(
     return canvas;
 }
 
+std::vector<uint8_t> composeSceneWithCornerPoster(
+        const uint8_t* sceneRgba, const int sceneW, const int sceneH,
+        const uint8_t* posterRgba, const int posterW, const int posterH,
+        const int outW, const int outH) {
+    if (sceneRgba == nullptr || sceneW <= 0 || sceneH <= 0 || outW <= 0 || outH <= 0) {
+        return {};
+    }
+    std::vector<uint8_t> canvas = coverCropResizeRgba(sceneRgba, sceneW, sceneH, outW, outH);
+    if (canvas.empty() || posterRgba == nullptr || posterW <= 0 || posterH <= 0) {
+        return canvas;
+    }
+
+    // Mini-poster sits in the top-left corner at 2/3 of the thumbnail height.
+    const int margin = std::clamp(outH / 22, 6, 14);
+    const int dstH = std::clamp((outH * 2) / 3, 24, std::max(24, outH - margin * 2));
+    const float srcAr = static_cast<float>(posterW) / static_cast<float>(posterH);
+    const float clampedAr = std::clamp(srcAr, 0.50f, 0.80f);
+    const int maxW = std::max(16, (outW * 42) / 100);
+    const int dstW = std::clamp(static_cast<int>(std::lround(static_cast<float>(dstH) * clampedAr)), 16, maxW);
+
+    const std::vector<uint8_t> mini = coverCropResizeRgba(posterRgba, posterW, posterH, dstW, dstH);
+    if (mini.empty()) return canvas;
+
+    const int ox = margin;
+    const int oy = margin;
+
+    // 1. Soft drop shadow behind the sharp rectangular top-left mini-poster.
+    constexpr int kShadowSpread = 10;
+    const int sy0 = std::max(0, oy - kShadowSpread);
+    const int sy1 = std::min(outH, oy + dstH + kShadowSpread + 4);
+    const int sx0 = std::max(0, ox - kShadowSpread);
+    const int sx1 = std::min(outW, ox + dstW + kShadowSpread + 3);
+    for (int y = sy0; y < sy1; y++) {
+        for (int x = sx0; x < sx1; x++) {
+            const int sx = x - 2;
+            const int sy = y - 3;
+            const int dx = (sx < ox) ? (ox - sx) : ((sx >= ox + dstW) ? (sx - (ox + dstW - 1)) : 0);
+            const int dy = (sy < oy) ? (oy - sy) : ((sy >= oy + dstH) ? (sy - (oy + dstH - 1)) : 0);
+            if (dx == 0 && dy == 0) continue;
+            const float dist = std::hypot(static_cast<float>(dx), static_cast<float>(dy));
+            if (dist >= static_cast<float>(kShadowSpread)) continue;
+            const float t = 1.0f - (dist / static_cast<float>(kShadowSpread));
+            const float sa = t * t * 0.64f;
+            const size_t o = (static_cast<size_t>(y) * static_cast<size_t>(outW) + static_cast<size_t>(x)) * 4u;
+            const float inv = 1.0f - sa;
+            canvas[o + 0] = static_cast<uint8_t>(std::lround(canvas[o + 0] * inv));
+            canvas[o + 1] = static_cast<uint8_t>(std::lround(canvas[o + 1] * inv));
+            canvas[o + 2] = static_cast<uint8_t>(std::lround(canvas[o + 2] * inv));
+        }
+    }
+
+    // 2. Blit crisp rectangular mini-poster directly (no rounded corners, no border line).
+    for (int y = 0; y < dstH; y++) {
+        const int dy = oy + y;
+        if (dy < 0 || dy >= outH) continue;
+        const size_t sRow = static_cast<size_t>(y) * static_cast<size_t>(dstW) * 4u;
+        const size_t dRow = static_cast<size_t>(dy) * static_cast<size_t>(outW) * 4u;
+        for (int x = 0; x < dstW; x++) {
+            const int dx = ox + x;
+            if (dx < 0 || dx >= outW) continue;
+            const size_t so = sRow + static_cast<size_t>(x) * 4u;
+            const size_t doff = dRow + static_cast<size_t>(dx) * 4u;
+            canvas[doff + 0] = mini[so + 0];
+            canvas[doff + 1] = mini[so + 1];
+            canvas[doff + 2] = mini[so + 2];
+            canvas[doff + 3] = 255;
+        }
+    }
+    return canvas;
+}
+
 // Computes exact thumbnail dimensions inside maxDim matching targetAr (e.g. the video's true aspect ratio).
 void computeDimsForAspect(const float targetAr, const int maxDim, int& outW, int& outH) {
     const float ar = (targetAr > 0.2f && targetAr < 5.0f) ? targetAr : (16.0f / 9.0f);
@@ -2160,7 +2686,19 @@ platform::RgbaBitmap tryLoadLocalSidecarOrEmbeddedArt(
         if (!sidecarLand.empty()) {
             LoadedImage img = decodeImageFile(sidecarLand, false);
             if (img.pixels != nullptr && img.width > 0 && img.height > 0) {
-                std::vector<uint8_t> card = coverCropResizeRgba(img.pixels, img.width, img.height, cardW, cardH);
+                std::vector<uint8_t> card;
+                if (!sidecarPoster.empty() && !videoIsNonWide) {
+                    LoadedImage pImg = decodeImageFile(sidecarPoster, false);
+                    if (pImg.pixels != nullptr && pImg.width > 0 && pImg.height > 0) {
+                        card = composeSceneWithCornerPoster(
+                                img.pixels, img.width, img.height,
+                                pImg.pixels, pImg.width, pImg.height,
+                                cardW, cardH);
+                    }
+                }
+                if (card.empty()) {
+                    card = coverCropResizeRgba(img.pixels, img.width, img.height, cardW, cardH);
+                }
                 if (!card.empty()) {
                     out.rgba = std::move(card);
                     out.width = cardW;
@@ -2242,7 +2780,8 @@ platform::RgbaBitmap tryLoadLocalOrCachedMediaArt(
         const std::function<bool()>& isCancelled,
         bool* outIsMoviePoster) {
     if (outIsMoviePoster != nullptr) *outIsMoviePoster = false;
-    const bool isVideo = !isDirectory && file_utils::isVideoPath(path);
+    if (isDirectory || !file_utils::isVideoPath(path)) return {};
+    const bool isVideo = true;
     const float videoAr = isVideo ? media::probeVideoDisplayAspect(path, /*timeoutMs=*/1000, isCancelled) : 0.0f;
     if (isCancelled && isCancelled()) return {};
 
@@ -2258,12 +2797,16 @@ platform::RgbaBitmap tryLoadLocalOrCachedMediaArt(
     // 3. Check already-downloaded disk cache under ~/.epsydo/media/ (zero network).
     const ParsedMediaQuery query = parseMediaTitle(path, isDirectory);
     if (query.valid()) {
+        int cardW = kCardW;
+        int cardH = kCardH;
+        if (isVideo && videoAr > 0.2f) {
+            computeDimsForAspect(videoAr, maxDim, cardW, cardH);
+        }
         const CachedIndexEntry entry = readIndexEntry(query.cacheKey);
-        if (tryLoadCachedAssetForEntry(entry, query, mode, out, maxDim)) {
+        const std::filesystem::path srcVideo = isVideo ? path : std::filesystem::path{};
+        if (tryLoadCachedAssetForEntry(entry, query, mode, out, maxDim, cardW, cardH, srcVideo, isCancelled)) {
             if (mode == MediaArtMode::MoviePoster) {
                 if (outIsMoviePoster != nullptr) *outIsMoviePoster = true;
-            } else if (isVideo && videoAr > 0.2f) {
-                fitBitmapToTargetAspect(out, videoAr, maxDim);
             }
             return out;
         }
@@ -2439,8 +2982,13 @@ platform::RgbaBitmap MediaArtService::fetchOrLoadOnlineArt(
         const ParsedMediaQuery& query,
         const MediaArtMode mode,
         const std::string& tmdbKey,
-        const std::function<bool()>& isCancelled) {
+        const int targetW,
+        const int targetH,
+        const std::function<bool()>& isCancelled,
+        std::string* outOfficialTitle,
+        const std::filesystem::path& sourceVideoPath) {
     platform::RgbaBitmap result;
+    if (outOfficialTitle != nullptr) outOfficialTitle->clear();
     if (!query.valid() || (isCancelled && isCancelled())) return result;
 
     // Deduplicate concurrent lookups for the exact same show/movie across threads.
@@ -2477,8 +3025,16 @@ platform::RgbaBitmap MediaArtService::fetchOrLoadOnlineArt(
         }
     } guard{queryMutex_, queryCv_, inFlightQueries_, dedupKey};
 
+    auto publishTitle = [&](const CachedIndexEntry& entry) {
+        if (outOfficialTitle != nullptr && entry.isHit && !entry.title.empty()) {
+            *outOfficialTitle = cleanServiceTitleForDisplay(entry.title);
+        }
+    };
+
     CachedIndexEntry indexEntry = readIndexEntry(query.cacheKey);
-    if (tryLoadCachedAssetForEntry(indexEntry, query, mode, result, ThumbGenerator::MAX_THUMB_DIM)) {
+    if (tryLoadCachedAssetForEntry(indexEntry, query, mode, result, ThumbGenerator::MAX_THUMB_DIM, targetW, targetH,
+                sourceVideoPath, isCancelled)) {
+        publishTitle(indexEntry);
         return result;
     }
 
@@ -2492,7 +3048,8 @@ platform::RgbaBitmap MediaArtService::fetchOrLoadOnlineArt(
     }
 
     if (!tmdbKey.empty()) {
-        if (fetchAndCacheTmdb(query, mode, tmdbKey, indexEntry, result, isCancelled)) {
+        if (fetchAndCacheTmdb(query, mode, tmdbKey, targetW, targetH, indexEntry, result, isCancelled)) {
+            publishTitle(indexEntry);
             return result;
         }
         if (isCancelled && isCancelled()) return {};
@@ -2500,7 +3057,8 @@ platform::RgbaBitmap MediaArtService::fetchOrLoadOnlineArt(
 
     // Zero-key TVmaze fallback for TV shows & episodes.
     if (query.kind == MediaQueryKind::TvShow || query.kind == MediaQueryKind::TvEpisode) {
-        if (fetchAndCacheTvMaze(query, mode, indexEntry, result, isCancelled)) {
+        if (fetchAndCacheTvMaze(query, mode, targetW, targetH, indexEntry, result, isCancelled)) {
+            publishTitle(indexEntry);
             return result;
         }
     }
@@ -2508,11 +3066,15 @@ platform::RgbaBitmap MediaArtService::fetchOrLoadOnlineArt(
     // Zero-key Apple iTunes + Wikipedia fallback for movies (no API key required).
     if (query.kind == MediaQueryKind::Movie) {
         bool gotServerResponse = false;
-        if (fetchAndCacheItunesMovie(query, mode, indexEntry, result, isCancelled, gotServerResponse)) {
+        if (fetchAndCacheItunesMovie(query, mode, indexEntry, result, isCancelled, gotServerResponse,
+                    sourceVideoPath, targetW, targetH)) {
+            publishTitle(indexEntry);
             return result;
         }
         if (isCancelled && isCancelled()) return {};
-        if (fetchAndCacheWikipediaMovie(query, mode, indexEntry, result, isCancelled, gotServerResponse)) {
+        if (fetchAndCacheWikipediaMovie(query, mode, indexEntry, result, isCancelled, gotServerResponse,
+                    sourceVideoPath, targetW, targetH)) {
+            publishTitle(indexEntry);
             return result;
         }
         if (isCancelled && isCancelled()) return {};
@@ -2587,9 +3149,18 @@ void MediaArtService::workerLoop() {
                 continue;
             }
 
+            int targetW = kCardW;
+            int targetH = kCardH;
+            if (!job.isDirectory && job.mode == MediaArtMode::LandscapeCard && videoAr > 0.2f) {
+                computeDimsForAspect(videoAr, ThumbGenerator::MAX_THUMB_DIM, targetW, targetH);
+            }
+
             // Otherwise resolve from ~/.epsydo/media/ cache or online fetch and publish to ViewerApp;
             // ViewerApp skips re-uploading if Pass 1 (ThumbGenerator) already uploaded media art for this slot.
-            platform::RgbaBitmap art = fetchOrLoadOnlineArt(query, job.mode, tmdbKey, cancelledFn);
+            std::string officialTitle;
+            const std::filesystem::path srcVideo = !job.isDirectory ? job.path : std::filesystem::path{};
+            platform::RgbaBitmap art = fetchOrLoadOnlineArt(
+                    query, job.mode, tmdbKey, targetW, targetH, cancelledFn, &officialTitle, srcVideo);
             if (cancelledFn() || art.rgba.empty() || art.width <= 0 || art.height <= 0 ||
                 art.width > ThumbGenerator::MAX_THUMB_DIM || art.height > ThumbGenerator::MAX_THUMB_DIM) {
                 finishFlight();
@@ -2597,7 +3168,8 @@ void MediaArtService::workerLoop() {
             }
             // Unless we are rendering a vertical Movie Poster override, always preserve the video's
             // exact native display aspect ratio.
-            if (!job.isDirectory && job.mode == MediaArtMode::LandscapeCard && videoAr > 0.2f) {
+            if (!job.isDirectory && job.mode == MediaArtMode::LandscapeCard && videoAr > 0.2f &&
+                (art.width != targetW || art.height != targetH)) {
                 fitBitmapToTargetAspect(art, videoAr, ThumbGenerator::MAX_THUMB_DIM);
             }
 
@@ -2612,6 +3184,7 @@ void MediaArtService::workerLoop() {
             done.bottomIsLight = computeBottomIsLightForRgba(
                     art.rgba.data(), art.width, art.height, job.bgR, job.bgG, job.bgB);
             done.colorMask = computeDominantColorMask(art.rgba.data(), art.width, art.height);
+            done.mediaTitle = std::move(officialTitle);
             done.mips = ThumbGenerator::buildMipChain(
                     art.rgba.data(), art.width, art.height, /*opaqueEdgeClamp=*/true);
 

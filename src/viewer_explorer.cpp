@@ -1522,6 +1522,7 @@ void ViewerApp::rebuildExplorerUiMesh(const int fbWidth, const int fbHeight, con
                 prepareExplorerStateAndRegions(fbWidth, fbHeight);
             }
             explorerState.visibleCaptions = currentVisibleCaptions;
+            explorerState.visibleTvOverlays = currentVisibleTvOverlays;
             explorerState.visibleSelectedTiles = currentSelectedTiles;
             buildExplorerUiMesh(explorerRegions, explorerTheme, explorerState, uiFont, vertices, indices);
         }
@@ -1790,6 +1791,42 @@ bool ViewerApp::pollAndUploadCompletedThumbs() {
                 changed = true;
             }
             return;
+        }
+
+        if (!done.mediaTitle.empty() && done.fileIndex < thumbMediaOverlays.size()) {
+            const std::string cleanTitle = media_art::cleanServiceTitleForDisplay(done.mediaTitle);
+            if (!cleanTitle.empty()) {
+                std::string cacheKey;
+                if (thumbMediaOverlays[done.fileIndex].has_value()) {
+                    cacheKey = thumbMediaOverlays[done.fileIndex]->cacheKey;
+                } else if (done.fileIndex < thumbFiles.size() && !isThumbDirectory(done.fileIndex)) {
+                    const media_art::ParsedMediaQuery q = media_art::parseMediaTitle(thumbFiles[done.fileIndex], false);
+                    if (q.valid() && (q.kind == media_art::MediaQueryKind::Movie ||
+                                      q.kind == media_art::MediaQueryKind::TvEpisode)) {
+                        media_art::MediaOverlayInfo info;
+                        info.kind = q.kind;
+                        info.title = cleanTitle;
+                        info.cacheKey = q.cacheKey;
+                        info.year = q.year;
+                        info.season = q.season;
+                        info.episode = q.episode;
+                        cacheKey = info.cacheKey;
+                        thumbMediaOverlays[done.fileIndex] = std::move(info);
+                        changed = true;
+                    }
+                }
+                if (!cacheKey.empty()) {
+                    if (shared != nullptr) {
+                        shared->cacheMediaTitle(cacheKey, cleanTitle);
+                    }
+                    for (auto& ov : thumbMediaOverlays) {
+                        if (ov.has_value() && ov->cacheKey == cacheKey && ov->title != cleanTitle) {
+                            ov->title = cleanTitle;
+                            changed = true;
+                        }
+                    }
+                }
+            }
         }
 
         uint32_t slotIdx = 0;
@@ -2131,6 +2168,7 @@ void ViewerApp::rebuildThumbGridMesh(const int fbWidth, const int fbHeight) {
     const ThumbGridMetrics m = computeThumbMetrics(fbWidth, fbHeight);
     thumbScrollY = std::clamp(thumbScrollY, 0.0, m.maxScrollY);
     currentVisibleCaptions.clear();
+    currentVisibleTvOverlays.clear();
     currentSelectedTiles.clear();
 
     std::vector<ThumbVertex> vertices;
@@ -2340,6 +2378,53 @@ void ViewerApp::rebuildThumbGridMesh(const int fbWidth, const int fbHeight) {
                         cachedThumbFilenameUtf8(idx),
                         bottomLight
                     });
+                }
+
+                if (idx < thumbMediaOverlays.size() && thumbMediaOverlays[idx].has_value() && !useVideoPreview) {
+                    const bool isSlotMoviePoster = loaded && thumbGpuSlots[slotIt->second].isMoviePoster;
+                    const bool isSlotMediaArt = loaded && thumbGpuSlots[slotIt->second].fromMediaArt;
+                    const media_art::MediaOverlayInfo& mediaOv = *thumbMediaOverlays[idx];
+                    const bool isNonWidePersonalClip =
+                            (mediaOv.kind == media_art::MediaQueryKind::Movie) &&
+                            loaded && !isSlotMediaArt &&
+                            thumbGpuSlots[slotIt->second].width > 0 &&
+                            thumbGpuSlots[slotIt->second].height > 0 &&
+                            (static_cast<float>(thumbGpuSlots[slotIt->second].width) /
+                             static_cast<float>(thumbGpuSlots[slotIt->second].height)) < 1.25f;
+                    if (!isSlotMoviePoster && !isNonWidePersonalClip && (!useMoviePosters || loaded)) {
+                        std::string subLong;
+                        std::string subShort;
+                        if (mediaOv.kind == media_art::MediaQueryKind::TvEpisode) {
+                            if (mediaOv.season.has_value() && mediaOv.episode.has_value()) {
+                                char shortBuf[32];
+                                std::snprintf(shortBuf, sizeof(shortBuf), "S%02d \xC2\xB7 E%02d",
+                                        *mediaOv.season, *mediaOv.episode);
+                                subLong = "Season " + std::to_string(*mediaOv.season) +
+                                        " \xC2\xB7 Episode " + std::to_string(*mediaOv.episode);
+                                subShort = shortBuf;
+                            } else if (mediaOv.season.has_value()) {
+                                char shortBuf[24];
+                                std::snprintf(shortBuf, sizeof(shortBuf), "S%02d", *mediaOv.season);
+                                subLong = "Season " + std::to_string(*mediaOv.season);
+                                subShort = shortBuf;
+                            }
+                        } else if (mediaOv.kind == media_art::MediaQueryKind::Movie && mediaOv.year.has_value()) {
+                            subLong = std::to_string(*mediaOv.year);
+                            subShort = subLong;
+                        }
+                        ExplorerTileTvOverlay tvOv;
+                        tvOv.x0 = cellX;
+                        tvOv.y0 = cellY;
+                        tvOv.x1 = cellX + cellW;
+                        tvOv.y1 = cellY + cellH;
+                        tvOv.title = mediaOv.title;
+                        tvOv.subtitleLong = std::move(subLong);
+                        tvOv.subtitleShort = std::move(subShort);
+                        tvOv.hasCornerPoster = isSlotMediaArt;
+                        tvOv.isSelectedMulti = (thumbSelection.size() > 1 && thumbSelection.contains(thumbFiles[idx]));
+                        tvOv.isStarred = (!isThumbDirectory(idx) && favorites.contains(thumbFiles[idx]));
+                        currentVisibleTvOverlays.push_back(std::move(tvOv));
+                    }
                 }
             }
         }
@@ -2607,9 +2692,52 @@ void ViewerApp::syncThumbFilesFromFolderIndex(
         thumbFolderGen++;
         thumbFiles = std::move(combined);
         thumbFilenamesUtf8.clear();
+        thumbMediaOverlays.clear();
+        thumbMediaOverlays.resize(thumbFiles.size());
         thumbDirCount = newDirCount;
         thumbFileToSlot.clear();
         thumbFailedIndices.clear();
+
+        // Resolve TV episode & movie overlay metadata once per folder load (video files only; reading
+        // each title's cached service-cased name from ~/.epsydo/media/index/ at most once per unique key).
+        std::unordered_map<std::string, std::optional<std::string>> folderTitleDiskChecks;
+        for (size_t newIdx = thumbDirCount; newIdx < thumbFiles.size(); newIdx++) {
+            const media_art::ParsedMediaQuery q = media_art::parseMediaTitle(thumbFiles[newIdx], /*isDirectory=*/false);
+            if (!q.valid() || (q.kind != media_art::MediaQueryKind::TvEpisode &&
+                               q.kind != media_art::MediaQueryKind::Movie)) {
+                continue;
+            }
+            std::optional<std::string> officialTitle;
+            if (shared != nullptr) {
+                if (const auto tit = shared->mediaTitleCache.find(q.cacheKey);
+                    tit != shared->mediaTitleCache.end() && !tit->second.empty()) {
+                    officialTitle = tit->second;
+                } else {
+                    auto [it, inserted] = folderTitleDiskChecks.emplace(q.cacheKey, std::nullopt);
+                    if (inserted) {
+                        it->second = media_art::tryReadCachedMediaTitle(q.cacheKey);
+                        if (it->second.has_value() && !it->second->empty()) {
+                            shared->cacheMediaTitle(q.cacheKey, *it->second);
+                        }
+                    }
+                    officialTitle = it->second;
+                }
+            }
+            // Only show movie overlays for genuine movies (explicit release year or confirmed service match).
+            if (q.kind == media_art::MediaQueryKind::Movie && !q.year.has_value() && !officialTitle.has_value()) {
+                continue;
+            }
+            media_art::MediaOverlayInfo info;
+            info.kind = q.kind;
+            info.cacheKey = q.cacheKey;
+            info.year = q.year;
+            info.season = q.season;
+            info.episode = q.episode;
+            info.title = officialTitle.has_value() ? *officialTitle : media_art::formatDisplayTitle(q.title);
+            if (!info.title.empty()) {
+                thumbMediaOverlays[newIdx] = std::move(info);
+            }
+        }
 
         for (size_t newIdx = 0; newIdx < thumbFiles.size(); newIdx++) {
             const std::string key = utf8FromPath(thumbFiles[newIdx]);
@@ -2977,8 +3105,7 @@ void ViewerApp::scheduleMediaArtForCurrentFolder() {
     std::vector<media_art::MediaArtJobItem> items;
     items.reserve(thumbFiles.size());
     for (size_t i = 0; i < thumbFiles.size(); i++) {
-        const bool isDir = isThumbDirectory(i);
-        if (!isDir && !isSupportedVideoExtension(thumbFiles[i])) continue;
+        if (isThumbDirectory(i) || !isSupportedVideoExtension(thumbFiles[i])) continue;
         // Skip items that already have media art loaded for this folder generation.
         if (const auto it = thumbFileToSlot.find(i); it != thumbFileToSlot.end()) {
             const ThumbGpuSlot& gs = thumbGpuSlots[it->second];
@@ -2986,7 +3113,7 @@ void ViewerApp::scheduleMediaArtForCurrentFolder() {
                 continue;
             }
         }
-        items.push_back({i, thumbFiles[i], isDir});
+        items.push_back({i, thumbFiles[i], false});
     }
     const MediaArtMode mode = useMoviePosters
             ? MediaArtMode::MoviePoster
@@ -3008,11 +3135,10 @@ void ViewerApp::setUseMoviePosters(const bool enabled) {
     thumbCache.setUseMoviePosters(enabled);
     saveSettings();
 
-    // Evict video and directory slots so they cleanly switch between 16:9 widescreen cards
-    // and vertical movie posters while keeping images/PDFs/audio resident in VRAM.
+    // Evict video slots so they cleanly switch between widescreen cards and vertical
+    // movie posters while keeping folders, images, PDFs, and audio resident in VRAM.
     for (size_t i = 0; i < thumbFiles.size(); i++) {
-        const bool isDir = isThumbDirectory(i);
-        if (!isDir && !isSupportedVideoExtension(thumbFiles[i])) continue;
+        if (isThumbDirectory(i) || !isSupportedVideoExtension(thumbFiles[i])) continue;
         if (const auto it = thumbFileToSlot.find(i); it != thumbFileToSlot.end()) {
             const uint32_t slotIdx = it->second;
             thumbGpuSlots[slotIdx].occupied = false;

@@ -244,6 +244,7 @@ struct ViewerApp {
     ExplorerRegions explorerRegions;
     ExplorerUiState explorerState;
     std::vector<ExplorerTileCaption> currentVisibleCaptions;
+    std::vector<ExplorerTileTvOverlay> currentVisibleTvOverlays;
     std::vector<UiRect> currentSelectedTiles;
 
     // Resize-path caches so live window scaling does zero disk I/O or tree flattening.
@@ -254,6 +255,7 @@ struct ViewerApp {
     uint64_t cachedStatusFolderGen = 0;
     std::string cachedStatusSizeSuffix;
     std::vector<std::string> thumbFilenamesUtf8;
+    std::vector<std::optional<media_art::MediaOverlayInfo>> thumbMediaOverlays;
     uint64_t lastScheduledThumbGen = 0;
     int lastScheduledFirstRow = -1;
     int lastScheduledLastRow = -1;

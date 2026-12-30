@@ -244,6 +244,28 @@ std::filesystem::path defaultUiFontPath() {
     return fontsDir / L"segoeui.ttf";
 }
 
+std::filesystem::path defaultUiBoldFontPath() {
+    wchar_t winDir[MAX_PATH] = {};
+    const UINT len = GetWindowsDirectoryW(winDir, MAX_PATH);
+    std::filesystem::path fontsDir = (len > 0 && len < MAX_PATH)
+            ? (std::filesystem::path(winDir) / L"Fonts")
+            : std::filesystem::path(L"C:\\Windows\\Fonts");
+    const wchar_t* candidates[] = {
+        L"segoeuib.ttf",
+        L"arialbd.ttf",
+        L"tahomabd.ttf",
+    };
+    std::error_code ec;
+    for (const wchar_t* name : candidates) {
+        const std::filesystem::path p = fontsDir / name;
+        if (std::filesystem::exists(p, ec) && !ec) {
+            return p;
+        }
+        ec.clear();
+    }
+    return {};
+}
+
 std::filesystem::path defaultUiIconFontPath() {
     wchar_t winDir[MAX_PATH] = {};
     const UINT len = GetWindowsDirectoryW(winDir, MAX_PATH);
