@@ -1285,12 +1285,14 @@ void ViewerApp::prepareExplorerStateAndRegions(const int fbWidth, const int fbHe
     }
 
     // Only rebuild tab views if count, active index, or any tab directory/icon changed.
-    const int folderIconLayer = shared != nullptr ? shared->defaultFolderIconLayer : -1;
     bool tabsNeedRebuild = explorerState.tabs.size() != explorerTabs.size();
     if (!tabsNeedRebuild) {
         for (size_t i = 0; i < explorerTabs.size(); i++) {
+            const int tabIconLayer = (shared != nullptr)
+                    ? shared->getOrLoadFolderIconLayer(explorerTabs[i].directory)
+                    : -1;
             if (explorerState.tabs[i].active != (i == activeTabIndex) ||
-                explorerState.tabs[i].iconLayer != folderIconLayer ||
+                explorerState.tabs[i].iconLayer != tabIconLayer ||
                 explorerState.tabs[i].directory != explorerTabs[i].directory) {
                 tabsNeedRebuild = true;
                 break;
@@ -1305,7 +1307,9 @@ void ViewerApp::prepareExplorerStateAndRegions(const int fbWidth, const int fbHe
             tv.title = folderDisplayName(explorerTabs[i].directory);
             tv.directory = explorerTabs[i].directory;
             tv.active = (i == activeTabIndex);
-            tv.iconLayer = folderIconLayer;
+            tv.iconLayer = (shared != nullptr)
+                    ? shared->getOrLoadFolderIconLayer(explorerTabs[i].directory)
+                    : -1;
             explorerState.tabs.push_back(std::move(tv));
         }
     }
@@ -2654,6 +2658,8 @@ void ViewerApp::syncThumbFilesFromFolderIndex(
     }
     if (thumbSelected < thumbFiles.size()) {
         updateWindowTitle(thumbFiles[thumbSelected]);
+    } else {
+        updateWindowTitle(activeFolderPath());
     }
 }
 

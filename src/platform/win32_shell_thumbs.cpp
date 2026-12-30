@@ -774,6 +774,164 @@ RgbaBitmap extractFileTypeIconRgba(
     }
 }
 
+namespace {
+
+bool queryRealAndCustomSysIconIndex(
+        const std::filesystem::path& filePath,
+        const bool isDirectory,
+        std::filesystem::path& outFullPath,
+        int& outRealIconIndex,
+        bool& outIsCustom) {
+    outFullPath.clear();
+    outRealIconIndex = -1;
+    outIsCustom = false;
+    if (filePath.empty()) return false;
+
+    outFullPath = win32_internal::fastFullPath(filePath);
+    if (outFullPath.empty()) return false;
+
+    SHFILEINFOW realInfo{};
+    if (SHGetFileInfoW(outFullPath.c_str(), 0, &realInfo, sizeof(realInfo), SHGFI_SYSICONINDEX) == 0) {
+        return false;
+    }
+    outRealIconIndex = realInfo.iIcon;
+
+    std::wstring genericName = isDirectory ? L"folder" : outFullPath.extension().wstring();
+    if (genericName.empty()) genericName = L"file";
+    const DWORD genericAttrs = isDirectory ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
+    SHFILEINFOW genericInfo{};
+    if (SHGetFileInfoW(
+                genericName.c_str(),
+                genericAttrs,
+                &genericInfo,
+                sizeof(genericInfo),
+                SHGFI_USEFILEATTRIBUTES | SHGFI_SYSICONINDEX) != 0) {
+        outIsCustom = (realInfo.iIcon != genericInfo.iIcon);
+    }
+    return true;
+}
+
+}  // namespace
+
+PathIconResult extractPathIconRgba(
+        const std::filesystem::path& filePath, const bool isDirectory, const int maxDim) {
+    PathIconResult result;
+    try {
+        if (filePath.empty() || maxDim <= 0) return result;
+        win32_internal::ScopedComSta com;
+
+        std::filesystem::path full;
+        int realIconIdx = -1;
+        const bool hasReal = queryRealAndCustomSysIconIndex(
+                filePath, isDirectory, full, realIconIdx, result.isCustom);
+
+        if (hasReal && !full.empty()) {
+            // Prefer IShellItemImageFactory for crisp arbitrary-size custom/special icons (e.g. desktop.ini, Downloads).
+            // Omit SIIGBF_BIGGERSIZEOK for small UI icons (<=24px) so Windows returns the small tab/sidebar glyph variant.
+            Microsoft::WRL::ComPtr<IShellItemImageFactory> factory;
+            if (SUCCEEDED(SHCreateItemFromParsingName(full.c_str(), nullptr, IID_PPV_ARGS(&factory))) && factory) {
+                const int reqPx = std::clamp(maxDim, 16, 512);
+                SIZE sz{reqPx, reqPx};
+                const SIIGBF flags = (reqPx <= 24)
+                        ? SIIGBF_ICONONLY
+                        : (SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK);
+                win32_internal::UniqueBitmap hbm;
+                if (SUCCEEDED(factory->GetImage(sz, flags, hbm.put())) && hbm) {
+                    result.bitmap = win32_internal::hbitmapToRgba(hbm.get());
+                    result.bitmap.isThumbnail = false;
+                    if (!result.bitmap.rgba.empty()) {
+                        return result;
+                    }
+                }
+            }
+
+            // Fallback: extract real path icon directly from the Windows system image list.
+            win32_internal::UniqueIcon hIcon;
+            const int listOrder[2] = {
+                (maxDim >= 64) ? SHIL_JUMBO : SHIL_EXTRALARGE,
+                (maxDim >= 64) ? SHIL_EXTRALARGE : SHIL_LARGE,
+            };
+            for (const int listId : listOrder) {
+                Microsoft::WRL::ComPtr<IImageList> iml;
+                if (SUCCEEDED(SHGetImageList(listId, IID_PPV_ARGS(&iml))) && iml) {
+                    if (SUCCEEDED(iml->GetIcon(realIconIdx, ILD_TRANSPARENT, hIcon.put())) && hIcon) {
+                        break;
+                    }
+                }
+            }
+            if (!hIcon) {
+                SHFILEINFOW iconInfo{};
+                if (SHGetFileInfoW(full.c_str(), 0, &iconInfo, sizeof(iconInfo),
+                        SHGFI_ICON | SHGFI_LARGEICON) != 0) {
+                    hIcon.reset(iconInfo.hIcon);
+                }
+            }
+            if (hIcon) {
+                result.bitmap = win32_internal::hiconToRgba(hIcon.get());
+                result.bitmap.isThumbnail = false;
+                if (!result.bitmap.rgba.empty()) {
+                    return result;
+                }
+            }
+        }
+
+        // Final fallback: generic file-type or folder icon by extension/attributes.
+        result.isCustom = false;
+        result.bitmap = extractFileTypeIconRgba(filePath, isDirectory, maxDim);
+        return result;
+    } catch (...) {
+        return {};
+    }
+}
+
+namespace win32_internal {
+
+AppIcons loadCustomPathIcons(const std::filesystem::path& path, const bool isDirectory) {
+    AppIcons icons;
+    try {
+        if (path.empty()) return icons;
+        ScopedComSta com;
+
+        std::filesystem::path full;
+        int realIconIdx = -1;
+        bool isCustom = false;
+        if (!queryRealAndCustomSysIconIndex(path, isDirectory, full, realIconIdx, isCustom) || !isCustom) {
+            return icons;
+        }
+
+        // Load a crisp HiDPI big icon (48x48 SHIL_EXTRALARGE -> 32x32 SHIL_LARGE -> SHGFI_LARGEICON)
+        // and a matching small icon (SHGFI_SMALLICON).
+        const int bigOrder[2] = {SHIL_EXTRALARGE, SHIL_LARGE};
+        for (const int listId : bigOrder) {
+            Microsoft::WRL::ComPtr<IImageList> iml;
+            if (SUCCEEDED(SHGetImageList(listId, IID_PPV_ARGS(&iml))) && iml) {
+                if (SUCCEEDED(iml->GetIcon(realIconIdx, ILD_TRANSPARENT, icons.big.put())) && icons.big) {
+                    break;
+                }
+            }
+        }
+        if (!icons.big) {
+            SHFILEINFOW sfi{};
+            if (SHGetFileInfoW(full.c_str(), 0, &sfi, sizeof(sfi), SHGFI_ICON | SHGFI_LARGEICON) != 0) {
+                icons.big.reset(sfi.hIcon);
+            }
+        }
+
+        SHFILEINFOW smallInfo{};
+        if (SHGetFileInfoW(full.c_str(), 0, &smallInfo, sizeof(smallInfo), SHGFI_ICON | SHGFI_SMALLICON) != 0) {
+            icons.smallIcon.reset(smallInfo.hIcon);
+        }
+        if (!icons.smallIcon && icons.big) {
+            icons.smallIcon.reset(CopyIcon(icons.big.get()));
+        }
+        return icons;
+    } catch (...) {
+        return {};
+    }
+}
+
+}  // namespace win32_internal
+
 RgbaBitmap renderPdfFirstPageRgba(
         const std::filesystem::path& pdfPath,
         const int maxDim,

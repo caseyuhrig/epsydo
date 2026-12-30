@@ -116,8 +116,11 @@ RgbaBitmap extractNavNodeIconRgba(const NavNode& node, const int iconPx) {
         if (!factory) return result;
 
         SIZE sz{iconPx, iconPx};
+        const SIIGBF flags = (iconPx <= 24)
+                ? SIIGBF_ICONONLY
+                : (SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK);
         UniqueBitmap hbm;
-        if (SUCCEEDED(factory->GetImage(sz, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK, hbm.put())) && hbm) {
+        if (SUCCEEDED(factory->GetImage(sz, flags, hbm.put())) && hbm) {
             result = win32_internal::hbitmapToRgba(hbm.get());
         }
         return result;

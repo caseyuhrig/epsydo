@@ -44,5 +44,8 @@ void centerWindowOverOwner(HWND hwnd, HWND owner, const Rect& fallbackMonitorRec
 // --- GDI Bitmap / Icon Conversion Helpers (win32_shell_thumbs.cpp) ---
 RgbaBitmap hbitmapToRgba(HBITMAP hbm);
 RgbaBitmap hiconToRgba(HICON hIcon);
+// Returns custom/special OS icons (big + small HICON) for path if it differs from the generic
+// folder/file-type icon; returns empty AppIcons otherwise.
+AppIcons loadCustomPathIcons(const std::filesystem::path& path, bool isDirectory);
 
 }  // namespace platform::win32_internal

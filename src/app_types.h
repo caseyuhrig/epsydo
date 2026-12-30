@@ -29,8 +29,9 @@ class View;
 }  // namespace filament
 
 // UI shell icon atlas dimensions (<= 255 layers to stay within 8-bit layer limits).
+// 24x24 matches Windows 11 Explorer's small tab/sidebar icon variant (1:1 at 150% DPI).
 constexpr uint32_t UI_ICON_SLOTS = 255;
-constexpr int UI_ICON_TEX_DIM = 32;
+constexpr int UI_ICON_TEX_DIM = 24;
 
 // Window sizing & backdrop constants.
 constexpr int DEFAULT_WINDOW_WIDTH = 800;

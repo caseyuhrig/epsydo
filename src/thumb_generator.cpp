@@ -527,9 +527,9 @@ bool applyFileTypeIconFallback(
         ThumbGenerationResult& result,
         std::vector<uint8_t>& rgba) {
     if (ctx.cancelled()) return false;
-    platform::RgbaBitmap extIcon = platform::extractFileTypeIconRgba(
+    platform::PathIconResult iconRes = platform::extractPathIconRgba(
             ctx.sourcePath, ctx.isDirectory, ThumbGenerator::MAX_THUMB_DIM);
-    return applyRgbaBitmap(extIcon, ctx.isDirectory, result, rgba);
+    return applyRgbaBitmap(iconRes.bitmap, ctx.isDirectory, result, rgba);
 }
 
 bool decodeAndFitImageRgba(

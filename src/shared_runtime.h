@@ -155,6 +155,7 @@ struct SharedRuntime {
     void initEngineAndMaterials();
     int uploadUiIconRgba(const std::string& key, const platform::RgbaBitmap& bmp);
     int getOrLoadNavIconLayer(const platform::NavNode& node);
+    int getOrLoadFolderIconLayer(const std::filesystem::path& dir);
     void ensureTemplateNavTreeLoaded();
     void ensureUiSharedInitialized(float dpi);
     DpiFontEntry& getOrCreateUiFont(float dpi);

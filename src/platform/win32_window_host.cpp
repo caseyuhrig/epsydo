@@ -102,6 +102,10 @@ struct WindowHost::Impl {
 
     HWND ownerHwnd = nullptr;
     win32_internal::AppIcons appIcons;
+    win32_internal::AppIcons customWindowIcons;
+    std::filesystem::path lastIconPath;
+    bool lastIconIsDir = false;
+    bool hasAppliedWindowIcon = false;
 
     // Cursor auto-hide & shape state.
     POINT lastCursorPos{};
@@ -639,6 +643,8 @@ void WindowHost::detachAndDestroy() {
             UnregisterClassW(OWNER_WINDOW_CLASS, GetModuleHandleW(nullptr));
         }
     }
+    impl_->customWindowIcons.big.reset();
+    impl_->customWindowIcons.smallIcon.reset();
     impl_->appIcons.big.reset();
     impl_->appIcons.smallIcon.reset();
 }
@@ -657,6 +663,43 @@ void WindowHost::setTitle(const std::string& utf8Title) {
             SetWindowTextW(slot.hwnd, wTitle.c_str());
         }
     }
+}
+
+void WindowHost::setWindowIconForPath(const std::filesystem::path& path, const bool isDirectory) {
+    if (!impl_) return;
+    if (impl_->hasAppliedWindowIcon &&
+        impl_->lastIconIsDir == isDirectory &&
+        impl_->lastIconPath == path) {
+        return;
+    }
+    impl_->lastIconPath = path;
+    impl_->lastIconIsDir = isDirectory;
+    impl_->hasAppliedWindowIcon = true;
+
+    win32_internal::AppIcons nextCustom = path.empty()
+            ? win32_internal::AppIcons{}
+            : win32_internal::loadCustomPathIcons(path, isDirectory);
+
+    HICON bigIcon = nextCustom.big ? nextCustom.big.get() : impl_->appIcons.big.get();
+    HICON smallIcon = nextCustom.smallIcon ? nextCustom.smallIcon.get() : impl_->appIcons.smallIcon.get();
+
+    auto applyIcons = [&](HWND hwnd) {
+        if (hwnd == nullptr || !IsWindow(hwnd)) return;
+        if (bigIcon != nullptr) {
+            SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(bigIcon));
+        }
+        if (smallIcon != nullptr) {
+            SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(smallIcon));
+        }
+    };
+
+    applyIcons(impl_->ownerHwnd);
+    for (const auto& slot : impl_->slots) {
+        applyIcons(slot.hwnd);
+    }
+
+    // Release previous custom HICONs only after WM_SETICON has switched Windows to the new handles.
+    impl_->customWindowIcons = std::move(nextCustom);
 }
 
 void WindowHost::getClientSize(const int slotIndex, int& width, int& height) const {

@@ -391,6 +391,11 @@ void ViewerApp::updateWindowTitle(const std::filesystem::path& filePath) {
     }
     currentTitle = std::move(title);
     windowHost.setTitle(currentTitle);
+    if (thumbnailMode) {
+        windowHost.setWindowIconForPath(activeFolderPath(), /*isDirectory=*/true);
+    } else {
+        windowHost.setWindowIconForPath(filePath, /*isDirectory=*/false);
+    }
     if (windowHost.isMetadataWindowOpen()) {
         refreshMetadataWindow();
     }
@@ -1795,6 +1800,7 @@ void ViewerApp::showEmptyFolderMessage() {
     }
     currentTitle = std::move(title);
     windowHost.setTitle(currentTitle);
+    windowHost.setWindowIconForPath(dir, /*isDirectory=*/true);
     if (windowHost.isMetadataWindowOpen()) {
         refreshMetadataWindow();
     }

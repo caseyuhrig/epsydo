@@ -140,6 +140,21 @@ int SharedRuntime::getOrLoadNavIconLayer(const platform::NavNode& node) {
     return uploadUiIconRgba(key, bmp);
 }
 
+int SharedRuntime::getOrLoadFolderIconLayer(const std::filesystem::path& dir) {
+    if (dir.empty()) return defaultFolderIconLayer;
+    const std::string key = "tabdir:" + utf8FromPath(dir);
+    if (const auto it = navIconKeyToLayer.find(key); it != navIconKeyToLayer.end()) {
+        return it->second;
+    }
+    const platform::PathIconResult res = platform::extractPathIconRgba(dir, /*isDirectory=*/true, UI_ICON_TEX_DIM);
+    if (res.isCustom && !res.bitmap.rgba.empty()) {
+        const int layer = uploadUiIconRgba(key, res.bitmap);
+        if (layer >= 0) return layer;
+    }
+    navIconKeyToLayer[key] = defaultFolderIconLayer;
+    return defaultFolderIconLayer;
+}
+
 void SharedRuntime::ensureTemplateNavTreeLoaded() {
     if (navInitialized) return;
     navInitialized = true;

@@ -297,6 +297,16 @@ ShellThumbResult extractFileThumbnailRgbaEx(
         const std::function<bool()>& isCancelled = {});
 RgbaBitmap extractFileTypeIconRgba(
         const std::filesystem::path& filePath, bool isDirectory, int maxDim);
+
+struct PathIconResult {
+    RgbaBitmap bitmap;
+    bool isCustom = false;  // True when path has a user-set or special OS icon (e.g. desktop.ini, Downloads, custom .lnk/.exe)
+};
+
+// Unified OS icon lookup for any file or folder path: checks for a custom/user-set OS icon first
+// (marking isCustom = true), falling back to the generic file-type or folder icon.
+PathIconResult extractPathIconRgba(
+        const std::filesystem::path& filePath, bool isDirectory, int maxDim);
 RgbaBitmap renderPdfFirstPageRgba(
         const std::filesystem::path& pdfPath,
         int maxDim,
@@ -381,6 +391,8 @@ public:
 
     void* nativeSwapChainHandle(GLFWwindow* window) const;
     void setTitle(const std::string& utf8Title);
+    // Updates the window/taskbar icon when path has a custom OS icon; otherwise restores the default app icon.
+    void setWindowIconForPath(const std::filesystem::path& path, bool isDirectory);
     void getClientSize(int slotIndex, int& width, int& height) const;
     bool matchesWindowRect(int slotIndex, const Rect& rect) const;
     bool moveAndResizeSlot(int slotIndex, const Rect& rect, bool isHidden, bool& suppressResizeFlag);
