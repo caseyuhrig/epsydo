@@ -439,13 +439,6 @@ public:
     void updateMetadataWindow(const std::string& title, const std::string& text);
     void closeMetadataWindow(int activeSlotToFocus);
 
-    void openProgressDialog(const Rect& monitorRect, const std::string& title, size_t totalSteps,
-                            std::atomic<bool>& cancelFlag);
-    void updateProgressDialog(const std::string& statusText, int pos0ToTotalTimes1000);
-    void bringProgressDialogToFront();
-    void closeProgressDialog();
-    void pumpDialogEvents(int waitMs);
-
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

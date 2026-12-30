@@ -102,38 +102,4 @@ private:
     std::function<void()> onClosed_;
 };
 
-// Modeless file-operation progress dialog with progress bar, cancel button, and dark title bar support.
-class NativeProgressDialog final : public Win32WindowBase {
-public:
-    static constexpr const wchar_t* kWindowClass = L"epsydo_move_progress_window";
-
-    NativeProgressDialog() = default;
-    ~NativeProgressDialog() override;
-
-    void open(
-            HWND ownerHwnd,
-            HICON iconBig,
-            HICON iconSmall,
-            const Rect& monitorRect,
-            const std::string& title,
-            size_t totalSteps,
-            std::atomic<bool>& cancelFlag);
-    void update(const std::string& statusText, int pos0ToTotalTimes1000);
-    void bringToFront();
-    void flashAttention();
-    void requestCancel();
-    void close();
-    bool isDialogMessage(MSG& msg) const;
-
-protected:
-    LRESULT handleMessage(UINT msg, WPARAM wParam, LPARAM lParam) override;
-
-private:
-    HWND labelHwnd_ = nullptr;
-    HWND barHwnd_ = nullptr;
-    HWND cancelBtnHwnd_ = nullptr;
-    UniqueFont font_;
-    std::atomic<bool>* cancelFlag_ = nullptr;
-};
-
 }  // namespace platform::win32_internal

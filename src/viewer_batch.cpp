@@ -112,8 +112,7 @@ DeleteResult ViewerApp::deletePaths(
         transferInProgress = true;
         resetCursorIdle(true);
         const ProgressTaskResult task = runProgressTask(
-                windowHost,
-                toPlatformRect(monitorForWindow(owner)),
+                makeProgressModalHost(ModalTone::Danger, progressTitle, "Preparing..."),
                 progressTitle,
                 "Preparing...",
                 batch.size(),
@@ -422,10 +421,8 @@ void ViewerApp::moveFavorites() {
 
     transferInProgress = true;
     resetCursorIdle(true);
-    const MonitorBounds mon = monitorForWindow(activeWindow());
     const ProgressTaskResult taskRes = runProgressTask(
-            windowHost,
-            toPlatformRect(mon),
+            makeProgressModalHost(ModalTone::Custom, "Moving Favorites", "Preparing..."),
             "Moving Favorites",
             "Preparing...",
             list.size(),
@@ -501,9 +498,7 @@ void ViewerApp::moveFavorites() {
                         if (!thumbnailMode && !currentFilePath.empty() && pathsEqual(ev.src, currentFilePath)) {
                             // Immediately jump to the next remaining non-favorite image so the viewer
                             // never lingers on a file that was already moved out.
-                            if (loadNextNonPendingImage(pendingKeys)) {
-                                windowHost.bringProgressDialogToFront();
-                            } else {
+                            if (!loadNextNonPendingImage(pendingKeys)) {
                                 currentImageMoved = true;
                             }
                         } else if (thumbnailMode && removedFromFolder) {
@@ -664,10 +659,8 @@ void ViewerApp::checkForDuplicates() {
 
     transferInProgress = true;
     resetCursorIdle(true);
-    const MonitorBounds mon = monitorForWindow(activeWindow());
     const ProgressTaskResult scanRes = runProgressTask(
-            windowHost,
-            toPlatformRect(mon),
+            makeProgressModalHost(ModalTone::Info, "Checking for Duplicates", "Preparing..."),
             "Checking for Duplicates",
             "Preparing...",
             candidates.size(),
@@ -834,10 +827,8 @@ void ViewerApp::checkForSimilarImages() {
 
     transferInProgress = true;
     resetCursorIdle(true);
-    const MonitorBounds mon = monitorForWindow(activeWindow());
     const ProgressTaskResult scanRes = runProgressTask(
-            windowHost,
-            toPlatformRect(mon),
+            makeProgressModalHost(ModalTone::Custom, "Finding Visually Similar Images", "Preparing..."),
             "Finding Visually Similar Images",
             "Preparing...",
             files.size(),

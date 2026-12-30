@@ -49,6 +49,8 @@ void ModalDialogState::init(ModalDialogConfig cfg) {
     config = std::move(cfg);
     input.text = config.initialInput;
     errorText.clear();
+    progressFraction = 0.0f;
+    progressCanceling = false;
     hovered = ModalHitId::None;
     pressed = ModalHitId::None;
     draggingSelection = false;
@@ -161,8 +163,11 @@ ModalDialogLayout computeModalDialogLayout(
     const float contentW = std::max(dip(160.0f, s), cardW - bannerW - contentPadX * 2.0f);
 
     // Estimate wrapped message height accurately via Cobbletext layoutParagraph.
+    // Progress modals keep a stable single-line status height so the card never jumps as filenames change.
     float msgH = 0.0f;
-    if (!state.config.message.empty()) {
+    if (state.config.isProgress) {
+        msgH = font.lineHeight(UiFontSize::Regular);
+    } else if (!state.config.message.empty()) {
         std::vector<UiGlyphQuad> dummy;
         msgH = font.layoutParagraph(state.config.message, UiFontSize::Regular, 0.0f, 0.0f, contentW, dummy);
     }
@@ -170,6 +175,8 @@ ModalDialogLayout computeModalDialogLayout(
     const float titleH = font.lineHeight(UiFontSize::Medium);
     const float inputH = state.config.hasInput ? dip(34.0f, s) : 0.0f;
     const float inputGap = state.config.hasInput ? dip(12.0f, s) : 0.0f;
+    const float progressH = state.config.isProgress ? dip(10.0f, s) : 0.0f;
+    const float progressGap = state.config.isProgress ? dip(14.0f, s) : 0.0f;
     const float errH = (!state.errorText.empty()) ? (font.lineHeight(UiFontSize::Small) + dip(6.0f, s)) : 0.0f;
     const float msgGap = msgH > 0.0f ? dip(8.0f, s) : 0.0f;
     const float checkH = state.hasCheckbox() ? dip(28.0f, s) : 0.0f;
@@ -177,7 +184,7 @@ ModalDialogLayout computeModalDialogLayout(
 
     const float topBodyH = std::max(
             dip(116.0f, s),
-            contentPadTop + titleH + msgGap + msgH + inputGap + inputH + errH + checkGap + checkH + contentPadBot);
+            contentPadTop + titleH + msgGap + msgH + inputGap + inputH + progressGap + progressH + errH + checkGap + checkH + contentPadBot);
     const float footerH = dip(58.0f, s);
     const float maxCardH = std::max(
             std::min(static_cast<float>(fbHeight), dip(160.0f, s)),
@@ -191,6 +198,11 @@ ModalDialogLayout computeModalDialogLayout(
     l.bannerArea = {l.card.x0, l.card.y0, l.card.x0 + bannerW, l.footer.y0};
     l.contentArea = {l.bannerArea.x1 + contentPadX, l.card.y0 + contentPadTop,
                      l.card.x1 - contentPadX, std::max(l.card.y0 + contentPadTop, l.footer.y0 - contentPadBot)};
+
+    if (state.config.isProgress) {
+        const float py0 = std::round(l.contentArea.y0 + titleH + msgGap + msgH + progressGap);
+        l.progressTrack = {l.contentArea.x0, py0, l.contentArea.x1, py0 + progressH};
+    }
 
     if (state.config.hasInput) {
         const float availContentH = std::max(0.0f, l.contentArea.height());
@@ -208,27 +220,40 @@ ModalDialogLayout computeModalDialogLayout(
         l.checkboxRow = {l.contentArea.x0, l.contentArea.y1 - checkH, l.contentArea.x1, l.contentArea.y1};
     }
 
-    // Buttons right-aligned in the footer band (Cancel on left, Confirm on right).
+    // Buttons right-aligned in the footer band (Cancel on left, Confirm on right; progress modal shows only Cancel).
     const float btnH = dip(34.0f, s);
     const float btnGap = dip(10.0f, s);
     const float btnPadRight = dip(18.0f, s);
     const float btnCy = (l.footer.y0 + l.footer.y1) * 0.5f;
-    const float confirmW = std::max(dip(96.0f, s),
-            font.measureWidth(state.config.confirmLabel, UiFontSize::Regular) + dip(36.0f, s));
-    const float cancelW = std::max(dip(84.0f, s),
-            font.measureWidth(state.config.cancelLabel, UiFontSize::Regular) + dip(32.0f, s));
-
-    l.confirmBtn = {
-        l.footer.x1 - btnPadRight - confirmW, btnCy - btnH * 0.5f,
-        l.footer.x1 - btnPadRight, btnCy + btnH * 0.5f
-    };
-    if (!state.config.cancelLabel.empty()) {
+    if (state.config.isProgress) {
+        const std::string cancelText = state.progressCanceling
+                ? "Canceling..."
+                : (state.config.cancelLabel.empty() ? std::string("Cancel") : state.config.cancelLabel);
+        const float cancelW = std::max(dip(96.0f, s),
+                font.measureWidth(cancelText, UiFontSize::Regular) + dip(36.0f, s));
+        l.confirmBtn = {};
         l.cancelBtn = {
-            l.confirmBtn.x0 - btnGap - cancelW, btnCy - btnH * 0.5f,
-            l.confirmBtn.x0 - btnGap, btnCy + btnH * 0.5f
+            l.footer.x1 - btnPadRight - cancelW, btnCy - btnH * 0.5f,
+            l.footer.x1 - btnPadRight, btnCy + btnH * 0.5f
         };
     } else {
-        l.cancelBtn = {};
+        const float confirmW = std::max(dip(96.0f, s),
+                font.measureWidth(state.config.confirmLabel, UiFontSize::Regular) + dip(36.0f, s));
+        const float cancelW = std::max(dip(84.0f, s),
+                font.measureWidth(state.config.cancelLabel, UiFontSize::Regular) + dip(32.0f, s));
+
+        l.confirmBtn = {
+            l.footer.x1 - btnPadRight - confirmW, btnCy - btnH * 0.5f,
+            l.footer.x1 - btnPadRight, btnCy + btnH * 0.5f
+        };
+        if (!state.config.cancelLabel.empty()) {
+            l.cancelBtn = {
+                l.confirmBtn.x0 - btnGap - cancelW, btnCy - btnH * 0.5f,
+                l.confirmBtn.x0 - btnGap, btnCy + btnH * 0.5f
+            };
+        } else {
+            l.cancelBtn = {};
+        }
     }
 
     return l;
@@ -238,7 +263,7 @@ ModalHitId hitTestModalDialog(
         const ModalDialogLayout& l,
         const ModalDialogState& state,
         const float px, const float py) {
-    if (l.confirmBtn.contains(px, py)) return ModalHitId::ConfirmButton;
+    if (l.confirmBtn.valid() && l.confirmBtn.contains(px, py)) return ModalHitId::ConfirmButton;
     if (l.cancelBtn.valid() && l.cancelBtn.contains(px, py)) return ModalHitId::CancelButton;
     if (state.config.hasInput && l.inputBox.contains(px, py)) return ModalHitId::InputBox;
     if (state.hasCheckbox() && l.checkboxRow.contains(px, py)) return ModalHitId::Checkbox;
@@ -318,13 +343,48 @@ void appendModalDialogMesh(
     mb.rect(l.footer.x0 + 1.0f, l.footer.y0, l.footer.x1 - 1.0f, l.footer.y0 + cardRad, footerBg);
     mb.rect(l.footer.x0 + 1.0f, l.footer.y0, l.footer.x1 - 1.0f, l.footer.y0 + 1.0f, dividerCol);
 
-    // 5. Title & wrapped message in the right content area (clipped above input box & footer).
+    // 5. Title & message / progress status in the right content area.
     const float titleH = font.lineHeight(UiFontSize::Medium);
     mb.text(font, state.config.title, UiFontSize::Medium,
             l.contentArea.x0, l.contentArea.y0, titleH, false,
             titleCol, &l.contentArea);
 
-    if (!state.config.message.empty()) {
+    if (state.config.isProgress) {
+        const float pct = std::clamp(state.progressFraction, 0.0f, 1.0f);
+        const int pctInt = static_cast<int>(std::lround(pct * 100.0f));
+        const std::string pctStr = std::to_string(pctInt) + "%";
+        const float pctW = font.measureWidth(pctStr, UiFontSize::Regular);
+        const float msgTop = l.contentArea.y0 + titleH + dip(8.0f, s);
+        const float msgH = font.lineHeight(UiFontSize::Regular);
+        const float statusMaxW = std::max(0.0f, l.contentArea.width() - pctW - dip(12.0f, s));
+        const std::string statusLine = font.truncateToWidth(
+                state.progressCanceling ? std::string("Canceling...") : state.config.message,
+                UiFontSize::Regular, statusMaxW);
+        if (!statusLine.empty()) {
+            mb.text(font, statusLine, UiFontSize::Regular,
+                    l.contentArea.x0, msgTop, msgH, false, msgCol, &l.contentArea);
+        }
+        mb.text(font, pctStr, UiFontSize::Regular,
+                l.contentArea.x1 - pctW, msgTop, msgH, false, titleCol, &l.contentArea);
+
+        if (l.progressTrack.valid()) {
+            const float trackRad = l.progressTrack.height() * 0.5f;
+            const ThemeColor trackBg = dark ? ThemeColor{14, 14, 16, 255} : ThemeColor{228, 230, 236, 255};
+            const ThemeColor trackBd = dark ? ThemeColor{48, 48, 54, 255} : ThemeColor{202, 204, 212, 255};
+            mb.rect(l.progressTrack, trackBg, trackRad);
+            const float fillW = std::round(l.progressTrack.width() * pct);
+            if (fillW >= 2.0f) {
+                const UiRect fillRect{
+                    l.progressTrack.x0,
+                    l.progressTrack.y0,
+                    std::min(l.progressTrack.x1, l.progressTrack.x0 + std::max(fillW, l.progressTrack.height())),
+                    l.progressTrack.y1
+                };
+                mb.rectClipped(fillRect, pal.accent, l.progressTrack, trackRad);
+            }
+            mb.rect(l.progressTrack, trackBd, trackRad, 1.0f);
+        }
+    } else if (!state.config.message.empty()) {
         const float msgTop = l.contentArea.y0 + titleH + dip(8.0f, s);
         float msgBottom = l.contentArea.y1;
         if (state.config.hasInput && l.inputBox.valid()) msgBottom = std::min(msgBottom, l.inputBox.y0 - dip(6.0f, s));
@@ -407,25 +467,31 @@ void appendModalDialogMesh(
                 box.x1 + dip(9.0f, s), l.checkboxRow.y0, l.checkboxRow.height(), true, titleCol, &l.checkboxRow);
     }
 
-    // 8. Footer Buttons (optional Cancel + Confirm).
+    // 8. Footer Buttons (optional Cancel + optional Confirm).
     if (l.cancelBtn.valid()) {
-        const bool hov = (state.hovered == ModalHitId::CancelButton);
-        const bool prs = (state.pressed == ModalHitId::CancelButton && hov);
+        const bool disabled = state.config.isProgress && state.progressCanceling;
+        const bool hov = !disabled && (state.hovered == ModalHitId::CancelButton);
+        const bool prs = !disabled && (state.pressed == ModalHitId::CancelButton && hov);
         const ThemeColor bg = dark
                 ? (prs ? ThemeColor{28, 28, 31, 255}
                        : (hov ? ThemeColor{42, 42, 46, 255} : ThemeColor{31, 31, 34, 255}))
                 : (prs ? ThemeColor{236, 236, 240, 255}
                        : (hov ? ThemeColor{246, 246, 249, 255} : ThemeColor{255, 255, 255, 255}));
         const ThemeColor bd = dark ? ThemeColor{56, 56, 62, 255} : ThemeColor{208, 210, 216, 255};
-        const ThemeColor fg = dark ? ThemeColor{242, 242, 245, 255} : ThemeColor{26, 26, 28, 255};
+        const ThemeColor fg = disabled
+                ? (dark ? ThemeColor{140, 142, 148, 255} : ThemeColor{132, 134, 140, 255})
+                : (dark ? ThemeColor{242, 242, 245, 255} : ThemeColor{26, 26, 28, 255});
+        const std::string cancelText = disabled
+                ? std::string("Canceling...")
+                : (state.config.cancelLabel.empty() ? std::string("Cancel") : state.config.cancelLabel);
         mb.rect(l.cancelBtn, bg, btnRad);
         mb.rect(l.cancelBtn, bd, btnRad, 1.0f);
-        const float tw = font.measureWidth(state.config.cancelLabel, UiFontSize::Regular);
-        mb.text(font, state.config.cancelLabel, UiFontSize::Regular,
+        const float tw = font.measureWidth(cancelText, UiFontSize::Regular);
+        mb.text(font, cancelText, UiFontSize::Regular,
                 l.cancelBtn.x0 + (l.cancelBtn.width() - tw) * 0.5f,
                 l.cancelBtn.y0, l.cancelBtn.height(), true, fg, &l.cancelBtn);
     }
-    {
+    if (l.confirmBtn.valid()) {
         const bool hov = (state.hovered == ModalHitId::ConfirmButton);
         const bool prs = (state.pressed == ModalHitId::ConfirmButton && hov);
         const bool lightDanger = (!dark && state.config.tone == ModalTone::Danger);

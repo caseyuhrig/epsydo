@@ -553,6 +553,10 @@ struct ViewerApp {
             bool selectStemOnly,
             const std::string& confirmLabel,
             std::function<std::string(const std::string&)> validator = nullptr);
+    struct ProgressModalHost makeProgressModalHost(
+            ModalTone tone,
+            const std::string& title,
+            const std::string& initialStatus);
     void rebuildExplorerUiMesh(int fbWidth, int fbHeight, bool alreadyPrepared = false);
     void ensureSelectedThumbVisible(int fbWidth, int fbHeight);
     bool allVisibleThumbsReady(int fbWidth, int fbHeight) const;

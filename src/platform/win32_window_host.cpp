@@ -116,7 +116,6 @@ struct WindowHost::Impl {
 
     // Auxiliary native windows.
     win32_internal::NativeMetadataWindow metadataWindow;
-    win32_internal::NativeProgressDialog progressDialog;
 
     static HCURSOR cursorHandleForShape(const CursorShape shape) {
         switch (shape) {
@@ -234,7 +233,10 @@ struct WindowHost::Impl {
         if (msg == WM_CLOSE) {
             if (host != nullptr) {
                 if (host->cb.isTransferInProgress && host->cb.isTransferInProgress()) {
-                    host->progressDialog.flashAttention();
+                    if (HWND target = host->activeHwnd(); target != nullptr) {
+                        SetForegroundWindow(target);
+                        FlashWindow(target, TRUE);
+                    }
                     return 0;
                 }
                 if (host->cb.onCloseRequested) {
@@ -303,7 +305,7 @@ struct WindowHost::Impl {
                 }
             }
             if (msg == WM_CLOSE && transferActive) {
-                host->progressDialog.flashAttention();
+                FlashWindow(hwnd, TRUE);
                 return 0;
             }
             if (msg == WM_NCHITTEST) {
@@ -614,7 +616,6 @@ void WindowHost::attachSlot(const int slotIndex, GLFWwindow* window) {
 
 void WindowHost::detachAndDestroy() {
     if (!impl_) return;
-    impl_->progressDialog.close();
     impl_->metadataWindow.close(/*invokeCloseCallback=*/false);
 
     for (auto& slot : impl_->slots) {
@@ -636,8 +637,6 @@ void WindowHost::detachAndDestroy() {
         impl_->ownerHwnd = nullptr;
         if (--Impl::gHostRefCount <= 0) {
             Impl::gHostRefCount = 0;
-            win32_internal::Win32WindowBase::unregisterWindowClass(
-                    win32_internal::NativeProgressDialog::kWindowClass);
             win32_internal::Win32WindowBase::unregisterWindowClass(
                     win32_internal::NativeMetadataWindow::kWindowClass);
             UnregisterClassW(OWNER_WINDOW_CLASS, GetModuleHandleW(nullptr));
@@ -1097,7 +1096,7 @@ int WindowHost::findTopmostHostAtPoint(
         if (excludeHost != nullptr && excludeHost->impl_) {
             const auto& ex = *excludeHost->impl_;
             if (h == ex.ownerHwnd || h == ex.slots[0].hwnd || h == ex.slots[1].hwnd ||
-                h == ex.metadataWindow.hwnd() || h == ex.progressDialog.hwnd()) {
+                h == ex.metadataWindow.hwnd()) {
                 continue;
             }
         }
@@ -1398,50 +1397,6 @@ void WindowHost::closeMetadataWindow(const int activeSlotToFocus) {
     if (!impl_->metadataWindow.isOpen()) return;
     impl_->metadataWindow.close(/*invokeCloseCallback=*/false);
     impl_->focusSlotIfShown(activeSlotToFocus);
-}
-
-void WindowHost::openProgressDialog(
-        const Rect& monitorRect, const std::string& title, const size_t totalSteps,
-        std::atomic<bool>& cancelFlag) {
-    impl_->progressDialog.open(
-            impl_->ownerHwnd,
-            impl_->appIcons.big.get(),
-            impl_->appIcons.smallIcon.get(),
-            monitorRect,
-            title,
-            totalSteps,
-            cancelFlag);
-}
-
-void WindowHost::updateProgressDialog(const std::string& statusText, const int pos0ToTotalTimes1000) {
-    impl_->progressDialog.update(statusText, pos0ToTotalTimes1000);
-}
-
-void WindowHost::bringProgressDialogToFront() {
-    impl_->progressDialog.bringToFront();
-}
-
-void WindowHost::closeProgressDialog() {
-    impl_->progressDialog.close();
-}
-
-void WindowHost::pumpDialogEvents(const int waitMs) {
-    MSG msg{};
-    while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
-        if (msg.message == WM_QUIT) {
-            impl_->progressDialog.requestCancel();
-            PostQuitMessage(static_cast<int>(msg.wParam));
-            return;
-        }
-        if (impl_->progressDialog.isDialogMessage(msg)) {
-            continue;
-        }
-        TranslateMessage(&msg);
-        DispatchMessageW(&msg);
-    }
-    if (waitMs > 0) {
-        MsgWaitForMultipleObjects(0, nullptr, FALSE, static_cast<DWORD>(waitMs), QS_ALLINPUT);
-    }
 }
 
 }  // namespace platform

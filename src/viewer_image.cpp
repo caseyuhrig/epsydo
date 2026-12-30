@@ -1902,7 +1902,6 @@ void ViewerApp::destroy() {
     destroyed = true;
     log("Shutdown started");
     stopVideoPreview();
-    windowHost.closeProgressDialog();
     windowHost.closeMetadataWindow(-1);
     // Hide the viewer immediately so quitting feels instant and never triggers "Not Responding"
     // while background thumbnail/prefetch workers finish any in-flight decode.

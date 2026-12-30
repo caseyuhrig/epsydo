@@ -29,6 +29,7 @@ struct ModalDialogConfig {
     std::string confirmLabel = "OK";
     std::string cancelLabel = "Cancel";
     bool hasInput = false;
+    bool isProgress = false;
     std::string initialInput;
     bool selectStemOnly = false;
     std::string checkboxLabel;     // Empty for no checkbox.
@@ -45,6 +46,7 @@ struct ModalDialogLayout {
     UiRect bannerArea;
     UiRect contentArea;
     UiRect inputBox;
+    UiRect progressTrack;
     UiRect checkboxRow;
     UiRect cancelBtn;
     UiRect confirmBtn;
@@ -57,6 +59,9 @@ struct ModalDialogState {
     size_t& caretPos = input.caretByte;       // Byte index in inputText (UTF-8 boundary)
     size_t& selAnchor = input.selAnchorByte;  // Byte index of selection anchor
     std::string errorText;
+
+    float progressFraction = 0.0f;  // 0.0 .. 1.0 when config.isProgress is true
+    bool progressCanceling = false;
 
     ModalHitId hovered = ModalHitId::None;
     ModalHitId pressed = ModalHitId::None;
@@ -71,6 +76,8 @@ struct ModalDialogState {
         : config(o.config),
           input(o.input),
           errorText(o.errorText),
+          progressFraction(o.progressFraction),
+          progressCanceling(o.progressCanceling),
           hovered(o.hovered),
           pressed(o.pressed),
           draggingSelection(o.draggingSelection),
@@ -82,6 +89,8 @@ struct ModalDialogState {
             config = o.config;
             input = o.input;
             errorText = o.errorText;
+            progressFraction = o.progressFraction;
+            progressCanceling = o.progressCanceling;
             hovered = o.hovered;
             pressed = o.pressed;
             draggingSelection = o.draggingSelection;
@@ -95,6 +104,8 @@ struct ModalDialogState {
         : config(std::move(o.config)),
           input(std::move(o.input)),
           errorText(std::move(o.errorText)),
+          progressFraction(o.progressFraction),
+          progressCanceling(o.progressCanceling),
           hovered(o.hovered),
           pressed(o.pressed),
           draggingSelection(o.draggingSelection),
@@ -106,6 +117,8 @@ struct ModalDialogState {
             config = std::move(o.config);
             input = std::move(o.input);
             errorText = std::move(o.errorText);
+            progressFraction = o.progressFraction;
+            progressCanceling = o.progressCanceling;
             hovered = o.hovered;
             pressed = o.pressed;
             draggingSelection = o.draggingSelection;

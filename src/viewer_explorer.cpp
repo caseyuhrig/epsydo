@@ -1,4 +1,5 @@
 #include "viewer_app.h"
+#include "progress_task.h"
 #include "settings.h"
 
 #include <filament/Engine.h>
@@ -1386,7 +1387,7 @@ void ViewerApp::prepareExplorerStateAndRegions(const int fbWidth, const int fbHe
 }
 
 void ViewerApp::tryConfirmActiveModal() {
-    if (!modalActive) return;
+    if (!modalActive || modalState.config.isProgress) return;
     if (modalState.config.hasInput && modalValidator) {
         const std::string err = modalValidator(modalState.inputText);
         if (!err.empty()) {
@@ -1489,6 +1490,83 @@ std::optional<std::string> ViewerApp::showInputModal(
     return modalState.inputText;
 }
 
+ProgressModalHost ViewerApp::makeProgressModalHost(
+        const ModalTone tone,
+        const std::string& title,
+        const std::string& initialStatus) {
+    ProgressModalHost host;
+    host.open = [this, tone, title, initialStatus]() {
+        if (activeWindow() == nullptr) return;
+        stopVideoPreview();
+        ensureUiResourcesInitialized();
+        ModalDialogConfig cfg;
+        cfg.tone = tone;
+        cfg.title = title;
+        cfg.message = initialStatus;
+        cfg.cancelLabel = "Cancel";
+        cfg.isProgress = true;
+        modalState.init(std::move(cfg));
+        modalValidator = nullptr;
+        modalActive = true;
+        resetCursorIdle(true);
+        windowHost.setCursorShape(activeSlot, platform::CursorShape::Arrow);
+        uiDirty = true;
+        needsRender = true;
+        renderSlot(active());
+    };
+    host.update = [this](const std::string& statusText, const float fraction) {
+        if (!modalActive || !modalState.config.isProgress) return;
+        if (!statusText.empty() && !modalState.progressCanceling) {
+            modalState.config.message = statusText;
+        }
+        modalState.progressFraction = std::clamp(fraction, 0.0f, 1.0f);
+        uiDirty = true;
+        needsRender = true;
+    };
+    host.pumpAndCheckCancel = [this](const int waitMs) -> bool {
+        if (waitMs > 0) {
+            glfwWaitEventsTimeout(static_cast<double>(waitMs) / 1000.0);
+        } else {
+            glfwPollEvents();
+        }
+        if (needsRender && activeWindow() != nullptr) {
+            renderSlot(active());
+        }
+        if (shared != nullptr) {
+            for (auto& other : shared->windows) {
+                if (other.get() != this && other->needsRender && other->activeWindow() != nullptr) {
+                    other->renderSlot(other->active());
+                }
+            }
+        }
+        const bool closing = closeRequested ||
+                (slots[0].window != nullptr && glfwWindowShouldClose(slots[0].window)) ||
+                (slots[1].window != nullptr && glfwWindowShouldClose(slots[1].window));
+        if (closing && modalActive && modalState.config.isProgress && !modalState.progressCanceling) {
+            modalState.progressCanceling = true;
+            uiDirty = true;
+            needsRender = true;
+        }
+        return closing || (modalActive && modalState.config.isProgress && modalState.progressCanceling);
+    };
+    host.close = [this]() {
+        if (!modalActive || !modalState.config.isProgress) return;
+        modalActive = false;
+        modalValidator = nullptr;
+        windowHost.setCursorShape(activeSlot, platform::CursorShape::Arrow);
+        resetCursorIdle(true);
+        if (!thumbnailMode) {
+            uiMesh.hide(scene);
+        }
+        uiDirty = true;
+        needsRender = true;
+        if (activeWindow() != nullptr) {
+            renderSlot(active());
+        }
+    };
+    return host;
+}
+
 void ViewerApp::rebuildExplorerUiMesh(const int fbWidth, const int fbHeight, const bool alreadyPrepared) {
     if (engine == nullptr || scene == nullptr) return;
     if (!thumbnailMode && !modalActive && !hasActiveToast()) {
@@ -1575,6 +1653,7 @@ void ViewerApp::rebuildExplorerUiMesh(const int fbWidth, const int fbHeight, con
                 offsetRect(modalLayout.bannerArea);
                 offsetRect(modalLayout.contentArea);
                 offsetRect(modalLayout.inputBox);
+                offsetRect(modalLayout.progressTrack);
                 offsetRect(modalLayout.cancelBtn);
                 offsetRect(modalLayout.confirmBtn);
             }
@@ -3359,7 +3438,6 @@ void ViewerApp::refreshCurrentFolder() {
     starDirty = true;
     uiDirty = true;
     needsRender = true;
-    showToast("Refreshed", "Folder contents reloaded", ModalTone::Positive);
 }
 
 void ViewerApp::navigateToParentFolder() {

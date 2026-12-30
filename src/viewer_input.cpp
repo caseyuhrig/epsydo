@@ -990,8 +990,16 @@ void onKey(GLFWwindow* window, const int key, const int scancode, const int acti
         const bool ctrl = (mods & GLFW_MOD_CONTROL) != 0 && (mods & (GLFW_MOD_ALT | GLFW_MOD_SUPER)) == 0;
         if (action == GLFW_PRESS) {
             if (key == GLFW_KEY_ESCAPE) {
-                app->modalState.accepted = false;
-                app->modalState.finished = true;
+                if (app->modalState.config.isProgress) {
+                    if (!app->modalState.progressCanceling) {
+                        app->modalState.progressCanceling = true;
+                        app->uiDirty = true;
+                        app->needsRender = true;
+                    }
+                } else {
+                    app->modalState.accepted = false;
+                    app->modalState.finished = true;
+                }
                 return;
             }
             if (key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER) {
@@ -1077,8 +1085,12 @@ void onMouseButton(GLFWwindow* window, const int button, const int action, const
             app->needsRender = true;
             if (pressed == hit) {
                 if (hit == ModalHitId::CancelButton) {
-                    app->modalState.accepted = false;
-                    app->modalState.finished = true;
+                    if (app->modalState.config.isProgress) {
+                        app->modalState.progressCanceling = true;
+                    } else {
+                        app->modalState.accepted = false;
+                        app->modalState.finished = true;
+                    }
                 } else if (hit == ModalHitId::ConfirmButton) {
                     app->tryConfirmActiveModal();
                 } else if (hit == ModalHitId::Checkbox) {
