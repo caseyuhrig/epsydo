@@ -35,7 +35,7 @@ struct CompletedThumb {
 class ThumbGenerator {
 public:
     static constexpr int MAX_THUMB_DIM = 512;
-    static constexpr uint8_t THUMB_MIP_LEVELS = 4;  // 512, 256, 128, 64
+    static constexpr uint8_t THUMB_MIP_LEVELS = 5;  // 512, 256, 128, 64, 32 (levels 1..4 fit 256px 2x2 quadrants)
 
     // PDFs larger than 20 MB bypass Windows Shell and render page 1 natively to avoid
     // slow/hanging third-party Shell PDF handlers.
@@ -78,5 +78,6 @@ public:
             uint8_t bgG,
             uint8_t bgB,
             const std::function<bool()>& isCancelled,
-            bool useMoviePosters = false) const;
+            bool useMoviePosters = false,
+            bool allowOnlineMediaArt = true) const;
 };

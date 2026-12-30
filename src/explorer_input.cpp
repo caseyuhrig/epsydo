@@ -184,6 +184,9 @@ void ExplorerWindow::handleExplorerDropdownAction(const ExplorerMenuAction act) 
         case ExplorerMenuAction::ToggleFilenames:
             enqueueCommand(WindowCommandKind::ToggleCaptions);
             break;
+        case ExplorerMenuAction::ToggleOnlineMediaArt:
+            setOnlineMediaArt(!onlineMediaArt);
+            break;
         case ExplorerMenuAction::ToggleMoviePosters:
             setUseMoviePosters(!useMoviePosters);
             break;
@@ -249,9 +252,6 @@ void ExplorerWindow::handleExplorerDropdownAction(const ExplorerMenuAction act) 
             break;
         case ExplorerMenuAction::ToolFindSimilar:
             enqueueCommand(WindowCommandKind::FindSimilar);
-            break;
-        case ExplorerMenuAction::ToolRecycleSimilarLowerRes:
-            enqueueCommand(WindowCommandKind::RecycleSimilarLowerRes);
             break;
         case ExplorerMenuAction::ToolExactDuplicates:
             enqueueCommand(WindowCommandKind::CheckDuplicates);
@@ -324,7 +324,6 @@ void ExplorerWindow::handleExplorerAction(const ExplorerHitResult& hit, const bo
                     starDirty = true;
                     uiDirty = true;
                     needsRender = true;
-                    showToast("Folder Created", utf8FromPath(created->filename()), ModalTone::Positive);
                 } else {
                     showToast("Create Folder Failed", "Could not create a new subfolder here.", ModalTone::Danger, 2800);
                 }
@@ -579,6 +578,7 @@ void ExplorerWindow::showContextMenu(const int screenX, const int screenY) {
     state.hasItem = !itemPath.empty();
     state.selectedCount = thumbnailMode ? thumbSelection.size() : 0;
     state.hasImage = !targetPath.empty();
+    state.canCopyImage = !targetPath.empty() && FolderIndex::isSupportedImageExtension(targetPath);
     state.infoOpen = windowHost.isMetadataWindowOpen();
     state.isFavorite = state.hasImage && favorites.contains(targetPath);
     state.hasFolderFavorites = hasFavoritesInFolder();
@@ -626,9 +626,11 @@ void ExplorerWindow::showContextMenu(const int screenX, const int screenY) {
             }
             break;
         case platform::MenuAction::CopyImage:
-            if (state.hasImage) {
+            if (state.canCopyImage) {
                 if (copyImageToClipboard(activeWindow(), targetPath)) {
                     showToast("Copied Image", utf8FromPath(targetPath.filename()), ModalTone::Positive, 2000);
+                } else {
+                    showToast("Copy Failed", "Could not decode " + utf8FromPath(targetPath.filename()), ModalTone::Danger, 2800);
                 }
             }
             break;
@@ -764,9 +766,11 @@ void ExplorerWindow::processPendingCommands() {
             case WindowCommandKind::CopyImage: {
                 const std::filesystem::path imgPath = activeContextFilePath();
                 const std::filesystem::path itemPath = activeContextPath();
-                if (!imgPath.empty()) {
+                if (!imgPath.empty() && FolderIndex::isSupportedImageExtension(imgPath)) {
                     if (copyImageToClipboard(activeWindow(), imgPath)) {
                         showToast("Copied Image", utf8FromPath(imgPath.filename()), ModalTone::Positive, 2000);
+                    } else {
+                        showToast("Copy Failed", "Could not decode " + utf8FromPath(imgPath.filename()), ModalTone::Danger, 2800);
                     }
                 } else if (!itemPath.empty()) {
                     const std::string fname = utf8FromPath(resolveFullPath(itemPath).filename());
@@ -816,9 +820,6 @@ void ExplorerWindow::processPendingCommands() {
                 break;
             case WindowCommandKind::FindSimilar:
                 checkForSimilarImages();
-                break;
-            case WindowCommandKind::RecycleSimilarLowerRes:
-                recycleSimilarLowerRes();
                 break;
             case WindowCommandKind::ToggleInfo:
                 toggleMetadataWindow();
@@ -1148,7 +1149,8 @@ void onMouseButton(GLFWwindow* window, const int button, const int action, const
             }
             if (app->navSplitterDragging) {
                 app->navSplitterDragging = false;
-                app->saveSettings();
+                const int savedNavW = app->navPaneWidthDip;
+                app->updateFolderSettings([savedNavW](AppSettings& s) { s.navPaneWidthDip = savedNavW; });
             }
             if (app->navScrollbarDragging) {
                 app->navScrollbarDragging = false;
@@ -1538,7 +1540,8 @@ void onCursorPos(GLFWwindow* window, const double xpos, const double ypos) {
         if (app->navSplitterDragging) {
             if (glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) != GLFW_PRESS) {
                 app->navSplitterDragging = false;
-                app->saveSettings();
+                const int savedNavW = app->navPaneWidthDip;
+                app->updateFolderSettings([savedNavW](AppSettings& s) { s.navPaneWidthDip = savedNavW; });
                 return;
             }
             app->windowHost.setCursorShape(app->activeSlot, platform::CursorShape::ResizeEW);

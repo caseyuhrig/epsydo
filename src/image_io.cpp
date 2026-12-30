@@ -16,6 +16,7 @@
 #include <webp/demux.h>
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstdint>
@@ -105,7 +106,56 @@ bool readAllBytes(const std::filesystem::path& filePath, std::vector<uint8_t>& o
 struct PngWriteCtx {
     FILE* file = nullptr;
     bool failed = false;
+    std::vector<uint8_t> injectAfterIhdr;
+    size_t writtenBytes = 0;
+    bool injected = false;
 };
+
+uint32_t pngCrc32(const uint8_t* data, const size_t len) {
+    static const auto table = []() {
+        std::array<uint32_t, 256> t{};
+        for (uint32_t n = 0; n < 256; n++) {
+            uint32_t c = n;
+            for (int k = 0; k < 8; k++) {
+                c = (c & 1u) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
+            }
+            t[n] = c;
+        }
+        return t;
+    }();
+    uint32_t c = 0xFFFFFFFFu;
+    for (size_t i = 0; i < len; i++) {
+        c = table[(c ^ data[i]) & 0xFFu] ^ (c >> 8);
+    }
+    return c ^ 0xFFFFFFFFu;
+}
+
+std::vector<uint8_t> buildPngStampTextChunk(const file_utils::FileStamp& stamp) {
+    if (!stamp.valid) return {};
+    static constexpr const char kKey[] = "epsydo_stamp";
+    const std::string val = std::to_string(stamp.mtimeTicks) + ":" + std::to_string(stamp.size);
+    const size_t payloadLen = (sizeof(kKey) - 1u) + 1u + val.size();  // keyword + NUL + text
+    std::vector<uint8_t> chunk;
+    chunk.reserve(12u + payloadLen);
+    auto pushBe32 = [&](const uint32_t v) {
+        chunk.push_back(static_cast<uint8_t>((v >> 24) & 0xFFu));
+        chunk.push_back(static_cast<uint8_t>((v >> 16) & 0xFFu));
+        chunk.push_back(static_cast<uint8_t>((v >> 8) & 0xFFu));
+        chunk.push_back(static_cast<uint8_t>(v & 0xFFu));
+    };
+    pushBe32(static_cast<uint32_t>(payloadLen));
+    const size_t typeStart = chunk.size();
+    chunk.push_back('t');
+    chunk.push_back('E');
+    chunk.push_back('X');
+    chunk.push_back('t');
+    chunk.insert(chunk.end(), kKey, kKey + (sizeof(kKey) - 1u));
+    chunk.push_back(0);
+    chunk.insert(chunk.end(), val.begin(), val.end());
+    const uint32_t crc = pngCrc32(chunk.data() + typeStart, chunk.size() - typeStart);
+    pushBe32(crc);
+    return chunk;
+}
 
 void writeChunkToFile(void* context, void* data, const int size) {
     auto* ctx = static_cast<PngWriteCtx*>(context);
@@ -115,10 +165,37 @@ void writeChunkToFile(void* context, void* data, const int size) {
         ctx->failed = true;
         return;
     }
+    const auto* bytes = static_cast<const uint8_t*>(data);
     const size_t expected = static_cast<size_t>(size);
-    if (std::fwrite(data, 1, expected, ctx->file) != expected) {
-        ctx->failed = true;
+    // PNG signature (8 bytes) + IHDR chunk (4 len + 4 type + 13 data + 4 CRC = 25 bytes) = 33 bytes.
+    constexpr size_t kAfterIhdrOffset = 33u;
+    if (!ctx->injected && !ctx->injectAfterIhdr.empty() &&
+        ctx->writtenBytes <= kAfterIhdrOffset &&
+        ctx->writtenBytes + expected >= kAfterIhdrOffset) {
+        const size_t firstPart = kAfterIhdrOffset - ctx->writtenBytes;
+        if (firstPart > 0 && std::fwrite(bytes, 1, firstPart, ctx->file) != firstPart) {
+            ctx->failed = true;
+            return;
+        }
+        if (std::fwrite(ctx->injectAfterIhdr.data(), 1, ctx->injectAfterIhdr.size(), ctx->file) !=
+            ctx->injectAfterIhdr.size()) {
+            ctx->failed = true;
+            return;
+        }
+        ctx->injected = true;
+        const size_t secondPart = expected - firstPart;
+        if (secondPart > 0 && std::fwrite(bytes + firstPart, 1, secondPart, ctx->file) != secondPart) {
+            ctx->failed = true;
+            return;
+        }
+        ctx->writtenBytes += expected;
+        return;
     }
+    if (std::fwrite(bytes, 1, expected, ctx->file) != expected) {
+        ctx->failed = true;
+        return;
+    }
+    ctx->writtenBytes += expected;
 }
 
 bool isWebpHeader(const uint8_t* data, const size_t size) {
@@ -347,9 +424,81 @@ LoadedImage decodeWebpBuffer(const uint8_t* data, const size_t size, const std::
     return result;
 }
 
+// Zero-allocation GIF header + block pre-scan to check logical screen size and frame count
+// before letting stbi_load_gif_from_memory expand every frame into memory.
+bool prescanGifAnimationWithinLimits(const uint8_t* data, const size_t size, bool& outHasMultipleFrames) {
+    outHasMultipleFrames = false;
+    if (data == nullptr || size < 14) return false;
+    if (std::memcmp(data, "GIF87a", 6) != 0 && std::memcmp(data, "GIF89a", 6) != 0) return false;
+
+    const uint64_t width = static_cast<uint64_t>(data[6]) | (static_cast<uint64_t>(data[7]) << 8);
+    const uint64_t height = static_cast<uint64_t>(data[8]) | (static_cast<uint64_t>(data[9]) << 8);
+    if (width == 0 || height == 0) return false;
+    const uint64_t frameBytes = width * height * 4ull;
+    if (frameBytes == 0 || frameBytes > MAX_ANIMATION_BYTES) return false;
+
+    size_t pos = 13;
+    if ((data[10] & 0x80u) != 0) {
+        const size_t gctEntries = size_t{1} << ((data[10] & 0x07u) + 1u);
+        const size_t gctBytes = gctEntries * 3u;
+        if (pos + gctBytes > size) return false;
+        pos += gctBytes;
+    }
+
+    auto skipSubBlocks = [&]() -> bool {
+        while (pos < size) {
+            const uint8_t blockLen = data[pos++];
+            if (blockLen == 0) return true;
+            if (pos + blockLen > size) return false;
+            pos += blockLen;
+        }
+        return false;
+    };
+
+    int frameCount = 0;
+    while (pos < size) {
+        const uint8_t intro = data[pos++];
+        if (intro == 0x3Bu) {  // Trailer
+            break;
+        }
+        if (intro == 0x2Cu) {  // Image Descriptor
+            if (pos + 9 > size) return false;
+            const uint8_t packed = data[pos + 8];
+            pos += 9;
+            if ((packed & 0x80u) != 0) {
+                const size_t lctEntries = size_t{1} << ((packed & 0x07u) + 1u);
+                const size_t lctBytes = lctEntries * 3u;
+                if (pos + lctBytes > size) return false;
+                pos += lctBytes;
+            }
+            if (pos >= size) return false;
+            pos++;  // LZW minimum code size
+            if (!skipSubBlocks()) return false;
+
+            frameCount++;
+            if (frameCount > MAX_ANIMATION_FRAMES ||
+                static_cast<uint64_t>(frameCount) > (MAX_ANIMATION_BYTES / frameBytes)) {
+                return false;
+            }
+        } else if (intro == 0x21u) {  // Extension
+            if (pos >= size) return false;
+            pos++;  // Extension label
+            if (!skipSubBlocks()) return false;
+        } else if (intro == 0x00u) {
+            continue;  // Padding
+        } else {
+            return false;
+        }
+    }
+
+    outHasMultipleFrames = (frameCount > 1);
+    return frameCount > 0;
+}
+
 LoadedImage decodeGifBuffer(const uint8_t* data, const size_t size, const std::string& displayPath, const bool decodeAnimation) {
     LoadedImage result;
-    if (decodeAnimation) {
+    bool hasMultipleFrames = false;
+    if (decodeAnimation && prescanGifAnimationWithinLimits(data, size, hasMultipleFrames) && hasMultipleFrames) {
         int* delays = nullptr;
         int w = 0;
         int h = 0;
@@ -549,7 +698,12 @@ std::vector<uint8_t> resizeRgbaSrgb(
     }
 }
 
-bool writePngFileAtomic(const std::filesystem::path& targetPath, const uint8_t* rgba, const int width, const int height) {
+bool writePngFileAtomic(
+        const std::filesystem::path& targetPath,
+        const uint8_t* rgba,
+        const int width,
+        const int height,
+        const std::optional<file_utils::FileStamp>& sourceStamp) {
     std::filesystem::path tempPath;
     try {
         if (rgba == nullptr || width <= 0 || height <= 0 || width > 16384 || height > 16384 || targetPath.empty()) {
@@ -570,6 +724,9 @@ bool writePngFileAtomic(const std::filesystem::path& targetPath, const uint8_t* 
 
         initStbiWriteDefaults();
         PngWriteCtx ctx{file.get(), false};
+        if (sourceStamp.has_value() && sourceStamp->valid) {
+            ctx.injectAfterIhdr = buildPngStampTextChunk(*sourceStamp);
+        }
         const int ok = stbi_write_png_to_func(writeChunkToFile, &ctx, width, height, 4, rgba, width * 4);
         const bool writeOk = (ok != 0) && !ctx.failed && (std::fflush(file.get()) == 0) && (std::ferror(file.get()) == 0);
         const bool closeOk = (std::fclose(file.release()) == 0);
@@ -591,6 +748,62 @@ bool writePngFileAtomic(const std::filesystem::path& targetPath, const uint8_t* 
         }
         return false;
     }
+}
+
+file_utils::FileStamp readPngFileStamp(const std::filesystem::path& pngPath) {
+    file_utils::FileStamp stamp;
+    if (pngPath.empty()) return stamp;
+    UniqueFile file(openFilePortable(pngPath, "rb"));
+    if (!file) return stamp;
+
+    uint8_t buf[256]{};
+    const size_t n = std::fread(buf, 1, sizeof(buf), file.get());
+    static constexpr uint8_t kPngSig[8] = {137, 80, 78, 71, 13, 10, 26, 10};
+    if (n < 33u || std::memcmp(buf, kPngSig, 8) != 0) return stamp;
+
+    auto readBe32 = [&](const size_t off) -> uint32_t {
+        return (static_cast<uint32_t>(buf[off]) << 24) |
+               (static_cast<uint32_t>(buf[off + 1]) << 16) |
+               (static_cast<uint32_t>(buf[off + 2]) << 8) |
+               static_cast<uint32_t>(buf[off + 3]);
+    };
+
+    size_t pos = 8u;
+    while (pos + 12u <= n) {
+        const uint32_t len = readBe32(pos);
+        const char* type = reinterpret_cast<const char*>(buf + pos + 4u);
+        const size_t dataStart = pos + 8u;
+        if (std::memcmp(type, "IDAT", 4) == 0 || std::memcmp(type, "IEND", 4) == 0) {
+            break;
+        }
+        if (dataStart + static_cast<size_t>(len) + 4u > n) {
+            break;
+        }
+        if (std::memcmp(type, "tEXt", 4) == 0 && len > 14u && len < 160u) {
+            static constexpr const char kKey[] = "epsydo_stamp";
+            constexpr size_t kKeyLen = sizeof(kKey) - 1u;
+            if (std::memcmp(buf + dataStart, kKey, kKeyLen) == 0 && buf[dataStart + kKeyLen] == 0) {
+                const char* valStart = reinterpret_cast<const char*>(buf + dataStart + kKeyLen + 1u);
+                const size_t valLen = static_cast<size_t>(len) - (kKeyLen + 1u);
+                const std::string val(valStart, valLen);
+                const size_t colon = val.find(':');
+                if (colon != std::string::npos && colon > 0 && colon + 1u < val.size()) {
+                    try {
+                        const int64_t mtime = std::stoll(val.substr(0, colon));
+                        const uint64_t sz = std::stoull(val.substr(colon + 1u));
+                        stamp.valid = true;
+                        stamp.mtimeTicks = mtime;
+                        stamp.size = sz;
+                        return stamp;
+                    } catch (...) {
+                        return {};
+                    }
+                }
+            }
+        }
+        pos = dataStart + static_cast<size_t>(len) + 4u;
+    }
+    return stamp;
 }
 
 bool probeImageDimensions(const std::filesystem::path& filePath, int& width, int& height, int& channels) {

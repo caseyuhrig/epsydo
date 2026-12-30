@@ -1,5 +1,7 @@
 #pragma once
 
+#include "file_utils.h"
+
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -91,7 +93,17 @@ std::vector<uint8_t> resizeRgbaSrgb(
         const unsigned char* srcPixels, int srcWidth, int srcHeight, int dstWidth, int dstHeight);
 
 // Writes RGBA8 pixels to a PNG file atomically (via temporary file + rename).
-bool writePngFileAtomic(const std::filesystem::path& targetPath, const uint8_t* rgba, int width, int height);
+// When sourceStamp is provided and valid, embeds an `epsydo_stamp` PNG tEXt chunk right after
+// IHDR so cache freshness checks can verify exact source mtime + byte size without full decode.
+bool writePngFileAtomic(
+        const std::filesystem::path& targetPath,
+        const uint8_t* rgba,
+        int width,
+        int height,
+        const std::optional<file_utils::FileStamp>& sourceStamp = std::nullopt);
+
+// Reads the embedded `epsydo_stamp` PNG tEXt chunk from the header of a cached thumbnail PNG.
+file_utils::FileStamp readPngFileStamp(const std::filesystem::path& pngPath);
 
 // Shared video & audio extension classifiers (forwarding to file_utils).
 bool isSupportedVideoExtension(const std::filesystem::path& filePath);

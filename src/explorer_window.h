@@ -13,6 +13,7 @@
 #include "media_decode.h"
 #include "modal_dialog.h"
 #include "platform.h"
+#include "progress_task.h"
 #include "shared_runtime.h"
 #include "thumb_cache.h"
 #include "toast_overlay.h"
@@ -171,6 +172,7 @@ struct ExplorerWindow {
     bool thumbCaptionsVisible = true;
     bool thumbGalleryMode = false;
     bool useMoviePosters = false;
+    bool onlineMediaArt = true;
     ExplorerDropdownKind openDropdown = ExplorerDropdownKind::None;
     ExplorerFilterType thumbFilterType = ExplorerFilterType::All;
     ExplorerOrientationFilter thumbFilterOrient = ExplorerOrientationFilter::Any;
@@ -183,12 +185,6 @@ struct ExplorerWindow {
     bool lastSearchCaretVisible = true;
     bool similarReviewActive = false;
     std::vector<std::filesystem::path> similarGroupedPaths;
-    // Copies that cleanup may recycle, each with the image that must still exist when it does.
-    struct SimilarLowerRes {
-        std::filesystem::path path;
-        std::filesystem::path keptPath;
-    };
-    std::vector<SimilarLowerRes> similarLowerRes;
     size_t similarGroupCount = 0;
     std::vector<float> thumbAspectRatios;
     uint64_t thumbAspectGen = 0;
@@ -237,6 +233,28 @@ struct ExplorerWindow {
     ModalDialogState modalState;
     ModalDialogLayout modalLayout;
     std::function<std::string(const std::string&)> modalValidator;
+    using ModalCompleteFn = std::function<void(bool accepted, std::string inputText, bool checkboxChecked)>;
+    ModalCompleteFn modalOnComplete;
+    std::chrono::steady_clock::time_point modalCaretEpoch{};
+    bool lastModalCaretVisible = true;
+    std::unique_ptr<ActiveProgressTask> activeProgressTask;
+
+    struct AsyncFilterJob {
+        std::atomic<bool> cancel{false};
+        std::atomic<bool> done{false};
+        std::mutex mutex;
+        std::vector<std::pair<std::string, uint16_t>> colorResults;
+        std::vector<std::pair<std::string, float>> aspectResults;
+        std::thread worker;
+        std::chrono::steady_clock::time_point lastRefresh{};
+        bool dirtySinceRefresh = false;
+
+        ~AsyncFilterJob() {
+            cancel.store(true, std::memory_order_relaxed);
+            if (worker.joinable()) worker.join();
+        }
+    };
+    std::unique_ptr<AsyncFilterJob> asyncFilterJob;
     bool navInitialized = false;
     std::vector<ExplorerTab> explorerTabs;
     size_t activeTabIndex = 0;
@@ -331,6 +349,7 @@ struct ExplorerWindow {
     ThumbCache thumbCache;
     FavoritesStore favorites;
     uint64_t favoritesMutationGen = 0;
+    std::chrono::steady_clock::time_point lastFavoritesPollTime{};
     mutable std::filesystem::path cachedHasFavDir;
     mutable uint64_t cachedHasFavGen = UINT64_MAX;
     mutable bool cachedHasFavResult = false;
@@ -341,8 +360,9 @@ struct ExplorerWindow {
     void invalidateFavoritesCache() { favoritesMutationGen++; }
 
     void reloadFavoritesIfChanged() {
-        favorites.reloadIfChanged();
-        invalidateFavoritesCache();
+        if (favorites.reloadIfChanged()) {
+            invalidateFavoritesCache();
+        }
     }
 
     void enqueueCommand(const WindowCommandKind kind) {
@@ -485,6 +505,8 @@ struct ExplorerWindow {
     void handleExternalFolderChange();
     void handleDisplayChanged();
     void toggleFavorite();
+    void syncFavoritesToSiblingWindows();
+    void pollExternalFavoritesChange(bool force = false);
     bool hasFavoritesInFolder(const std::filesystem::path& activeDir) const;
     std::vector<std::filesystem::path> favoritesInCurrentFolder() const;
     void showEmptyFolderMessage();
@@ -497,7 +519,8 @@ struct ExplorerWindow {
     // Explorer, thumbnails, tabs, filters, hover preview, modals & toasts (src/explorer_grid.cpp)
     // -------------------------------------------------------------------------
     void applyFolderSettings(const std::filesystem::path& dirPath);
-    void saveSettings() const;
+    void updateFolderSettings(const std::function<void(AppSettings&)>& mutator) const;
+    void populateThumbMediaOverlays();
     static platform::ToastSoundKind soundKindForTone(ModalTone tone);
     void showToast(
             const std::string& title,
@@ -536,27 +559,43 @@ struct ExplorerWindow {
     const std::string& cachedThumbFilenameUtf8(size_t idx);
     void prepareExplorerStateAndRegions(int fbWidth, int fbHeight);
     void tryConfirmActiveModal();
-    bool runModalDialog(
+    void openModalDialog(
             ModalDialogConfig cfg,
-            std::function<std::string(const std::string&)> validator = nullptr);
-    bool showConfirmModal(
+            std::function<std::string(const std::string&)> validator = nullptr,
+            ModalCompleteFn onComplete = nullptr);
+    void openConfirmModal(
             ModalTone tone,
             const std::string& title,
             const std::string& message,
             const std::string& confirmLabel,
-            const std::string& cancelLabel = "Cancel");
-    std::optional<std::string> showInputModal(
+            const std::string& cancelLabel = "Cancel",
+            std::function<void(bool accepted)> onComplete = nullptr);
+    void openInputModal(
             ModalTone tone,
             const std::string& title,
             const std::string& message,
             const std::string& initialValue,
             bool selectStemOnly,
             const std::string& confirmLabel,
-            std::function<std::string(const std::string&)> validator = nullptr);
-    struct ProgressModalHost makeProgressModalHost(
+            std::function<std::string(const std::string&)> validator = nullptr,
+            std::function<void(std::optional<std::string>)> onComplete = nullptr);
+    ProgressModalHost makeProgressModalHost(
             ModalTone tone,
             const std::string& title,
             const std::string& initialStatus);
+    void startProgressTask(
+            ModalTone tone,
+            const std::string& title,
+            const std::string& initialStatus,
+            size_t totalCount,
+            ActiveProgressTask::WorkerFn workerFn,
+            ActiveProgressTask::TickFn onTick,
+            ActiveProgressTask::CompleteFn onComplete,
+            int showAfterMs = 0);
+    void tickActiveModalAndTasks();
+    bool hasActiveAsyncWork() const {
+        return activeProgressTask != nullptr || asyncFilterJob != nullptr;
+    }
     void rebuildExplorerUiMesh(int fbWidth, int fbHeight, bool alreadyPrepared = false);
     void ensureSelectedThumbVisible(int fbWidth, int fbHeight);
     bool allVisibleThumbsReady(int fbWidth, int fbHeight) const;
@@ -574,6 +613,8 @@ struct ExplorerWindow {
     static bool isAnimatedCandidateExtension(const std::filesystem::path& p);
     void ensureOrientationsCachedForFolder();
     void ensureColorMasksCachedForFolder();
+    void cancelAsyncFilterJob();
+    void pollAsyncFilterJob();
     void applyActiveFiltersAndRefresh(bool resetScroll = true);
     void clearAllFilters(bool refresh = true);
     void syncThumbFilesFromFolderIndex(
@@ -599,6 +640,7 @@ struct ExplorerWindow {
     void toggleExplorerChrome();
     void toggleThumbCaptions();
     void setThumbGalleryMode(bool enabled);
+    void setOnlineMediaArt(bool enabled);
     void setUseMoviePosters(bool enabled);
     void promptTmdbApiKey();
     void scheduleMediaArtForCurrentFolder();
@@ -626,13 +668,16 @@ struct ExplorerWindow {
     void renameCurrentFile();
     void deleteCurrentImage();
     // Asks first, explains any links, and offers to delete what they point to. Then deletes and shows the result.
-    DeleteResult confirmAndDelete(const std::vector<std::filesystem::path>& items);
+    void confirmAndDelete(
+            const std::vector<std::filesystem::path>& items,
+            std::function<void(const DeleteResult&)> onComplete = nullptr);
     // Sends paths to the Recycle Bin without asking. Asks before deleting anything that can't go there for good.
     // Updates favorites, the folder index and the grid.
-    DeleteResult deletePaths(
+    void deletePaths(
             const std::vector<std::filesystem::path>& paths,
             const std::string& progressTitle,
-            int showProgressAfterMs = 0);
+            int showProgressAfterMs = 0,
+            std::function<void(const DeleteResult&)> onComplete = nullptr);
     void showDeleteResult(
             const DeleteResult& result,
             const std::string& title,
@@ -647,7 +692,6 @@ struct ExplorerWindow {
     void moveFavorites();
     void checkForDuplicates();
     void checkForSimilarImages();
-    void recycleSimilarLowerRes();
 
     // -------------------------------------------------------------------------
     // Input, commands, context menu & Explorer actions (src/explorer_input.cpp)

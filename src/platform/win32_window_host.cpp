@@ -1147,6 +1147,7 @@ MenuAction WindowHost::showContextMenu(
 
     const UINT itemFlags = MF_STRING | (s.hasItem ? MF_ENABLED : MF_GRAYED);
     const UINT fileFlags = MF_STRING | (s.hasImage ? MF_ENABLED : MF_GRAYED);
+    const UINT copyImageFlags = MF_STRING | (s.canCopyImage ? MF_ENABLED : MF_GRAYED);
     const UINT infoFlags = MF_STRING | (s.hasImage ? MF_ENABLED : MF_GRAYED) |
             (s.infoOpen ? MF_CHECKED : MF_UNCHECKED);
     const UINT favFlags = MF_STRING | (s.hasImage ? MF_ENABLED : MF_GRAYED) |
@@ -1184,7 +1185,7 @@ MenuAction WindowHost::showContextMenu(
 
     AppendMenuW(menu.get(), itemFlags, CMD_COPY_FILENAME, L"Copy Filename");
     AppendMenuW(menu.get(), itemFlags, CMD_COPY_PATH, L"Copy Path\tCtrl+Shift+C");
-    AppendMenuW(menu.get(), fileFlags, CMD_COPY_IMAGE, L"Copy Image\tCtrl+C");
+    AppendMenuW(menu.get(), copyImageFlags, CMD_COPY_IMAGE, L"Copy Image\tCtrl+C");
     AppendMenuW(menu.get(), itemFlags, CMD_OPEN_FOLDER, L"Open in System Explorer");
     AppendMenuW(menu.get(), (s.selectedCount > 1) ? (MF_STRING | MF_GRAYED) : itemFlags, CMD_RENAME, L"Rename...\tF2");
     AppendMenuW(menu.get(), infoFlags, CMD_IMAGE_INFO, L"Image Info\tI");

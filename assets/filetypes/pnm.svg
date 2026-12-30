@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 112 112" role="img" aria-label="PNM image file">
+  <defs>
+    <clipPath id="page">
+      <path d="M22,4 H74 L98,28 V100 Q98,108 90,108 H22 Q14,108 14,100 V12 Q14,4 22,4 Z"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#page)">
+    <!-- Solid single-color page body -->
+    <rect x="14" y="4" width="84" height="104" fill="#9ea5ae"/>
+    <!-- Diagonal shadow cast under the folded corner -->
+    <polygon points="74,28 98,28 98,52" fill="#808892" opacity="0.58"/>
+    <!-- Lighter folded dog-ear corner -->
+    <path d="M74,4 L98,28 H80 Q74,28 74,22 Z" fill="#dce0e5"/>
+    <g transform="translate(6,0)">
+    <!-- Subtle mountain-and-sun image glyph -->
+    <g fill="#ffffff" fill-opacity="0.30">
+      <circle cx="38" cy="34" r="6.2"/>
+      <path d="M21 67 L37 46 L48 59 L56 50 L71 67 Z"/>
+    </g>
+    </g>
+    <!-- Contrasting darker bottom format box -->
+    <rect x="14" y="75" width="84" height="33" fill="#737b85"/>
+    <!-- Bold format label -->
+    <text x="56" y="99" text-anchor="middle" fill="#ffffff"
+          font-family="'Segoe UI', Arial, Helvetica, sans-serif"
+          font-weight="700" font-size="22" letter-spacing="0.8">PNM</text>
+  </g>
+</svg>

@@ -24,16 +24,14 @@ std::string FavoritesStore::normalizeKey(const std::filesystem::path& path) {
 
 void FavoritesStore::load() {
     const std::filesystem::path path = filePath();
-    std::error_code ec;
-    const auto mtime = std::filesystem::last_write_time(path, ec);
-    const bool haveMtime = !ec;
+    const file_utils::FileStamp stamp = file_utils::readFileStamp(path);
 
     std::string content;
     const file_utils::ReadFileStatus status = file_utils::readTextFile(path, content);
     if (status == file_utils::ReadFileStatus::Failed) {
         // Keep the list we already have, and block saving so we never overwrite favorites we could not read.
         loadFailed_ = true;
-        hasLastWriteTime_ = false;  // Try again on the next reloadIfChanged().
+        lastStamp_ = {};  // Try again on the next reloadIfChanged().
         app_log::logError("Could not read favorites; leaving the file alone: " + file_utils::utf8FromPath(path));
         return;
     }
@@ -41,8 +39,7 @@ void FavoritesStore::load() {
     loadFailed_ = false;
     ordered_.clear();
     lookup_.clear();
-    hasLastWriteTime_ = haveMtime;
-    if (haveMtime) lastWriteTime_ = mtime;
+    lastStamp_ = stamp;
 
     std::istringstream in(content);
     std::string line;
@@ -60,19 +57,28 @@ void FavoritesStore::load() {
     }
 }
 
-void FavoritesStore::reloadIfChanged() {
+bool FavoritesStore::reloadIfChanged() {
     const std::filesystem::path path = filePath();
-    std::error_code ec;
-    const auto mtime = std::filesystem::last_write_time(path, ec);
-    if (ec) {
-        if (loadFailed_ || hasLastWriteTime_ || !ordered_.empty()) {
+    const file_utils::FileStamp stamp = file_utils::readFileStamp(path);
+    if (!stamp.valid) {
+        if (loadFailed_ || lastStamp_.valid || !ordered_.empty()) {
             load();
+            return true;
         }
-        return;
+        return false;
     }
-    if (!hasLastWriteTime_ || mtime != lastWriteTime_) {
+    if (loadFailed_ || !lastStamp_.valid || stamp != lastStamp_) {
         load();
+        return true;
     }
+    return false;
+}
+
+void FavoritesStore::syncFrom(const FavoritesStore& other) {
+    ordered_ = other.ordered_;
+    lookup_ = other.lookup_;
+    lastStamp_ = other.lastStamp_;
+    loadFailed_ = other.loadFailed_;
 }
 
 bool FavoritesStore::save() {
@@ -86,12 +92,7 @@ bool FavoritesStore::save() {
         app_log::logError("Could not save favorites: " + file_utils::utf8FromPath(filePath()));
         return false;
     }
-    std::error_code ec;
-    const auto mtime = std::filesystem::last_write_time(filePath(), ec);
-    if (!ec) {
-        lastWriteTime_ = mtime;
-        hasLastWriteTime_ = true;
-    }
+    lastStamp_ = file_utils::readFileStamp(filePath());
     return true;
 }
 
@@ -196,4 +197,69 @@ bool FavoritesStore::rename(const std::filesystem::path& oldPath, const std::fil
     }
     save();
     return true;
+}
+
+size_t FavoritesStore::renameDirectory(
+        const std::filesystem::path& oldDir,
+        const std::filesystem::path& newDir) {
+    reloadIfChanged();
+    if (loadFailed_ || oldDir.empty() || newDir.empty() || lookup_.empty()) return 0;
+
+    auto stripTrail = [](std::filesystem::path p) {
+        auto s = p.native();
+        while (s.size() > 1 && (s.back() == L'\\' || s.back() == L'/')) {
+            if (s.size() == 3 && s[1] == L':') break;
+            s.pop_back();
+        }
+        return std::filesystem::path(std::move(s));
+    };
+
+    const std::filesystem::path resolvedOld = stripTrail(resolveFullPath(oldDir));
+    const std::filesystem::path resolvedNew = stripTrail(resolveFullPath(newDir));
+    const std::string oldKey = normalizeKey(resolvedOld);
+    const std::string newKey = normalizeKey(resolvedNew);
+    if (oldKey.empty() || newKey.empty() || oldKey == newKey) return 0;
+
+    const std::string oldPrefix = (oldKey.back() == '\\' || oldKey.back() == '/')
+            ? oldKey
+            : (oldKey +
+#ifdef _WIN32
+               "\\"
+#else
+               "/"
+#endif
+              );
+
+    size_t updatedCount = 0;
+    std::vector<std::filesystem::path> rewritten;
+    rewritten.reserve(ordered_.size());
+    std::unordered_set<std::string> nextLookup;
+    nextLookup.reserve(ordered_.size());
+
+    for (const std::filesystem::path& item : ordered_) {
+        std::filesystem::path nextItem = item;
+        const std::string itemKey = normalizeKey(item);
+        if (itemKey.size() > oldPrefix.size() && itemKey.rfind(oldPrefix, 0) == 0) {
+            const auto& itemNative = item.native();
+            const auto& oldNative = resolvedOld.native();
+            if (itemNative.size() > oldNative.size()) {
+                size_t cut = oldNative.size();
+                while (cut < itemNative.size() && (itemNative[cut] == L'\\' || itemNative[cut] == L'/')) cut++;
+                if (cut < itemNative.size()) {
+                    nextItem = resolvedNew / std::filesystem::path(itemNative.substr(cut));
+                }
+            }
+            updatedCount++;
+        }
+        const std::string finalKey = normalizeKey(nextItem);
+        if (!finalKey.empty() && nextLookup.insert(finalKey).second) {
+            rewritten.push_back(std::move(nextItem));
+        }
+    }
+
+    if (updatedCount == 0) return 0;
+    ordered_ = std::move(rewritten);
+    lookup_ = std::move(nextLookup);
+    save();
+    return updatedCount;
 }

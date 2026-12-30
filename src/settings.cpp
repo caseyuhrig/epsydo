@@ -154,6 +154,8 @@ void applySettingKeyValue(AppSettings& s, const std::string& key, const std::str
         s.thumbGalleryMode = (val == "1" || val == "true");
     } else if (key == "use_movie_posters") {
         s.useMoviePosters = (val == "1" || val == "true");
+    } else if (key == "online_media_art") {
+        s.onlineMediaArt = (val == "1" || val == "true");
     } else if (key == "nav_pane_width") {
         const int parsed = std::atoi(val.c_str());
         if (parsed >= 140 && parsed <= 520) s.navPaneWidthDip = parsed;
@@ -189,6 +191,7 @@ void writeAppSettingsBody(std::ostream& out, const AppSettings& s) {
     out << "thumb_captions=" << (s.thumbCaptionsVisible ? "1" : "0") << "\n";
     out << "thumb_gallery_mode=" << (s.thumbGalleryMode ? "1" : "0") << "\n";
     out << "use_movie_posters=" << (s.useMoviePosters ? "1" : "0") << "\n";
+    out << "online_media_art=" << (s.onlineMediaArt ? "1" : "0") << "\n";
     out << "nav_pane_width=" << std::clamp(s.navPaneWidthDip, 140, 520) << "\n";
 }
 
@@ -429,6 +432,50 @@ bool SettingsStore::saveForFolder(
     entry.displayPath = display;
     entry.profile = chosenProfile;
     entry.settings = settings;
+    cfg.folders[key] = std::move(entry);
+    return saveConfigUnlocked(cfg);
+}
+
+bool SettingsStore::updateForFolder(
+        const std::filesystem::path& folderPath,
+        const std::function<void(AppSettings&)>& mutator,
+        const std::string& profile) {
+    if (!mutator) return false;
+    const std::lock_guard<std::mutex> lock(settingsIoMutex());
+    SettingsConfig cfg;
+    if (!loadConfigUnlocked(cfg)) return false;
+    const std::string display = formatFolderDisplayPath(folderPath);
+    const std::string key = normalizeFolderKeyFromString(display);
+    if (key.empty()) {
+        const std::string targetProf = profile.empty() ? cfg.defaultProfile : sanitizeProfileName(profile);
+        AppSettings updated = resolveProfileSettings(cfg, targetProf);
+        mutator(updated);
+        cfg.defaults[targetProf] = std::move(updated);
+        return saveConfigUnlocked(cfg);
+    }
+
+    std::string chosenProfile = cfg.defaultProfile;
+    AppSettings baseSettings;
+    if (const auto it = cfg.folders.find(key); it != cfg.folders.end()) {
+        if (!profile.empty()) {
+            chosenProfile = sanitizeProfileName(profile);
+        } else if (!it->second.profile.empty()) {
+            chosenProfile = sanitizeProfileName(it->second.profile);
+        }
+        baseSettings = it->second.settings;
+    } else {
+        if (!profile.empty()) {
+            chosenProfile = sanitizeProfileName(profile);
+        }
+        baseSettings = resolveProfileSettings(cfg, chosenProfile);
+    }
+
+    mutator(baseSettings);
+
+    FolderSettingsEntry entry;
+    entry.displayPath = display;
+    entry.profile = chosenProfile;
+    entry.settings = std::move(baseSettings);
     cfg.folders[key] = std::move(entry);
     return saveConfigUnlocked(cfg);
 }

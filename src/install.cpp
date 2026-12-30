@@ -251,26 +251,61 @@ void refreshShellIconCache() {
     }
 }
 
+struct FormatAssocSpec {
+    const wchar_t* progId;
+    const wchar_t* friendlyName;
+    int iconResId;
+};
+
+FormatAssocSpec formatSpecForExtension(const std::string_view extUtf8) {
+    if (extUtf8 == ".png") return {L"epsydo.Image.PNG", L"PNG Image", 201};
+    if (extUtf8 == ".jpg" || extUtf8 == ".jpeg" || extUtf8 == ".jfif") {
+        return {L"epsydo.Image.JPG", L"JPEG Image", 202};
+    }
+    if (extUtf8 == ".webp") return {L"epsydo.Image.WEBP", L"WebP Image", 203};
+    if (extUtf8 == ".gif") return {L"epsydo.Image.GIF", L"GIF Image", 204};
+    if (extUtf8 == ".bmp") return {L"epsydo.Image.BMP", L"Bitmap Image", 205};
+    if (extUtf8 == ".psd") return {L"epsydo.Image.PSD", L"Photoshop Image", 206};
+    if (extUtf8 == ".tga") return {L"epsydo.Image.TGA", L"TGA Image", 207};
+    if (extUtf8 == ".hdr") return {L"epsydo.Image.HDR", L"HDR Image", 208};
+    if (extUtf8 == ".pic") return {L"epsydo.Image.PIC", L"PIC Image", 209};
+    if (extUtf8 == ".pnm" || extUtf8 == ".pgm" || extUtf8 == ".ppm") {
+        return {L"epsydo.Image.PNM", L"PNM Image", 210};
+    }
+    return {PROG_ID, L"epsydo Image", 201};
+}
+
 bool registerImageAssociations(const std::filesystem::path& installedExe) {
     const std::wstring exeStr = installedExe.wstring();
     const std::wstring openCmd = L"\"" + exeStr + L"\" \"%1\"";
-    const std::wstring iconVal = exeStr + L",0";
+    // App icon (-102) for epsydo itself and Explorer context menu verbs.
+    const std::wstring appIconVal = exeStr + L",-102";
 
     bool ok = true;
 
-    // 1. ProgID: HKCU\Software\Classes\epsydo.Image
-    const std::wstring progKey = std::wstring(L"Software\\Classes\\") + PROG_ID;
-    ok &= regSetString(HKEY_CURRENT_USER, progKey, nullptr, L"epsydo Image");
-    ok &= regSetString(HKEY_CURRENT_USER, progKey, L"FriendlyTypeName", L"epsydo Image");
-    ok &= regSetString(HKEY_CURRENT_USER, progKey + L"\\DefaultIcon", nullptr, iconVal);
-    ok &= regSetString(HKEY_CURRENT_USER, progKey + L"\\shell", nullptr, L"open");
-    ok &= regSetString(HKEY_CURRENT_USER, progKey + L"\\shell\\open", nullptr, L"Open with epsydo");
-    ok &= regSetString(HKEY_CURRENT_USER, progKey + L"\\shell\\open\\command", nullptr, openCmd);
+    const auto registerProgId = [&](const wchar_t* progId, const wchar_t* friendlyName, const int iconResId) {
+        const std::wstring progKey = std::wstring(L"Software\\Classes\\") + progId;
+        const std::wstring typeIconVal = exeStr + L",-" + std::to_wstring(iconResId);
+        ok &= regSetString(HKEY_CURRENT_USER, progKey, nullptr, friendlyName);
+        ok &= regSetString(HKEY_CURRENT_USER, progKey, L"FriendlyTypeName", friendlyName);
+        ok &= regSetString(HKEY_CURRENT_USER, progKey + L"\\DefaultIcon", nullptr, typeIconVal);
+        ok &= regSetString(HKEY_CURRENT_USER, progKey + L"\\shell", nullptr, L"open");
+        ok &= regSetString(HKEY_CURRENT_USER, progKey + L"\\shell\\open", nullptr, L"Open with epsydo");
+        ok &= regSetString(HKEY_CURRENT_USER, progKey + L"\\shell\\open\\command", nullptr, openCmd);
+    };
+
+    // 1. Legacy generic ProgID (kept for backwards compatibility with existing UserChoice entries)
+    //    plus dedicated per-format ProgIDs so each image type displays its own color-coded file icon.
+    registerProgId(PROG_ID, L"epsydo Image", 201);
+    for (const std::string_view extUtf8 : file_utils::supportedImageExtensions()) {
+        const FormatAssocSpec spec = formatSpecForExtension(extUtf8);
+        registerProgId(spec.progId, spec.friendlyName, spec.iconResId);
+    }
 
     // 2. Application entry: HKCU\Software\Classes\Applications\epsydo.exe
     const std::wstring appKey = L"Software\\Classes\\Applications\\epsydo.exe";
     ok &= regSetString(HKEY_CURRENT_USER, appKey, L"FriendlyAppName", L"epsydo");
-    ok &= regSetString(HKEY_CURRENT_USER, appKey + L"\\DefaultIcon", nullptr, iconVal);
+    ok &= regSetString(HKEY_CURRENT_USER, appKey + L"\\DefaultIcon", nullptr, appIconVal);
     ok &= regSetString(HKEY_CURRENT_USER, appKey + L"\\shell\\open", nullptr, L"Open with epsydo");
     ok &= regSetString(HKEY_CURRENT_USER, appKey + L"\\shell\\open\\command", nullptr, openCmd);
 
@@ -278,7 +313,7 @@ bool registerImageAssociations(const std::filesystem::path& installedExe) {
     ok &= regSetString(HKEY_CURRENT_USER, CAPABILITIES_SUBKEY, L"ApplicationName", L"epsydo");
     ok &= regSetString(HKEY_CURRENT_USER, CAPABILITIES_SUBKEY, L"ApplicationDescription",
             L"Minimal Vulkan image viewer");
-    ok &= regSetString(HKEY_CURRENT_USER, CAPABILITIES_SUBKEY, L"ApplicationIcon", iconVal);
+    ok &= regSetString(HKEY_CURRENT_USER, CAPABILITIES_SUBKEY, L"ApplicationIcon", appIconVal);
     ok &= regSetString(HKEY_CURRENT_USER, L"Software\\RegisteredApplications", APP_KEY_NAME, CAPABILITIES_SUBKEY);
 
     const std::wstring fileAssocKey = std::wstring(CAPABILITIES_SUBKEY) + L"\\FileAssociations";
@@ -286,25 +321,27 @@ bool registerImageAssociations(const std::filesystem::path& installedExe) {
 
     // 4. Per-extension ProgID defaults, OpenWithProgids, SupportedTypes, and Capabilities\FileAssociations.
     for (const std::string_view extUtf8 : file_utils::supportedImageExtensions()) {
+        const FormatAssocSpec spec = formatSpecForExtension(extUtf8);
         const std::wstring extStr = asciiToWide(extUtf8);
         const std::wstring extKey = L"Software\\Classes\\" + extStr;
-        ok &= regSetString(HKEY_CURRENT_USER, extKey, nullptr, PROG_ID);
-        ok &= regSetEmptyNone(HKEY_CURRENT_USER, extKey + L"\\OpenWithProgids", PROG_ID);
+        ok &= regSetString(HKEY_CURRENT_USER, extKey, nullptr, spec.progId);
+        ok &= regSetEmptyNone(HKEY_CURRENT_USER, extKey + L"\\OpenWithProgids", spec.progId);
+        regDeleteValueQuiet(HKEY_CURRENT_USER, extKey + L"\\OpenWithProgids", PROG_ID);
         ok &= regSetString(HKEY_CURRENT_USER, supportedTypesKey, extStr.c_str(), L"");
-        ok &= regSetString(HKEY_CURRENT_USER, fileAssocKey, extStr.c_str(), PROG_ID);
+        ok &= regSetString(HKEY_CURRENT_USER, fileAssocKey, extStr.c_str(), spec.progId);
     }
 
     // 5. Explorer right-click verb for all image file types ("Open with epsydo").
     const std::wstring sysImgVerb = L"Software\\Classes\\SystemFileAssociations\\image\\shell\\open_with_epsydo";
     ok &= regSetString(HKEY_CURRENT_USER, sysImgVerb, nullptr, L"Open with epsydo");
-    ok &= regSetString(HKEY_CURRENT_USER, sysImgVerb, L"Icon", iconVal);
+    ok &= regSetString(HKEY_CURRENT_USER, sysImgVerb, L"Icon", appIconVal);
     ok &= regSetString(HKEY_CURRENT_USER, sysImgVerb + L"\\command", nullptr, openCmd);
 
     // 6. Explorer right-click verb for folders, folder backgrounds, and drives ("Open Folder with epsydo").
     const std::wstring dirBgCmd = L"\"" + exeStr + L"\" \"%V\"";
     const auto registerFolderVerb = [&](const std::wstring& key, const std::wstring& cmd) {
         ok &= regSetString(HKEY_CURRENT_USER, key, nullptr, L"Open Folder with epsydo");
-        ok &= regSetString(HKEY_CURRENT_USER, key, L"Icon", iconVal);
+        ok &= regSetString(HKEY_CURRENT_USER, key, L"Icon", appIconVal);
         ok &= regSetString(HKEY_CURRENT_USER, key + L"\\command", nullptr, cmd);
     };
     registerFolderVerb(L"Software\\Classes\\Directory\\shell\\open_with_epsydo", openCmd);
@@ -318,6 +355,10 @@ bool registerImageAssociations(const std::filesystem::path& installedExe) {
 
 void unregisterImageAssociations() {
     regDeleteTreeQuiet(HKEY_CURRENT_USER, std::wstring(L"Software\\Classes\\") + PROG_ID);
+    for (const std::string_view extUtf8 : file_utils::supportedImageExtensions()) {
+        const FormatAssocSpec spec = formatSpecForExtension(extUtf8);
+        regDeleteTreeQuiet(HKEY_CURRENT_USER, std::wstring(L"Software\\Classes\\") + spec.progId);
+    }
     regDeleteTreeQuiet(HKEY_CURRENT_USER, L"Software\\Classes\\Applications\\epsydo.exe");
     regDeleteTreeQuiet(HKEY_CURRENT_USER, L"Software\\epsydo");
     regDeleteValueQuiet(HKEY_CURRENT_USER, L"Software\\RegisteredApplications", APP_KEY_NAME);
@@ -331,13 +372,17 @@ void unregisterImageAssociations() {
             L"Software\\Classes\\Drive\\shell\\open_with_epsydo");
 
     for (const std::string_view extUtf8 : file_utils::supportedImageExtensions()) {
+        const FormatAssocSpec spec = formatSpecForExtension(extUtf8);
         const std::wstring extStr = asciiToWide(extUtf8);
         const std::wstring extKey = L"Software\\Classes\\" + extStr;
         regDeleteValueQuiet(HKEY_CURRENT_USER, extKey + L"\\OpenWithProgids", PROG_ID);
+        regDeleteValueQuiet(HKEY_CURRENT_USER, extKey + L"\\OpenWithProgids", spec.progId);
         std::wstring currentDefault;
-        if (regReadString(HKEY_CURRENT_USER, extKey, nullptr, currentDefault) &&
-            toLowerWide(currentDefault) == toLowerWide(PROG_ID)) {
-            regDeleteValueQuiet(HKEY_CURRENT_USER, extKey, nullptr);
+        if (regReadString(HKEY_CURRENT_USER, extKey, nullptr, currentDefault)) {
+            const std::wstring curLow = toLowerWide(currentDefault);
+            if (curLow == toLowerWide(PROG_ID) || curLow == toLowerWide(spec.progId)) {
+                regDeleteValueQuiet(HKEY_CURRENT_USER, extKey, nullptr);
+            }
         }
     }
 
@@ -346,9 +391,11 @@ void unregisterImageAssociations() {
 }
 
 bool isDefaultForCommonImages() {
-    static constexpr std::array<const wchar_t*, 3> COMMON = {L".png", L".jpg", L".jpeg"};
-    const std::wstring expected = toLowerWide(PROG_ID);
-    for (const wchar_t* ext : COMMON) {
+    static constexpr std::array<std::string_view, 3> COMMON = {".png", ".jpg", ".jpeg"};
+    const std::wstring legacyExpected = toLowerWide(PROG_ID);
+    for (const std::string_view extUtf8 : COMMON) {
+        const std::wstring ext = asciiToWide(extUtf8);
+        const std::wstring formatExpected = toLowerWide(formatSpecForExtension(extUtf8).progId);
         const std::wstring base = std::wstring(L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\")
                 + ext;
         std::wstring progId;
@@ -358,7 +405,8 @@ bool isDefaultForCommonImages() {
         if (!found || progId.empty()) {
             found = regReadString(HKEY_CURRENT_USER, base + L"\\UserChoice", L"ProgId", progId);
         }
-        if (!found || toLowerWide(progId) != expected) {
+        const std::wstring actual = toLowerWide(progId);
+        if (!found || (actual != formatExpected && actual != legacyExpected)) {
             return false;
         }
     }

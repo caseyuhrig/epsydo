@@ -225,6 +225,7 @@ void dockWindowIntoTarget(SharedRuntime& shared, PendingDock&& req) {
             movingTab);
     target->activeTabIndex = insertIdx;
     target->clearAllFilters(/*refresh=*/false);
+    target->applyFolderSettings(movingTab.directory);
 
     // 0ms GPU thumbnail transfer from the docked window straight into the target window!
     bool transferredGpu = false;
@@ -242,6 +243,7 @@ void dockWindowIntoTarget(SharedRuntime& shared, PendingDock&& req) {
         target->thumbFolderGen++;
         target->thumbFiles = std::move(src->thumbFiles);
         target->thumbFilenamesUtf8 = std::move(src->thumbFilenamesUtf8);
+        target->thumbMediaOverlays = std::move(src->thumbMediaOverlays);
         target->thumbAspectRatios = std::move(src->thumbAspectRatios);
         target->thumbDirCount = src->thumbDirCount;
         target->thumbSelected = src->thumbSelected;
@@ -265,9 +267,11 @@ void dockWindowIntoTarget(SharedRuntime& shared, PendingDock&& req) {
         target->thumbFilterColor = src->thumbFilterColor;
         target->similarReviewActive = src->similarReviewActive;
         target->similarGroupedPaths = std::move(src->similarGroupedPaths);
-        target->similarLowerRes = std::move(src->similarLowerRes);
         target->similarGroupCount = src->similarGroupCount;
 
+        if (target->thumbMediaOverlays.size() != target->thumbFiles.size()) {
+            target->populateThumbMediaOverlays();
+        }
         if (target->thumbAspectRatios.size() != target->thumbFiles.size()) {
             target->populateThumbAspectRatios(/*probeUncachedImages=*/target->thumbGalleryMode);
         } else {
@@ -279,6 +283,7 @@ void dockWindowIntoTarget(SharedRuntime& shared, PendingDock&& req) {
         src->thumbFileToSlot.clear();
         src->thumbFailedIndices.clear();
         src->thumbAspectRatios.clear();
+        src->thumbMediaOverlays.clear();
         transferredGpu = true;
     }
 
@@ -366,7 +371,9 @@ std::unique_ptr<ExplorerWindow> createWindowApp(
     app.thumbCaptionsVisible = savedSettings.thumbCaptionsVisible;
     app.thumbGalleryMode = savedSettings.thumbGalleryMode;
     app.useMoviePosters = savedSettings.useMoviePosters;
+    app.onlineMediaArt = savedSettings.onlineMediaArt;
     app.thumbCache.setUseMoviePosters(app.useMoviePosters);
+    app.thumbCache.setOnlineMediaArt(app.onlineMediaArt);
     app.navPaneWidthDip = std::clamp(savedSettings.navPaneWidthDip, 140, 520);
     app.launchedIntoExplorer = launchedIntoExplorer;
     app.explorerTheme = ExplorerTheme::fromWindowsSystem();
@@ -395,7 +402,9 @@ std::unique_ptr<ExplorerWindow> createWindowApp(
     hostCallbacks.onThemeChanged = [&app]() { app.enqueueCommand(WindowCommandKind::ThemeChanged); };
     hostCallbacks.onFocusChanged = [&app](const bool focused) {
         app.explorerFocused = focused;
-        if (!focused) {
+        if (focused) {
+            app.pollExternalFavoritesChange(/*force=*/true);
+        } else {
             app.pendingDoubleClickOpen = false;
             app.closeDropdown();
         }
@@ -529,6 +538,7 @@ void spawnTornOffWindow(SharedRuntime& shared, PendingTearOff&& req) {
     s.thumbCaptionsVisible = req.captionsVisible;
     s.thumbGalleryMode = req.galleryMode;
     s.useMoviePosters = req.useMoviePosters;
+    s.onlineMediaArt = req.onlineMediaArt;
     s.sortOrder = (req.sortOrder == FolderSortOrder::Name) ? 1 : 0;
     s.sortAscending = req.sortAscending;
 
@@ -551,7 +561,9 @@ void spawnTornOffWindow(SharedRuntime& shared, PendingTearOff&& req) {
         w.thumbCaptionsVisible = s.thumbCaptionsVisible;
         w.thumbGalleryMode = s.thumbGalleryMode;
         w.useMoviePosters = s.useMoviePosters;
+        w.onlineMediaArt = s.onlineMediaArt;
         w.thumbCache.setUseMoviePosters(w.useMoviePosters);
+        w.thumbCache.setOnlineMediaArt(w.onlineMediaArt);
         w.folderIndex.setSortOrder(req.sortOrder, std::nullopt, req.sortAscending);
         if (src != nullptr) {
             w.explorerTheme = src->explorerTheme;
@@ -602,6 +614,7 @@ void spawnTornOffWindow(SharedRuntime& shared, PendingTearOff&& req) {
 
         win.thumbFiles = src->thumbFiles;
         win.thumbFilenamesUtf8 = src->thumbFilenamesUtf8;
+        win.thumbMediaOverlays = src->thumbMediaOverlays;
         win.thumbAspectRatios = src->thumbAspectRatios;
         win.thumbDirCount = src->thumbDirCount;
         win.thumbSelected = src->thumbSelected;
@@ -625,8 +638,11 @@ void spawnTornOffWindow(SharedRuntime& shared, PendingTearOff&& req) {
         win.thumbFilterColor = src->thumbFilterColor;
         win.similarReviewActive = src->similarReviewActive;
         win.similarGroupedPaths = src->similarGroupedPaths;
-        win.similarLowerRes = src->similarLowerRes;
         win.similarGroupCount = src->similarGroupCount;
+
+        if (win.thumbMediaOverlays.size() != win.thumbFiles.size()) {
+            win.populateThumbMediaOverlays();
+        }
 
         if (win.thumbAspectRatios.size() != win.thumbFiles.size()) {
             win.populateThumbAspectRatios(/*probeUncachedImages=*/win.thumbGalleryMode);
@@ -701,6 +717,7 @@ void spawnTornOffWindow(SharedRuntime& shared, PendingTearOff&& req) {
         if (closingActive) {
             src->clearAllFilters(/*refresh=*/false);
             const ExplorerTab& nextTab = src->explorerTabs[src->activeTabIndex];
+            src->applyFolderSettings(nextTab.directory);
             src->folderIndex.setDirectory(nextTab.directory);
             src->folderWatcher.watch(nextTab.directory);
             src->pendingAsyncTabReload = true;
@@ -710,6 +727,7 @@ void spawnTornOffWindow(SharedRuntime& shared, PendingTearOff&& req) {
             src->pendingAsyncTabScrollY = nextTab.scrollY;
             src->thumbFiles.clear();
             src->thumbFilenamesUtf8.clear();
+            src->thumbMediaOverlays.clear();
             src->thumbAspectRatios.clear();
             src->thumbAspectGen++;
             src->cachedGalleryValid = false;
@@ -731,6 +749,7 @@ void spawnTornOffWindow(SharedRuntime& shared, PendingTearOff&& req) {
 
 void spawnImageViewerWindow(SharedRuntime& shared, PendingOpenImage&& req) {
     const auto t0 = std::chrono::steady_clock::now();
+    const file_utils::FileStamp initialStamp = file_utils::readFileStamp(req.imagePath);
     LoadedImage img = decodeImageFile(req.imagePath, /*decodeAnimation=*/true);
     if (img.pixels == nullptr || img.width <= 0 || img.height <= 0) {
         if (ExplorerWindow* src = shared.findWindow(req.sourceId)) {
@@ -751,6 +770,7 @@ void spawnImageViewerWindow(SharedRuntime& shared, PendingOpenImage&& req) {
     s.thumbCaptionsVisible = req.captionsVisible;
     s.thumbGalleryMode = req.galleryMode;
     s.useMoviePosters = req.useMoviePosters;
+    s.onlineMediaArt = req.onlineMediaArt;
 
     const ViewSizeMode vMode = req.initialViewSizeMode.has_value()
             ? *req.initialViewSizeMode
@@ -777,6 +797,7 @@ void spawnImageViewerWindow(SharedRuntime& shared, PendingOpenImage&& req) {
         app.fullscreenMonitor = mon;
     }
     app.currentFilePath = resolveFullPathKeepLink(req.imagePath);
+    app.currentFileStamp = initialStamp;
     app.uploadDecodedImage(img, utf8FromPath(req.imagePath), false);
     if (app.fullscreen && !app.blackBackground) {
         app.windowHost.applyClipRegion(app.activeSlot, app.fittedImageRectInMonitor(), false);
@@ -889,7 +910,10 @@ void spawnExplorerWindow(SharedRuntime& shared, PendingNewExplorerWindow&& req) 
 }
 
 void tickWindowApp(ExplorerWindow& app) {
-    app.processPendingCommands();
+    app.tickActiveModalAndTasks();
+    if (!app.modalActive && !app.transferInProgress) {
+        app.processPendingCommands();
+    }
     if (app.pendingAsyncTabReload && app.folderIndex.isReady()) {
         app.pendingAsyncTabReload = false;
         const auto focus = std::exchange(app.pendingAsyncTabFocus, std::nullopt);
@@ -914,6 +938,9 @@ void tickWindowApp(ExplorerWindow& app) {
     }
     if (!app.transferInProgress && app.folderWatcher.consumeDebouncedChange()) {
         app.handleExternalFolderChange();
+    }
+    if (!app.transferInProgress) {
+        app.pollExternalFavoritesChange();
     }
     app.activeViewMode().onTick(app);
     if (app.tabDragging && !platform::isPrimaryMouseButtonDown()) {
@@ -1014,6 +1041,7 @@ void run(StartupTarget target) {
                     target.folderDirs.size() + target.folderAllFiles.size());
             for (auto& d : target.folderDirs) app.thumbFiles.push_back(std::move(d));
             for (auto& f : target.folderAllFiles) app.thumbFiles.push_back(std::move(f));
+            app.populateThumbMediaOverlays();
             app.populateThumbAspectRatios(/*probeUncachedImages=*/app.thumbGalleryMode);
             app.thumbSelected = 0;
             app.thumbSelection.clear();
@@ -1036,6 +1064,7 @@ void run(StartupTarget target) {
                 app.fullscreenMonitor = launchMonitor;
             }
             app.currentFilePath = resolveFullPathKeepLink(target.path);
+            app.currentFileStamp = file_utils::readFileStamp(app.currentFilePath);
             app.uploadDecodedImage(target.image, utf8FromPath(target.path), false);
             if (app.fullscreen && !app.blackBackground) {
                 app.windowHost.applyClipRegion(app.activeSlot, app.fittedImageRectInMonitor(), false);
@@ -1113,8 +1142,12 @@ void run(StartupTarget target) {
                     // Bring the Explorer window underneath right back to the top BEFORE destroying
                     // this window so Windows never drops focus to another app behind us!
                     if (focusAfter != nullptr) {
+                        focusAfter->favorites.syncFrom(w.favorites);
+                        focusAfter->invalidateFavoritesCache();
+                        focusAfter->pollExternalFavoritesChange(/*force=*/true);
                         focusAfter->windowHost.focusSlot(focusAfter->activeSlot);
                         focusAfter->explorerFocused = true;
+                        focusAfter->starDirty = true;
                         focusAfter->uiDirty = true;
                         focusAfter->needsRender = true;
                     }
@@ -1162,10 +1195,19 @@ void run(StartupTarget target) {
                     }
                     waitSeconds = std::min(waitSeconds, 0.08);
                 }
+                if (w.hasActiveAsyncWork()) {
+                    waitSeconds = std::min(waitSeconds, 0.015);
+                }
+                if (w.modalActive && !w.modalState.config.isProgress && w.modalState.config.hasInput) {
+                    waitSeconds = std::min(waitSeconds, 0.08);
+                }
+                if (w.needsRender) {
+                    waitSeconds = std::min(waitSeconds, 0.008);
+                }
                 if (w.tearOffDragActive) {
                     waitSeconds = std::min(waitSeconds, 0.004);
                 }
-                if (w.hasPendingCommands()) {
+                if (!w.modalActive && !w.transferInProgress && w.hasPendingCommands()) {
                     waitSeconds = 0.0;
                 }
                 i++;
@@ -1203,6 +1245,7 @@ void run(StartupTarget target) {
                         spareSettings.thumbCaptionsVisible = multiTabWin->thumbCaptionsVisible;
                         spareSettings.thumbGalleryMode = multiTabWin->thumbGalleryMode;
                         spareSettings.useMoviePosters = multiTabWin->useMoviePosters;
+                        spareSettings.onlineMediaArt = multiTabWin->onlineMediaArt;
                         spareSettings.sortOrder = (multiTabWin->folderIndex.sortOrder() == FolderSortOrder::Name) ? 1 : 0;
                         spareSettings.sortAscending = multiTabWin->folderIndex.sortAscending();
                         auto sp = createWindowApp(shared, matchRect, spareSettings, /*launchedIntoExplorer=*/true);

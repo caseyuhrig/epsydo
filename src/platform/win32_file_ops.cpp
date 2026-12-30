@@ -522,7 +522,12 @@ MoveFileOutcome moveFilePreservingTimestamps(
     }
 
     std::error_code ec;
-    if (!std::filesystem::exists(src, ec) || ec) {
+    const bool exists = std::filesystem::exists(src, ec);
+    if (ec) {
+        errorOut = "Could not access " + utf8FromPath(src) + ": " + ec.message();
+        return MoveFileOutcome::Failed;
+    }
+    if (!exists) {
         return MoveFileOutcome::Missing;
     }
 

@@ -92,6 +92,7 @@ enum class ExplorerMenuAction {
     SizeSmall,
     SizeCompact,
     ToggleFilenames,
+    ToggleOnlineMediaArt,
     ToggleMoviePosters,
     ConfigureTmdbApiKey,
     ToggleFavoritesOnly,
@@ -108,7 +109,6 @@ enum class ExplorerMenuAction {
     FilterClearAll,
     ToolExactDuplicates,
     ToolFindSimilar,
-    ToolRecycleSimilarLowerRes,
     ToolMoveFavorites,
 };
 
@@ -246,6 +246,7 @@ struct ExplorerUiState {
     bool focused = true;
     bool captionsVisible = true;
     bool galleryMode = false;
+    bool onlineMediaArt = true;
     bool useMoviePosters = false;
     bool hasTmdbApiKey = false;
     bool favoritesOnly = false;
@@ -263,7 +264,6 @@ struct ExplorerUiState {
     ExplorerOrientationFilter filterOrient = ExplorerOrientationFilter::Any;
     int filterColor = 0;  // 0 = Any, 1..9 = Red, Orange, Yellow, Green, Cyan, Blue, Purple, Dark, Light
     bool similarReviewActive = false;
-    size_t similarLowerResCount = 0;
     std::string searchQuery;
     bool searchFocused = false;
     size_t searchCaretPos = 0;

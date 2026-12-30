@@ -153,7 +153,8 @@ if(WIN32)
         assets/epsydo.rc
     )
     set_source_files_properties(assets/epsydo.rc PROPERTIES
-        OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/assets/epsydo.ico"
+        OBJECT_DEPENDS
+            "${CMAKE_CURRENT_SOURCE_DIR}/assets/epsydo.ico;${CMAKE_CURRENT_SOURCE_DIR}/assets/filetypes/png.ico;${CMAKE_CURRENT_SOURCE_DIR}/assets/filetypes/jpg.ico;${CMAKE_CURRENT_SOURCE_DIR}/assets/filetypes/webp.ico;${CMAKE_CURRENT_SOURCE_DIR}/assets/filetypes/gif.ico;${CMAKE_CURRENT_SOURCE_DIR}/assets/filetypes/bmp.ico;${CMAKE_CURRENT_SOURCE_DIR}/assets/filetypes/psd.ico;${CMAKE_CURRENT_SOURCE_DIR}/assets/filetypes/tga.ico;${CMAKE_CURRENT_SOURCE_DIR}/assets/filetypes/hdr.ico;${CMAKE_CURRENT_SOURCE_DIR}/assets/filetypes/pic.ico;${CMAKE_CURRENT_SOURCE_DIR}/assets/filetypes/pnm.ico"
     )
 else()
     message(FATAL_ERROR "No platform backend implemented for this OS yet (add src/platform/<os>_*.cpp implementing src/platform.h).")

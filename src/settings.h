@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <string>
 
@@ -17,6 +18,7 @@ struct AppSettings {
     bool thumbCaptionsVisible = true;
     bool thumbGalleryMode = false;  // false = Uniform Grid, true = Justified Gallery (true aspect ratios)
     bool useMoviePosters = false;   // false = 16:9 widescreen media cards (default), true = vertical movie posters
+    bool onlineMediaArt = true;     // true = fetch online movie/TV artwork for verified titles, false = local only
     int navPaneWidthDip = 232;
 };
 
@@ -63,6 +65,14 @@ public:
     static bool saveForFolder(
             const std::filesystem::path& folderPath,
             const AppSettings& settings,
+            const std::string& profile = {});
+
+    // Atomically loads the latest folder settings from disk, applies `mutator` to patch only the
+    // changed field(s), and saves back — so concurrent Explorer and Image Viewer windows on the
+    // same folder never overwrite each other's unrelated choices.
+    static bool updateForFolder(
+            const std::filesystem::path& folderPath,
+            const std::function<void(AppSettings&)>& mutator,
             const std::string& profile = {});
 
     // Global audio hover-preview volume (0..100) stored in [app].

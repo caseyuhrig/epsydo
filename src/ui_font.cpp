@@ -61,6 +61,10 @@ struct UiFontAtlas::Impl {
     };
     FT_Library ftLib = nullptr;
     std::vector<FontChainEntry> fontChain;
+    std::vector<std::filesystem::path> pendingFallbackPaths;
+    bool fallbackFontsLoaded = false;
+    std::filesystem::path pendingBoldFontPath;
+    bool boldFontAttempted = false;
     FT_Face boldFtFace = nullptr;
     std::vector<uint8_t> boldFontBytes;
     std::unordered_map<uint32_t, cobbletext::FontID> codepointFontCache;
@@ -183,8 +187,56 @@ struct UiFontAtlas::Impl {
         return id;
     }
 
+    void ensureFallbackFontsLoaded() {
+        if (fallbackFontsLoaded || !library || primaryFont == 0) return;
+        fallbackFontsLoaded = true;
+        cobbletext::FontID prevFont = primaryFont;
+        for (const std::filesystem::path& fbPath : pendingFallbackPaths) {
+            const cobbletext::FontID fbId = loadChainFontFromPath(fbPath);
+            if (fbId != 0) {
+                library->setFontAlternative(prevFont, fbId);
+                prevFont = fbId;
+            }
+        }
+        pendingFallbackPaths.clear();
+    }
+
+    void ensureBoldFontLoaded() {
+        if (boldFontAttempted || !library) return;
+        boldFontAttempted = true;
+        if (pendingBoldFontPath.empty()) return;
+        std::vector<uint8_t> bytes;
+        if (readFontFileBytes(pendingBoldFontPath, bytes)) {
+            const cobbletext::FontID bid = library->loadFontBytes(bytes.data(), bytes.size(), 0);
+            if (bid != 0) {
+                boldFont = bid;
+                boldFontBytes = std::move(bytes);
+                if (ftLib != nullptr) {
+                    FT_Face face = nullptr;
+                    if (FT_New_Memory_Face(
+                                ftLib,
+                                boldFontBytes.data(),
+                                static_cast<FT_Long>(boldFontBytes.size()),
+                                0,
+                                &face) == 0 && face != nullptr) {
+                        FT_Select_Charmap(face, FT_ENCODING_UNICODE);
+                        boldFtFace = face;
+                    }
+                }
+                if (primaryFont != 0) {
+                    library->setFontAlternative(boldFont, primaryFont);
+                }
+            }
+        }
+        pendingBoldFontPath.clear();
+    }
+
     cobbletext::FontID resolveFontForCodepoint(const uint32_t cp) {
-        if (cp < 0x80u || fontChain.size() <= 1u) {
+        if (cp < 0x80u) {
+            return primaryFont;
+        }
+        ensureFallbackFontsLoaded();
+        if (fontChain.size() <= 1u) {
             return primaryFont;
         }
         if (const auto it = codepointFontCache.find(cp); it != codepointFontCache.end()) {
@@ -334,7 +386,7 @@ struct UiFontAtlas::Impl {
 
         bool hasNonAscii = false;
         const bool isPrimaryOrBold = (fontId == primaryFont || (boldFont != 0 && fontId == boldFont));
-        if (isPrimaryOrBold && fontChain.size() > 1u) {
+        if (isPrimaryOrBold && (fontChain.size() > 1u || !fallbackFontsLoaded)) {
             for (unsigned char ch : cleaned) {
                 if (ch >= 0x80u) {
                     hasNonAscii = true;
@@ -343,6 +395,9 @@ struct UiFontAtlas::Impl {
             }
         }
         if (hasNonAscii) {
+            ensureFallbackFontsLoaded();
+        }
+        if (hasNonAscii && fontChain.size() > 1u) {
             // Split into per-font spans using exact FreeType cmap coverage so mixed symbol/fullwidth/CJK
             // runs (e.g. " ⚡ ｜ ") each render from the first fallback font that supports that codepoint.
             size_t spanStart = 0;
@@ -445,6 +500,7 @@ struct UiFontAtlas::Impl {
     ShapedRun shapeRun(const std::string& utf8, const UiFontSize size, const uint32_t lineLength) {
         const int sIdx = std::clamp(static_cast<int>(size), 0, static_cast<int>(UiFontSize::Count) - 1);
         const bool wantBold = (size == UiFontSize::RegularBold || size == UiFontSize::MediumBold);
+        if (wantBold) ensureBoldFontLoaded();
         const cobbletext::FontID fontId = (wantBold && boldFont != 0) ? boldFont : primaryFont;
         return shapeWithFont(utf8, fontId, static_cast<double>(pixelSizes[sIdx]), lineLength);
     }
@@ -532,6 +588,10 @@ bool UiFontAtlas::build(
     impl_->primaryFont = 0;
     impl_->boldFont = 0;
     impl_->iconFont = 0;
+    impl_->pendingFallbackPaths = fallbackFontPaths;
+    impl_->fallbackFontsLoaded = fallbackFontPaths.empty();
+    impl_->pendingBoldFontPath = boldFontPath;
+    impl_->boldFontAttempted = boldFontPath.empty();
     impl_->releaseFreeTypeFaces();
 
     try {
@@ -544,40 +604,6 @@ bool UiFontAtlas::build(
         impl_->primaryFont = impl_->loadChainFontFromPath(fontPath);
         if (impl_->primaryFont == 0) {
             impl_->primaryFont = impl_->library->fallbackFont();
-        } else {
-            cobbletext::FontID prevFont = impl_->primaryFont;
-            for (const std::filesystem::path& fbPath : fallbackFontPaths) {
-                const cobbletext::FontID fbId = impl_->loadChainFontFromPath(fbPath);
-                if (fbId != 0) {
-                    impl_->library->setFontAlternative(prevFont, fbId);
-                    prevFont = fbId;
-                }
-            }
-        }
-        if (!boldFontPath.empty()) {
-            std::vector<uint8_t> bytes;
-            if (impl_->readFontFileBytes(boldFontPath, bytes)) {
-                const cobbletext::FontID bid = impl_->library->loadFontBytes(bytes.data(), bytes.size(), 0);
-                if (bid != 0) {
-                    impl_->boldFont = bid;
-                    impl_->boldFontBytes = std::move(bytes);
-                    if (impl_->ftLib != nullptr) {
-                        FT_Face face = nullptr;
-                        if (FT_New_Memory_Face(
-                                    impl_->ftLib,
-                                    impl_->boldFontBytes.data(),
-                                    static_cast<FT_Long>(impl_->boldFontBytes.size()),
-                                    0,
-                                    &face) == 0 && face != nullptr) {
-                            FT_Select_Charmap(face, FT_ENCODING_UNICODE);
-                            impl_->boldFtFace = face;
-                        }
-                    }
-                    if (impl_->primaryFont != 0) {
-                        impl_->library->setFontAlternative(impl_->boldFont, impl_->primaryFont);
-                    }
-                }
-            }
         }
         if (!iconFontPath.empty()) {
             impl_->iconFont = impl_->loadFontFromPath(iconFontPath);
@@ -589,20 +615,24 @@ bool UiFontAtlas::build(
             impl_->lineHeights[i] = std::round(impl_->pixelSizes[i] * 1.35f);
         }
 
-        // Pre-warm ASCII glyphs into the atlas so initial frame has an uploaded texture immediately.
+        // Pre-warm ASCII glyphs for the 3 core UI sizes (bold & CJK/symbol fallback fonts load lazily on demand).
         impl_->valid = true;
-        for (int i = 0; i < static_cast<int>(UiFontSize::Count); i++) {
+        for (int i = 0; i < 3; i++) {
             impl_->shapeRun(
                     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 ._-/\\()[]|:+...",
                     static_cast<UiFontSize>(i), 0);
         }
         // Measure true line heights from Cobbletext layout.
-        for (int i = 0; i < static_cast<int>(UiFontSize::Count); i++) {
+        for (int i = 0; i < 3; i++) {
             const auto& r = impl_->getCachedSingleLine("Ag", static_cast<UiFontSize>(i));
             if (r.height > 4.0f) {
                 impl_->lineHeights[i] = r.height;
             }
         }
+        impl_->lineHeights[static_cast<int>(UiFontSize::RegularBold)] =
+                impl_->lineHeights[static_cast<int>(UiFontSize::Regular)];
+        impl_->lineHeights[static_cast<int>(UiFontSize::MediumBold)] =
+                impl_->lineHeights[static_cast<int>(UiFontSize::Medium)];
         return true;
     } catch (...) {
         impl_->valid = false;

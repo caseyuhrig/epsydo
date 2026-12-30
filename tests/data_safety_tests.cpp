@@ -985,6 +985,156 @@ void tvOverlayTitleCasingAndResolution() {
     CHECK(scLetter > scText + 40.0f);
 }
 
+void engineeringReviewFixesTests() {
+    // 1. Patch-only folder settings: concurrent Explorer and Image Viewer updates don't clobber each other.
+    {
+        const fs::path folder = gRoot / "settings-patch-test";
+        fs::create_directories(folder);
+        CHECK(SettingsStore::updateForFolder(folder, [](AppSettings& s) { s.blackBackground = true; }));
+        CHECK(SettingsStore::updateForFolder(folder, [](AppSettings& s) { s.thumbCaptionsVisible = false; }));
+        CHECK(SettingsStore::updateForFolder(folder, [](AppSettings& s) { s.onlineMediaArt = false; }));
+        const AppSettings loaded = SettingsStore::loadForFolder(folder);
+        CHECK(loaded.blackBackground);
+        CHECK(!loaded.thumbCaptionsVisible);
+        CHECK(!loaded.onlineMediaArt);
+
+        // New folders default onlineMediaArt to true.
+        const fs::path freshFolder = gRoot / "settings-fresh-default";
+        fs::create_directories(freshFolder);
+        CHECK(SettingsStore::loadForFolder(freshFolder).onlineMediaArt);
+    }
+
+    // 2. Strict video media interrogator: never guesses movies from yearless names, 1080p tags, dates, or portrait clips.
+    {
+        CHECK(!media_art::interrogateVideoMedia(gRoot / "Client Strategy Meeting.mp4", false).valid());
+        CHECK(!media_art::interrogateVideoMedia(gRoot / "Quarterly Review 1080p.mp4", false).valid());
+        CHECK(!media_art::interrogateVideoMedia(gRoot / "Meeting 2025-04-12.mp4", false).valid());
+        CHECK(!media_art::interrogateVideoMedia(gRoot / "Demo_20250412.mkv", false).valid());
+        CHECK(!media_art::interrogateVideoMedia(gRoot / "Inception (2010).mp4", false, 9.0f / 16.0f).valid());
+
+        const auto validMovie = media_art::interrogateVideoMedia(gRoot / "Inception (2010).mp4", false, 16.0f / 9.0f);
+        CHECK(validMovie.valid());
+        CHECK(validMovie.kind == media_art::MediaQueryKind::Movie);
+        CHECK(validMovie.title == "Inception");
+        CHECK(validMovie.year.has_value() && *validMovie.year == 2010);
+
+        const fs::path movieFolder = gRoot / "interrogate-folders" / "Dune (2021)";
+        fs::create_directories(movieFolder);
+        writeText(movieFolder / "movie.mkv", "dummy");
+        const auto folderMovie = media_art::interrogateVideoMedia(movieFolder / "movie.mkv", false);
+        CHECK(folderMovie.valid() && folderMovie.title == "Dune" && folderMovie.year == std::optional<int>(2021));
+
+        const fs::path workFolder = gRoot / "interrogate-folders" / "Client Strategy";
+        fs::create_directories(workFolder);
+        writeText(workFolder / "movie.mkv", "dummy");
+        CHECK(!media_art::interrogateVideoMedia(workFolder / "movie.mkv", false).valid());
+    }
+
+    // 3. Embedded PNG source stamp catches files replaced with an older original at the same path.
+    {
+        const fs::path src = gRoot / "stamp-older-src.bin";
+        const fs::path thumb = gRoot / "stamp-older-thumb.png";
+        writeText(src, "newer-file-contents");
+        const auto newerTime = fs::last_write_time(src);
+        const file_utils::FileStamp stampNew = file_utils::readFileStamp(src);
+        CHECK(stampNew.valid);
+
+        std::vector<uint8_t> px(16u * 16u * 4u, 255);
+        CHECK(writePngFileAtomic(thumb, px.data(), 16, 16, stampNew));
+        const file_utils::FileStamp readBack = readPngFileStamp(thumb);
+        CHECK(readBack.valid && readBack == stampNew);
+
+        // Replace source with an older original (older mtime + different size).
+        writeText(src, "older");
+        fs::last_write_time(src, newerTime - std::chrono::hours(48));
+        const file_utils::FileStamp stampOld = file_utils::readFileStamp(src);
+        CHECK(stampOld.valid && stampOld != readBack);
+    }
+
+    // 4. Renaming a folder rewrites descendant favorites (including nested subfolders) without touching sibling prefixes.
+    {
+        fs::remove(FavoritesStore::filePath());
+        const fs::path albumA = gRoot / "fav-rename" / "Album";
+        const fs::path albumNested = albumA / "Day 2";
+        const fs::path albumSibling = gRoot / "fav-rename" / "Album2";
+        const fs::path albumB = gRoot / "fav-rename" / "Renamed Album";
+        fs::create_directories(albumNested);
+        fs::create_directories(albumSibling);
+        const fs::path f1 = albumA / "one.jpg";
+        const fs::path f2 = albumNested / "two.png";
+        const fs::path fSib = albumSibling / "keep.jpg";
+        writeText(f1, "1");
+        writeText(f2, "2");
+        writeText(fSib, "3");
+
+        FavoritesStore favs;
+        favs.load();
+        CHECK(favs.toggle(f1) == std::optional<bool>(true));
+        CHECK(favs.toggle(f2) == std::optional<bool>(true));
+        CHECK(favs.toggle(fSib) == std::optional<bool>(true));
+
+        fs::rename(albumA, albumB);
+        CHECK(favs.renameDirectory(albumA, albumB) == 2u);
+        CHECK(!favs.contains(f1));
+        CHECK(!favs.contains(f2));
+        CHECK(favs.contains(albumB / "one.jpg"));
+        CHECK(favs.contains(albumB / "Day 2" / "two.png"));
+        CHECK(favs.contains(fSib));
+
+        // Direct in-memory sibling sync and stamp-based reloadIfChanged (even with unchanged mtime).
+        FavoritesStore sibling;
+        sibling.syncFrom(favs);
+        CHECK(sibling.contains(albumB / "one.jpg"));
+        CHECK(!sibling.reloadIfChanged());
+
+        const auto savedMtime = fs::last_write_time(FavoritesStore::filePath());
+        CHECK(favs.toggle(fSib) == std::optional<bool>(false));
+        fs::last_write_time(FavoritesStore::filePath(), savedMtime);  // Simulate same NTFS clock tick!
+        CHECK(sibling.reloadIfChanged());
+        CHECK(!sibling.contains(fSib));
+    }
+
+    // 5. Oversized multi-frame GIF (>256 MiB expanded) falls back cleanly to a single still frame.
+    {
+        // Construct a minimal valid GIF89a with logical screen 1280x720 and 100 1x1 image frames
+        // (~352 MiB if all frames were expanded to RGBA8888).
+        std::vector<uint8_t> gif;
+        const char hdr[6] = {'G', 'I', 'F', '8', '9', 'a'};
+        gif.insert(gif.end(), hdr, hdr + 6);
+        const uint16_t w = 1280, h = 720;
+        gif.push_back(static_cast<uint8_t>(w & 0xFF));
+        gif.push_back(static_cast<uint8_t>(w >> 8));
+        gif.push_back(static_cast<uint8_t>(h & 0xFF));
+        gif.push_back(static_cast<uint8_t>(h >> 8));
+        gif.push_back(0x80);  // Global Color Table flag, 2 entries
+        gif.push_back(0x00);  // Background index
+        gif.push_back(0x00);  // Aspect ratio
+        // 2-entry RGB GCT (6 bytes)
+        gif.insert(gif.end(), {255, 0, 0, 0, 0, 255});
+        for (int i = 0; i < 100; i++) {
+            // Minimal 1x1 Image Descriptor + LZW stream for 1 pixel (index 0)
+            gif.push_back(0x2C);
+            gif.insert(gif.end(), {0, 0, 0, 0, 1, 0, 1, 0, 0x00});
+            gif.push_back(0x02);  // LZW minimum code size = 2
+            gif.push_back(0x02);  // Sub-block length = 2
+            gif.push_back(0x4C);  // Clear(4), pixel 0, EOI(5)
+            gif.push_back(0x01);
+            gif.push_back(0x00);  // Block terminator
+        }
+        gif.push_back(0x3B);  // Trailer
+
+        const fs::path gifPath = gRoot / "oversized-anim.gif";
+        {
+            std::ofstream out(gifPath, std::ios::binary);
+            out.write(reinterpret_cast<const char*>(gif.data()), static_cast<std::streamsize>(gif.size()));
+        }
+        LoadedImage decoded = decodeImageFile(gifPath, /*decodeAnimation=*/true);
+        CHECK(decoded.pixels != nullptr);
+        CHECK(decoded.width == 1280 && decoded.height == 720);
+        CHECK(!decoded.animation.has_value());
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -1032,6 +1182,7 @@ int main() {
             {"media art title parsing, compositing, and settings", mediaTitleParsingAndCompositing},
             {"folder refresh, mixed delete prompt, and file stamp checks", reviewRegressionChecks},
             {"TV overlay title casing and cached service lookup", tvOverlayTitleCasingAndResolution},
+            {"engineering review fixes (settings, media interrogator, stamps, favorites, GIF)", engineeringReviewFixesTests},
     };
     for (const Test& test : tests) {
         std::printf("%s\n", test.name);

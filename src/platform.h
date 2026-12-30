@@ -103,6 +103,7 @@ struct ContextMenuState {
     bool hasItem = false;
     size_t selectedCount = 0;  // More than 1 when the menu is for several items.
     bool hasImage = false;
+    bool canCopyImage = false;
     bool infoOpen = false;
     bool isFavorite = false;
     bool hasFolderFavorites = false;

@@ -400,6 +400,7 @@ ExplorerRegions computeExplorerRegions(
                 pushItem(ExplorerMenuAction::SizeCompact, "Compact icons", "", state.thumbCellSize < 128, true);
                 pushSep();
                 pushItem(ExplorerMenuAction::ToggleFilenames, "Filenames", "C", state.captionsVisible, false);
+                pushItem(ExplorerMenuAction::ToggleOnlineMediaArt, "Online artwork", "", state.onlineMediaArt, false);
                 pushItem(ExplorerMenuAction::ToggleMoviePosters, "Use movie posters", "", state.useMoviePosters, false);
                 pushItem(ExplorerMenuAction::ToggleFavoritesOnly, "Favorites only", "F", state.favoritesOnly, false);
                 pushItem(ExplorerMenuAction::ToggleMinimalMode, "Minimal mode", "N", !state.chromeVisible, false);
@@ -424,11 +425,6 @@ ExplorerRegions computeExplorerRegions(
                 pushItem(ExplorerMenuAction::FilterClearAll, "Clear all filters", "Esc", false, false, state.hasActiveFilter());
             } else if (state.openDropdown == ExplorerDropdownKind::Tools) {
                 pushItem(ExplorerMenuAction::ToolFindSimilar, "Find visually similar...", "", state.similarReviewActive, false, state.canDedupe);
-                if (state.similarReviewActive && state.similarLowerResCount > 0) {
-                    pushItem(ExplorerMenuAction::ToolRecycleSimilarLowerRes,
-                            "Recycle lower-res copies (" + std::to_string(state.similarLowerResCount) + ")...",
-                            "", false, false, true);
-                }
                 pushItem(ExplorerMenuAction::ToolExactDuplicates, "Find exact duplicates...", "", false, false, state.canDedupe);
                 pushSep();
                 pushItem(ExplorerMenuAction::ToolMoveFavorites, "Move favorites...", "M", false, false, state.hasFolderFavorites);

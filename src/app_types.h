@@ -47,14 +47,21 @@ constexpr float CLEAR_SRGB = 0.08f;
 constexpr float CLEAR_LINEAR = 0.007f;
 
 // Thumbnail grid GPU cache sizing & runtime-configurable layout.
-// 252 dynamic LRU layers keep multiple pages resident in VRAM while staying under 256 array layers
-// (~355 MB instead of ~713 MB); the final 3 reserved layers hold the active hover video/audio preview
-// and reusable "Rendering..." / "Unavailable" placeholders drawn in the same single draw call.
-constexpr uint32_t THUMB_GPU_SLOTS = 255;
-constexpr uint32_t THUMB_DYNAMIC_SLOTS = THUMB_GPU_SLOTS - 3;
-constexpr uint32_t THUMB_VIDEO_PREVIEW_LAYER = THUMB_GPU_SLOTS - 3;
-constexpr uint32_t THUMB_LOADING_LAYER = THUMB_GPU_SLOTS - 2;
-constexpr uint32_t THUMB_FAILED_LAYER = THUMB_GPU_SLOTS - 1;
+// 252 dynamic 512x512 layers keep array depth strictly < 256 (guaranteed on every Vulkan GPU,
+// ~355 MB VRAM). When cellSize <= 256, each 512x512 layer packs 2x2 crisp 256x256 mipmapped
+// quadrants for 1,008 concurrent GPU thumbnail slots (easily covering a full 4K Compact grid
+// plus lookahead); when cellSize > 256, full 512x512 layers provide 252 retina-sharp slots.
+// The final 3 reserved layers hold the active hover video/audio preview and reusable placeholders.
+constexpr uint32_t THUMB_GPU_LAYERS = 255;
+constexpr uint32_t THUMB_DYNAMIC_LAYERS = THUMB_GPU_LAYERS - 3;
+constexpr uint32_t THUMB_QUADRANTS_PER_LAYER = 4;
+constexpr uint32_t THUMB_DYNAMIC_SLOTS = THUMB_DYNAMIC_LAYERS * THUMB_QUADRANTS_PER_LAYER;  // 1008
+constexpr uint32_t THUMB_GPU_SLOTS = THUMB_DYNAMIC_SLOTS;
+constexpr uint32_t THUMB_VIDEO_PREVIEW_LAYER = THUMB_GPU_LAYERS - 3;
+constexpr uint32_t THUMB_LOADING_LAYER = THUMB_GPU_LAYERS - 2;
+constexpr uint32_t THUMB_FAILED_LAYER = THUMB_GPU_LAYERS - 1;
+constexpr uint8_t THUMB_TEXTURE_MIP_LEVELS = 4;  // 512, 256, 128, 64 on the GPU array texture
+constexpr int THUMB_PACKED_CELL_THRESHOLD = 256;
 
 using WindowId = uint64_t;
 constexpr WindowId INVALID_WINDOW_ID = 0;
@@ -108,7 +115,6 @@ enum class WindowCommandKind {
     MoveFavorites,
     CheckDuplicates,
     FindSimilar,
-    RecycleSimilarLowerRes,
     ToggleInfo,
     Delete,
     ToggleHud,
@@ -221,6 +227,7 @@ inline void configureUiVertex(filament::VertexBuffer::Builder& b) {
 
 struct ThumbGpuSlot {
     bool occupied = false;
+    bool packedQuadrant = false;  // false = full 512x512 layer (slot % 4 == 0); true = 256x256 quadrant
     uint64_t folderGeneration = 0;
     size_t fileIndex = 0;
     std::string pathKey;
@@ -232,6 +239,14 @@ struct ThumbGpuSlot {
     bool isMoviePoster = false;
     file_utils::FileStamp fileStamp;
     uint64_t lastUsedTick = 0;
+
+    static uint32_t layerOf(const uint32_t slotIdx) { return slotIdx / THUMB_QUADRANTS_PER_LAYER; }
+    static uint32_t quadOf(const uint32_t slotIdx) { return slotIdx % THUMB_QUADRANTS_PER_LAYER; }
+    static uint32_t slotOf(const uint32_t layer, const uint32_t quad) {
+        return layer * THUMB_QUADRANTS_PER_LAYER + quad;
+    }
+    static int quadOriginX(const uint32_t quad) { return (quad & 1u) ? 256 : 0; }
+    static int quadOriginY(const uint32_t quad) { return (quad & 2u) ? 256 : 0; }
 };
 
 struct ThumbTileBox {

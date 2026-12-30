@@ -433,6 +433,51 @@ bool isNonMovieStem(const std::string& lowerStem) {
         }
     }
 
+    // Reject full calendar date stamps (YYYY-MM-DD, YYYY_MM_DD, YYYYMMDD, MM-DD-YYYY) anywhere
+    // in the filename so personal recordings / meeting exports are never mistaken for movies.
+    auto containsCalendarDateStamp = [](const std::string& str) -> bool {
+        const size_t n = str.size();
+        auto isDig = [&](const size_t idx) {
+            return idx < n && std::isdigit(static_cast<unsigned char>(str[idx])) != 0;
+        };
+        auto isSep = [&](const size_t idx) {
+            return idx < n && (str[idx] == '-' || str[idx] == '_' || str[idx] == '.');
+        };
+        for (size_t i = 0; i + 7 < n; i++) {
+            const bool boundBefore = (i == 0 || !std::isalnum(static_cast<unsigned char>(str[i - 1])));
+            if (!boundBefore) continue;
+            // YYYY-MM-DD / YYYY_MM_DD / YYYY.MM.DD
+            if (i + 9 < n &&
+                isDig(i) && isDig(i + 1) && isDig(i + 2) && isDig(i + 3) &&
+                isSep(i + 4) && isDig(i + 5) && isDig(i + 6) &&
+                isSep(i + 7) && isDig(i + 8) && isDig(i + 9)) {
+                const int y = std::atoi(str.substr(i, 4).c_str());
+                const int m = std::atoi(str.substr(i + 5, 2).c_str());
+                const int d = std::atoi(str.substr(i + 8, 2).c_str());
+                if (y >= 1990 && y <= 2099 && m >= 1 && m <= 12 && d >= 1 && d <= 31) return true;
+            }
+            // MM-DD-YYYY / DD-MM-YYYY
+            if (i + 9 < n &&
+                isDig(i) && isDig(i + 1) && isSep(i + 2) &&
+                isDig(i + 3) && isDig(i + 4) && isSep(i + 5) &&
+                isDig(i + 6) && isDig(i + 7) && isDig(i + 8) && isDig(i + 9)) {
+                const int y = std::atoi(str.substr(i + 6, 4).c_str());
+                if (y >= 1990 && y <= 2099) return true;
+            }
+            // YYYYMMDD (8 consecutive digits)
+            if (isDig(i) && isDig(i + 1) && isDig(i + 2) && isDig(i + 3) &&
+                isDig(i + 4) && isDig(i + 5) && isDig(i + 6) && isDig(i + 7) &&
+                (i + 8 == n || !std::isdigit(static_cast<unsigned char>(str[i + 8])))) {
+                const int y = std::atoi(str.substr(i, 4).c_str());
+                const int m = std::atoi(str.substr(i + 4, 2).c_str());
+                const int d = std::atoi(str.substr(i + 6, 2).c_str());
+                if (y >= 1990 && y <= 2099 && m >= 1 && m <= 12 && d >= 1 && d <= 31) return true;
+            }
+        }
+        return false;
+    };
+    if (containsCalendarDateStamp(lowerStem)) return true;
+
     // Reject pure numbers, short hex hashes, or generic names.
     static const std::unordered_set<std::string> kGeneric = {
         "movie", "video", "film", "feature", "main", "disc1", "disc2", "cd1", "cd2",
@@ -2222,7 +2267,10 @@ std::optional<MediaOverlayInfo> resolveMediaOverlayInfo(
     return info;
 }
 
-ParsedMediaQuery parseMediaTitle(const std::filesystem::path& path, const bool isDirectory) {
+ParsedMediaQuery interrogateVideoMedia(
+        const std::filesystem::path& path,
+        const bool isDirectory,
+        const float videoAspectRatio) {
     ParsedMediaQuery out;
     if (path.empty() || isDirectory) return out;
 
@@ -2230,12 +2278,15 @@ ParsedMediaQuery parseMediaTitle(const std::filesystem::path& path, const bool i
     // the normal folder thumbnail look.
     if (!file_utils::isVideoPath(path)) return out;
 
+    // Portrait or square videos (phone clips, vertical shorts, square renders) are never movies/TV.
+    if (videoAspectRatio > 0.0f && videoAspectRatio < 1.25f) return out;
+
     const std::string rawName = file_utils::utf8FromPath(path.stem());
     if (rawName.empty()) return out;
 
     const std::string lowerRaw = toLowerAscii(trimAscii(rawName));
 
-    // 1. Check for TV episode tag (S01E02 / 1x02) in filename.
+    // 1. Check for explicit TV episode tag (S01E02 / 1x02) in filename.
     const TvEpisodeMatch epMatch = findTvEpisodeTag(rawName);
     if (epMatch.found) {
         std::optional<int> year;
@@ -2276,7 +2327,7 @@ ParsedMediaQuery parseMediaTitle(const std::filesystem::path& path, const bool i
             std::optional<int> year;
             bool dummyMarker = false;
             const std::string showTitle = cleanMediaTitleString(showDirName, year, dummyMarker);
-            if (showTitle.size() >= 2) {
+            if (showTitle.size() >= 2 && !isNonMovieStem(toLowerAscii(showTitle))) {
                 out.kind = MediaQueryKind::TvEpisode;
                 out.title = showTitle;
                 out.year = year;
@@ -2297,21 +2348,37 @@ ParsedMediaQuery parseMediaTitle(const std::filesystem::path& path, const bool i
         }
     }
 
-    // 3. Movie parsing from filename (with parent folder fallback for generic filenames like "movie.mkv").
+    // 3. Movie interrogation: strictly requires BOTH a valid title AND an explicit release year
+    // (never guessed from resolution tags like 1080p, codecs, or file size).
+    if (isNonMovieStem(lowerRaw)) {
+        // Still allow generic filename (e.g. "movie.mkv") inside a clearly named single-video
+        // movie folder like "Inception (2010)/movie.mkv", but reject camera/date-stamped clips.
+        static const std::unordered_set<std::string> kFolderFallbackStems = {
+            "movie", "video", "film", "feature", "main", "disc1", "disc2", "cd1", "cd2",
+        };
+        if (kFolderFallbackStems.find(lowerRaw) == kFolderFallbackStems.end()) {
+            return out;
+        }
+    }
+
     std::optional<int> year;
-    bool hasExplicitMarker = false;
-    std::string title = cleanMediaTitleString(rawName, year, hasExplicitMarker);
-    if (title.size() < 2 || isNonMovieStem(toLowerAscii(title))) {
+    bool dummyMarker = false;
+    std::string title = cleanMediaTitleString(rawName, year, dummyMarker);
+    const bool filenameHasValidMovie =
+            year.has_value() && title.size() >= 2 && !isNonMovieStem(toLowerAscii(title));
+
+    if (!filenameHasValidMovie) {
+        // Parent folder fallback ONLY for a single-main-video folder whose own name has Title + Year.
         const std::string parentName = file_utils::utf8FromPath(parentDir.filename());
         if (!parentName.empty() && !isIgnoredFolderName(toLowerAscii(trimAscii(parentName))) &&
+            !isNonMovieStem(toLowerAscii(trimAscii(parentName))) &&
             directoryHasSingleMainVideo(parentDir)) {
             std::optional<int> pYear;
             bool pMarker = false;
             const std::string pTitle = cleanMediaTitleString(parentName, pYear, pMarker);
-            if (pTitle.size() >= 2 && !isNonMovieStem(toLowerAscii(pTitle))) {
+            if (pYear.has_value() && pTitle.size() >= 2 && !isNonMovieStem(toLowerAscii(pTitle))) {
                 title = pTitle;
                 year = pYear;
-                hasExplicitMarker = pMarker;
             } else {
                 return out;
             }
@@ -2320,16 +2387,15 @@ ParsedMediaQuery parseMediaTitle(const std::filesystem::path& path, const bool i
         }
     }
 
-    // If filename had no year/release markers, still reject obvious camera/screen-capture stems.
-    if (!hasExplicitMarker && isNonMovieStem(lowerRaw)) {
-        return out;
-    }
-
     out.kind = MediaQueryKind::Movie;
     out.title = title;
     out.year = year;
-    out.cacheKey = "movie|" + toLowerAscii(title) + (year.has_value() ? ("|" + std::to_string(*year)) : "");
+    out.cacheKey = "movie|" + toLowerAscii(title) + "|" + std::to_string(*year);
     return out;
+}
+
+ParsedMediaQuery parseMediaTitle(const std::filesystem::path& path, const bool isDirectory) {
+    return interrogateVideoMedia(path, isDirectory, 0.0f);
 }
 
 std::vector<uint8_t> composeLandscapeCardWithLogo(
@@ -2630,13 +2696,39 @@ void fitBitmapToTargetAspect(platform::RgbaBitmap& bmp, const float targetAr, co
     }
 }
 
+float probeVideoDisplayAspectCached(
+        const std::filesystem::path& path,
+        const int timeoutMs,
+        const std::function<bool()>& isCancelled) {
+    static std::mutex sCacheMu;
+    static std::unordered_map<std::string, std::pair<file_utils::FileStamp, float>> sAspectCache;
+
+    const file_utils::FileStamp stamp = file_utils::readFileStamp(path);
+    const bool cacheable = stamp.valid && stamp.size >= 1024u;
+    const std::string key = cacheable ? file_utils::utf8FromPath(path) : std::string{};
+    if (!key.empty()) {
+        const std::lock_guard<std::mutex> lk(sCacheMu);
+        if (const auto it = sAspectCache.find(key); it != sAspectCache.end() && it->second.first == stamp) {
+            return it->second.second;
+        }
+    }
+
+    const float ar = media::probeVideoDisplayAspect(path, timeoutMs, isCancelled);
+    if (!key.empty() && ar > 0.0f && !(isCancelled && isCancelled())) {
+        const std::lock_guard<std::mutex> lk(sCacheMu);
+        if (sAspectCache.size() >= 4096u) sAspectCache.clear();
+        sAspectCache[key] = {stamp, ar};
+    }
+    return ar;
+}
+
 platform::RgbaBitmap tryLoadLocalSidecarOrEmbeddedArt(
         const std::filesystem::path& path,
         const bool isDirectory,
         const MediaArtMode mode,
         const int maxDim,
         const bool checkEmbeddedCoverArt,
-        const float videoAr,
+        const std::function<float()>& getVideoAr,
         const std::function<bool()>& isCancelled,
         bool* outIsMoviePoster = nullptr) {
     if (outIsMoviePoster != nullptr) *outIsMoviePoster = false;
@@ -2647,12 +2739,15 @@ platform::RgbaBitmap tryLoadLocalSidecarOrEmbeddedArt(
     const bool isVideo = !isDirectory && file_utils::isVideoPath(path);
     if (!isDirectory && !isVideo) return out;
 
-    int cardW = kCardW;
-    int cardH = kCardH;
-    if (isVideo && videoAr > 0.2f) {
-        computeDimsForAspect(videoAr, maxDim, cardW, cardH);
-    }
-    const bool videoIsNonWide = isVideo && videoAr > 0.0f && videoAr < 1.25f;
+    auto resolveCardDims = [&](int& cardW, int& cardH, bool& videoIsNonWide) {
+        const float videoAr = isVideo && getVideoAr ? getVideoAr() : 0.0f;
+        cardW = kCardW;
+        cardH = kCardH;
+        if (isVideo && videoAr > 0.2f) {
+            computeDimsForAspect(videoAr, maxDim, cardW, cardH);
+        }
+        videoIsNonWide = isVideo && videoAr > 0.0f && videoAr < 1.25f;
+    };
 
     // 1. Check explicit local sidecar artwork next to the video or inside the folder (instant, zero network).
     // Never match bare "<stem>.png/.jpg" next to "<stem>.mp4" because generated/companion images
@@ -2671,66 +2766,82 @@ platform::RgbaBitmap tryLoadLocalSidecarOrEmbeddedArt(
         sidecarPoster = findFirstExistingWithExts(parent, {
             stem + "-poster", stem + "-cover",
         });
-        if ((sidecarLand.empty() || sidecarPoster.empty()) && !videoIsNonWide &&
-            directoryHasSingleMainVideo(parent)) {
-            if (sidecarLand.empty()) {
-                sidecarLand = findFirstExistingWithExts(parent, {"landscape", "fanart", "backdrop", "thumb"});
-            }
-            if (sidecarPoster.empty()) {
-                sidecarPoster = findFirstExistingWithExts(parent, {"poster", "folder", "cover"});
+        if ((sidecarLand.empty() || sidecarPoster.empty()) && directoryHasSingleMainVideo(parent)) {
+            std::filesystem::path dirLand = sidecarLand.empty()
+                    ? findFirstExistingWithExts(parent, {"landscape", "fanart", "backdrop", "thumb"})
+                    : std::filesystem::path{};
+            std::filesystem::path dirPoster = sidecarPoster.empty()
+                    ? findFirstExistingWithExts(parent, {"poster", "folder", "cover"})
+                    : std::filesystem::path{};
+            if (!dirLand.empty() || !dirPoster.empty()) {
+                int dummyW = 0, dummyH = 0;
+                bool nonWide = false;
+                resolveCardDims(dummyW, dummyH, nonWide);
+                if (!nonWide) {
+                    if (sidecarLand.empty()) sidecarLand = std::move(dirLand);
+                    if (sidecarPoster.empty()) sidecarPoster = std::move(dirPoster);
+                }
             }
         }
     }
 
     if (isCancelled && isCancelled()) return {};
 
-    if (mode == MediaArtMode::MoviePoster) {
-        if (!sidecarPoster.empty()) {
-            out = loadImageFileAsBitmap(sidecarPoster, maxDim);
-            if (!out.rgba.empty()) {
-                if (outIsMoviePoster != nullptr) *outIsMoviePoster = true;
-                return out;
+    if (!sidecarLand.empty() || !sidecarPoster.empty()) {
+        int cardW = kCardW;
+        int cardH = kCardH;
+        bool videoIsNonWide = false;
+        resolveCardDims(cardW, cardH, videoIsNonWide);
+        if (isCancelled && isCancelled()) return {};
+
+        if (mode == MediaArtMode::MoviePoster) {
+            if (!sidecarPoster.empty()) {
+                out = loadImageFileAsBitmap(sidecarPoster, maxDim);
+                if (!out.rgba.empty()) {
+                    if (outIsMoviePoster != nullptr) *outIsMoviePoster = true;
+                    return out;
+                }
             }
-        }
-    } else {
-        if (!sidecarLand.empty()) {
-            LoadedImage img = decodeImageFile(sidecarLand, false);
-            if (img.pixels != nullptr && img.width > 0 && img.height > 0) {
-                std::vector<uint8_t> card;
-                if (!sidecarPoster.empty() && !videoIsNonWide) {
-                    LoadedImage pImg = decodeImageFile(sidecarPoster, false);
-                    if (pImg.pixels != nullptr && pImg.width > 0 && pImg.height > 0) {
-                        card = composeSceneWithCornerPoster(
-                                img.pixels, img.width, img.height,
-                                pImg.pixels, pImg.width, pImg.height,
-                                cardW, cardH);
+        } else {
+            if (!sidecarLand.empty()) {
+                LoadedImage img = decodeImageFile(sidecarLand, false);
+                if (img.pixels != nullptr && img.width > 0 && img.height > 0) {
+                    std::vector<uint8_t> card;
+                    if (!sidecarPoster.empty() && !videoIsNonWide) {
+                        LoadedImage pImg = decodeImageFile(sidecarPoster, false);
+                        if (pImg.pixels != nullptr && pImg.width > 0 && pImg.height > 0) {
+                            card = composeSceneWithCornerPoster(
+                                    img.pixels, img.width, img.height,
+                                    pImg.pixels, pImg.width, pImg.height,
+                                    cardW, cardH);
+                        }
+                    }
+                    if (card.empty()) {
+                        card = coverCropResizeRgba(img.pixels, img.width, img.height, cardW, cardH);
+                    }
+                    if (!card.empty()) {
+                        out.rgba = std::move(card);
+                        out.width = cardW;
+                        out.height = cardH;
+                        out.isThumbnail = true;
+                        return out;
                     }
                 }
-                if (card.empty()) {
-                    card = coverCropResizeRgba(img.pixels, img.width, img.height, cardW, cardH);
-                }
-                if (!card.empty()) {
-                    out.rgba = std::move(card);
-                    out.width = cardW;
-                    out.height = cardH;
-                    out.isThumbnail = true;
-                    return out;
-                }
             }
-        }
-        if (!sidecarPoster.empty()) {
-            LoadedImage img = decodeImageFile(sidecarPoster, false);
-            if (img.pixels != nullptr && img.width > 0 && img.height > 0) {
-                std::vector<uint8_t> card = videoIsNonWide
-                        ? coverCropResizeRgba(img.pixels, img.width, img.height, cardW, cardH)
-                        : composeLandscapeCardFromPoster(
-                                nullptr, 0, 0, img.pixels, img.width, img.height, cardW, cardH);
-                if (!card.empty()) {
-                    out.rgba = std::move(card);
-                    out.width = cardW;
-                    out.height = cardH;
-                    out.isThumbnail = true;
-                    return out;
+            if (!sidecarPoster.empty()) {
+                LoadedImage img = decodeImageFile(sidecarPoster, false);
+                if (img.pixels != nullptr && img.width > 0 && img.height > 0) {
+                    std::vector<uint8_t> card = videoIsNonWide
+                            ? coverCropResizeRgba(img.pixels, img.width, img.height, cardW, cardH)
+                            : composeLandscapeCardFromPoster(
+                                    nullptr, 0, 0, img.pixels, img.width, img.height, cardW, cardH);
+                    if (!card.empty()) {
+                        out.rgba = std::move(card);
+                        out.width = cardW;
+                        out.height = cardH;
+                        out.isThumbnail = true;
+                        return out;
+                    }
                 }
             }
         }
@@ -2745,6 +2856,12 @@ platform::RgbaBitmap tryLoadLocalSidecarOrEmbeddedArt(
                 path, maxDim, pref, /*timeoutMs=*/1500, isCancelled);
         if (isCancelled && isCancelled()) return {};
         if (!embedded.rgba.empty() && embedded.width > 0 && embedded.height > 0) {
+            int cardW = kCardW;
+            int cardH = kCardH;
+            bool videoIsNonWide = false;
+            resolveCardDims(cardW, cardH, videoIsNonWide);
+            if (isCancelled && isCancelled()) return {};
+
             const float artAr = static_cast<float>(embedded.width) / static_cast<float>(embedded.height);
             if (mode == MediaArtMode::MoviePoster) {
                 // Only treat embedded cover art as a movie poster override when it's a vertical poster
@@ -2788,37 +2905,49 @@ platform::RgbaBitmap tryLoadLocalOrCachedMediaArt(
         const int maxDim,
         const bool checkEmbeddedCoverArt,
         const std::function<bool()>& isCancelled,
-        bool* outIsMoviePoster) {
+        bool* outIsMoviePoster,
+        const bool allowOnlineCache) {
     if (outIsMoviePoster != nullptr) *outIsMoviePoster = false;
     if (isDirectory || !file_utils::isVideoPath(path)) return {};
-    const bool isVideo = true;
-    const float videoAr = isVideo ? media::probeVideoDisplayAspect(path, /*timeoutMs=*/1000, isCancelled) : 0.0f;
-    if (isCancelled && isCancelled()) return {};
+
+    // Probe video aspect lazily (and cached in-memory) so videos with no sidecar/embedded/cached
+    // media art never pay an FFmpeg file open on the fast thumbnail lane.
+    bool probedAr = false;
+    float cachedAr = 0.0f;
+    const auto getVideoAr = [&]() -> float {
+        if (!probedAr) {
+            probedAr = true;
+            cachedAr = probeVideoDisplayAspectCached(path, /*timeoutMs=*/1000, isCancelled);
+        }
+        return cachedAr;
+    };
 
     platform::RgbaBitmap out = tryLoadLocalSidecarOrEmbeddedArt(
-            path, isDirectory, mode, maxDim, checkEmbeddedCoverArt, videoAr, isCancelled, outIsMoviePoster);
-    if (!out.rgba.empty() || (isCancelled && isCancelled())) return out;
-
-    // Never apply online movie/TV artwork to non-wide (portrait/square) clips such as phone/AI videos.
-    if (isVideo && videoAr > 0.0f && videoAr < 1.25f) {
-        return {};
-    }
+            path, isDirectory, mode, maxDim, checkEmbeddedCoverArt, getVideoAr, isCancelled, outIsMoviePoster);
+    if (!out.rgba.empty() || (isCancelled && isCancelled()) || !allowOnlineCache) return out;
 
     // 3. Check already-downloaded disk cache under ~/.epsydo/media/ (zero network).
-    const ParsedMediaQuery query = parseMediaTitle(path, isDirectory);
+    const ParsedMediaQuery query = interrogateVideoMedia(path, isDirectory);
     if (query.valid()) {
-        int cardW = kCardW;
-        int cardH = kCardH;
-        if (isVideo && videoAr > 0.2f) {
-            computeDimsForAspect(videoAr, maxDim, cardW, cardH);
-        }
         const CachedIndexEntry entry = readIndexEntry(query.cacheKey);
-        const std::filesystem::path srcVideo = isVideo ? path : std::filesystem::path{};
-        if (tryLoadCachedAssetForEntry(entry, query, mode, out, maxDim, cardW, cardH, srcVideo, isCancelled)) {
-            if (mode == MediaArtMode::MoviePoster) {
-                if (outIsMoviePoster != nullptr) *outIsMoviePoster = true;
+        if (entry.found && entry.isHit) {
+            const float videoAr = getVideoAr();
+            if (isCancelled && isCancelled()) return {};
+            // Never apply online movie/TV artwork to non-wide (portrait/square) clips such as phone/AI videos.
+            if (videoAr > 0.0f && videoAr < 1.25f) {
+                return {};
             }
-            return out;
+            int cardW = kCardW;
+            int cardH = kCardH;
+            if (videoAr > 0.2f) {
+                computeDimsForAspect(videoAr, maxDim, cardW, cardH);
+            }
+            if (tryLoadCachedAssetForEntry(entry, query, mode, out, maxDim, cardW, cardH, path, isCancelled)) {
+                if (mode == MediaArtMode::MoviePoster) {
+                    if (outIsMoviePoster != nullptr) *outIsMoviePoster = true;
+                }
+                return out;
+            }
         }
     }
 
@@ -3166,21 +3295,21 @@ void MediaArtService::workerLoop() {
         }
 
         try {
-            const ParsedMediaQuery query = parseMediaTitle(job.path, job.isDirectory);
-            if (!query.valid() || cancelledFn()) {
+            const ParsedMediaQuery preQuery = interrogateVideoMedia(job.path, job.isDirectory);
+            if (!preQuery.valid() || cancelledFn()) {
                 finishFlight();
                 continue;
             }
 
             const float videoAr = !job.isDirectory
-                    ? media::probeVideoDisplayAspect(job.path, /*timeoutMs=*/1000, cancelledFn)
+                    ? probeVideoDisplayAspectCached(job.path, /*timeoutMs=*/1000, cancelledFn)
                     : 0.0f;
             if (cancelledFn()) {
                 finishFlight();
                 continue;
             }
-            // Never fetch online movie/TV art or force wide aspect for portrait/square video clips.
-            if (!job.isDirectory && videoAr > 0.0f && videoAr < 1.25f) {
+            const ParsedMediaQuery query = interrogateVideoMedia(job.path, job.isDirectory, videoAr);
+            if (!query.valid() || cancelledFn()) {
                 finishFlight();
                 continue;
             }
@@ -3189,7 +3318,7 @@ void MediaArtService::workerLoop() {
             // with zero network needed; skip hitting the web.
             platform::RgbaBitmap localSidecar = tryLoadLocalSidecarOrEmbeddedArt(
                     job.path, job.isDirectory, job.mode, ThumbGenerator::MAX_THUMB_DIM,
-                    /*checkEmbeddedCoverArt=*/true, videoAr, cancelledFn);
+                    /*checkEmbeddedCoverArt=*/true, [videoAr]() { return videoAr; }, cancelledFn);
             if (cancelledFn() || !localSidecar.rgba.empty()) {
                 finishFlight();
                 continue;

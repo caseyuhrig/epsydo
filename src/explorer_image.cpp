@@ -152,24 +152,26 @@ void ImageViewMode::onDisplayChanged(ExplorerWindow& app) {
 void ImageViewMode::onDeleteAction(ExplorerWindow& app) {
     const std::filesystem::path target = activeContextPath(app);
     if (target.empty()) return;
-    const DeleteResult result = app.confirmAndDelete({target});
-    if (std::find(result.deleted.begin(), result.deleted.end(), target) == result.deleted.end()) return;
+    app.confirmAndDelete({target}, [&app, target](const DeleteResult& result) {
+        if (std::find(result.deleted.begin(), result.deleted.end(), target) == result.deleted.end()) return;
+        if (app.thumbnailMode) return;
 
-    const size_t remainingImgs = app.folderIndex.imageCount();
-    if (remainingImgs == 0) {
-        app.showEmptyFolderMessage();
-        return;
-    }
-
-    size_t idx = app.folderIndex.currentIndex();
-    for (size_t attempt = 0; attempt < remainingImgs; attempt++) {
-        const std::optional<std::filesystem::path> nextPath = app.folderIndex.selectIndex(idx % remainingImgs);
-        if (nextPath.has_value() && app.loadImage(*nextPath, !app.fullscreen, false)) {
+        const size_t remainingImgs = app.folderIndex.imageCount();
+        if (remainingImgs == 0) {
+            app.showEmptyFolderMessage();
             return;
         }
-        idx++;
-    }
-    app.showEmptyFolderMessage();
+
+        size_t idx = app.folderIndex.currentIndex();
+        for (size_t attempt = 0; attempt < remainingImgs; attempt++) {
+            const std::optional<std::filesystem::path> nextPath = app.folderIndex.selectIndex(idx % remainingImgs);
+            if (nextPath.has_value() && app.loadImage(*nextPath, !app.fullscreen, false)) {
+                return;
+            }
+            idx++;
+        }
+        app.showEmptyFolderMessage();
+    });
 }
 
 void ImageViewMode::onScroll(ExplorerWindow& app, double, const double yoffset) {
@@ -423,12 +425,11 @@ bool ExplorerWindow::selectFolderIndexByPath(const std::filesystem::path& path) 
     return false;
 }
 
-void ExplorerWindow::stopSlideshow(const bool notify) {
+void ExplorerWindow::stopSlideshow(const bool /*notify*/) {
     if (!slideshowActive) return;
     slideshowActive = false;
     slideshowOrder.clear();
     slideshowPos = 0;
-    if (notify) showToast("Slideshow Stopped", "", ModalTone::Info);
 }
 
 void ExplorerWindow::rebuildSlideshowOrder() {
@@ -509,9 +510,6 @@ void ExplorerWindow::toggleSlideshow() {
     rebuildSlideshowOrder();
     nextSlideshowTime = std::chrono::steady_clock::now() + std::chrono::milliseconds(slideshowIntervalMs);
     const int secs = std::max(1, slideshowIntervalMs / 1000);
-    showToast("Slideshow Started",
-            std::to_string(secs) + "s interval" + (slideshowShuffle ? " · Shuffle on" : ""),
-            ModalTone::Positive);
     log("Slideshow: ON (" + std::to_string(secs) + "s" + (slideshowShuffle ? ", shuffle" : "") + ")");
 }
 
@@ -520,7 +518,8 @@ void ExplorerWindow::setSlideshowInterval(const int ms) {
     if (slideshowActive) {
         nextSlideshowTime = std::chrono::steady_clock::now() + std::chrono::milliseconds(slideshowIntervalMs);
     }
-    saveSettings();
+    const int savedInterval = slideshowIntervalMs;
+    updateFolderSettings([savedInterval](AppSettings& s) { s.slideshowIntervalMs = savedInterval; });
     showToast("Slideshow Interval", std::to_string(slideshowIntervalMs / 1000) + " seconds per image", ModalTone::Info);
 }
 
@@ -529,7 +528,8 @@ void ExplorerWindow::toggleSlideshowShuffle() {
     if (slideshowActive) {
         rebuildSlideshowOrder();
     }
-    saveSettings();
+    const bool savedShuffle = slideshowShuffle;
+    updateFolderSettings([savedShuffle](AppSettings& s) { s.slideshowShuffle = savedShuffle; });
     showToast("Slideshow Shuffle", slideshowShuffle ? "Shuffle enabled" : "Shuffle disabled", ModalTone::Info);
 }
 
@@ -598,7 +598,6 @@ void ExplorerWindow::toggleAnimPause() {
         const int delayMs = std::clamp(activeAnimation->frames[animFrameIndex].delayMs, 16, 10000);
         nextAnimFrameTime = std::chrono::steady_clock::now() + std::chrono::milliseconds(delayMs);
     }
-    showToast(animPaused ? "Animation Paused" : "Animation Playing", "", ModalTone::Info);
 }
 
 void ExplorerWindow::stepAnimationFrame(const int delta) {
@@ -872,7 +871,8 @@ void ExplorerWindow::flipImage(const bool horizontal) {
 
 void ExplorerWindow::toggleHudPinned() {
     hudPinned = !hudPinned;
-    saveSettings();
+    const bool savedHud = hudPinned;
+    updateFolderSettings([savedHud](AppSettings& s) { s.hudPinned = savedHud; });
     needsRender = true;
 }
 
@@ -1058,7 +1058,8 @@ void ExplorerWindow::toggleBlackBackground() {
         const WindowRect rect = windowRectForImage(contentW, contentH, monitor, viewSizeMode);
         swapToStandby(rect, std::nullopt);
     }
-    saveSettings();
+    const bool savedBlackBg = blackBackground;
+    updateFolderSettings([savedBlackBg](AppSettings& s) { s.blackBackground = savedBlackBg; });
     log(std::string("Black background: ") + (blackBackground ? "ON" : "OFF"));
 }
 
@@ -1663,6 +1664,55 @@ void ExplorerWindow::navigateFolder(const int delta) {
     }
 }
 
+void ExplorerWindow::syncFavoritesToSiblingWindows() {
+    if (shared == nullptr) return;
+    for (const auto& win : shared->windows) {
+        if (!win || win.get() == this || win->destroyed || win->closeRequested) continue;
+        win->favorites.syncFrom(favorites);
+        win->invalidateFavoritesCache();
+        if (win->thumbnailMode && win->thumbFavoritesOnly) {
+            win->syncThumbFilesFromFolderIndex(std::nullopt, win->thumbSelected);
+            win->ensureSelectedThumbVisible(win->active().viewportWidth, win->active().viewportHeight);
+            win->thumbQueueDirty = true;
+            win->thumbGridDirty = true;
+        } else if (win->thumbnailMode) {
+            win->thumbGridDirty = true;
+        }
+        win->starDirty = true;
+        win->uiDirty = true;
+        win->needsRender = true;
+        // Present immediately so a background Explorer window behind the Image Viewer
+        // latches the updated star overlay in Windows DWM on the very same keystroke.
+        if (win->shown && win->activeWindow() != nullptr) {
+            win->renderSlot(win->active(), /*waitForPresent=*/true, /*revealIfFirst=*/false);
+        }
+    }
+}
+
+void ExplorerWindow::pollExternalFavoritesChange(const bool force) {
+    if (destroyed || closeRequested) return;
+    const auto now = std::chrono::steady_clock::now();
+    if (!force && lastFavoritesPollTime.time_since_epoch().count() != 0 &&
+        (now - lastFavoritesPollTime) < std::chrono::milliseconds(250)) {
+        return;
+    }
+    lastFavoritesPollTime = now;
+    if (!favorites.reloadIfChanged()) return;
+
+    invalidateFavoritesCache();
+    if (thumbnailMode && thumbFavoritesOnly) {
+        syncThumbFilesFromFolderIndex(std::nullopt, thumbSelected);
+        ensureSelectedThumbVisible(active().viewportWidth, active().viewportHeight);
+        thumbQueueDirty = true;
+        thumbGridDirty = true;
+    } else if (thumbnailMode) {
+        thumbGridDirty = true;
+    }
+    starDirty = true;
+    uiDirty = true;
+    needsRender = true;
+}
+
 void ExplorerWindow::toggleFavorite() {
     const std::filesystem::path target = activeContextFilePath();
     if (target.empty()) return;
@@ -1684,9 +1734,9 @@ void ExplorerWindow::toggleFavorite() {
     }
     starDirty = true;
     needsRender = true;
-    showToast(isNowFav ? "Added to Favorites" : "Removed from Favorites",
-            utf8FromPath(target.filename()),
-            isNowFav ? ModalTone::Positive : ModalTone::Warning);
+
+    syncFavoritesToSiblingWindows();
+
     log(std::string(isNowFav ? "Favorited: " : "Unfavorited: ") + utf8FromPath(target));
 }
 
@@ -1872,7 +1922,9 @@ void ExplorerWindow::setViewSizeMode(const ViewSizeMode targetMode) {
         const WindowRect rect = windowRectForImage(contentW, contentH, monitor, targetMode);
         swapToStandby(rect, std::nullopt);
     }
-    saveSettings();
+    const int savedMode = (viewSizeMode == ViewSizeMode::Fullscreen) ? 1
+            : (viewSizeMode == ViewSizeMode::Actual ? 2 : 0);
+    updateFolderSettings([savedMode](AppSettings& s) { s.viewSizeMode = savedMode; });
     const char* modeName = targetMode == ViewSizeMode::Fullscreen ? "Fullscreen"
             : (targetMode == ViewSizeMode::Actual ? "Actual Size" : "Fit 80%");
     log(std::string("View size mode: ") + modeName);
@@ -1902,6 +1954,15 @@ void ExplorerWindow::destroy() {
     destroyed = true;
     log("Shutdown started");
     stopVideoPreview();
+    if (activeProgressTask) {
+        activeProgressTask->requestCancel();
+        activeProgressTask.reset();
+    }
+    transferInProgress = false;
+    modalActive = false;
+    modalValidator = nullptr;
+    modalOnComplete = nullptr;
+    cancelAsyncFilterJob();
     windowHost.closeMetadataWindow(-1);
     // Hide the viewer immediately so quitting feels instant and never triggers "Not Responding"
     // while background thumbnail/prefetch workers finish any in-flight decode.

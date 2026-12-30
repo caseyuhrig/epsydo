@@ -39,6 +39,7 @@ struct PendingTearOff {
     bool captionsVisible = true;
     bool galleryMode = false;
     bool useMoviePosters = false;
+    bool onlineMediaArt = true;
     FolderSortOrder sortOrder = FolderSortOrder::LastModified;
     bool sortAscending = false;
 };
@@ -63,6 +64,7 @@ struct PendingOpenImage {
     bool captionsVisible = true;
     bool galleryMode = false;
     bool useMoviePosters = false;
+    bool onlineMediaArt = true;
     std::optional<ViewSizeMode> initialViewSizeMode;
     bool startSlideshow = false;
 };

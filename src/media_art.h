@@ -52,8 +52,17 @@ struct MediaOverlayInfo {
     bool valid() const { return kind != MediaQueryKind::None && !title.empty(); }
 };
 
-// Parses a video file or media folder path into a normalized Movie / TV Show / TV Episode query.
-// Skips obvious non-movie files (camera dumps, screen recordings, generic clips) and system folders.
+// Interrogates a video file path (and optional probed display aspect ratio) to determine
+// whether it is positively a Movie (requires both title and release year, never guessed from
+// resolution tags or file size) or TV Episode (explicit SxxExx / NxNN / Show/Season X layout).
+// Returns an invalid query if the file cannot be positively identified, so personal/work clips
+// never trigger online artwork lookups.
+ParsedMediaQuery interrogateVideoMedia(
+        const std::filesystem::path& path,
+        bool isDirectory,
+        float videoAspectRatio = 0.0f);
+
+// Convenience wrapper delegating to interrogateVideoMedia(path, isDirectory, 0.0f).
 ParsedMediaQuery parseMediaTitle(const std::filesystem::path& path, bool isDirectory);
 
 // Formats a parsed media title into clean Title Case (preserving mixed-case titles like
@@ -106,7 +115,8 @@ platform::RgbaBitmap tryLoadLocalOrCachedMediaArt(
         int maxDim,
         bool checkEmbeddedCoverArt = true,
         const std::function<bool()>& isCancelled = {},
-        bool* outIsMoviePoster = nullptr);
+        bool* outIsMoviePoster = nullptr,
+        bool allowOnlineCache = true);
 
 // Fast zero-network, zero-FFmpeg lookup of already-cached media artwork for a video file
 // (used by folder collages to reuse crisp cached episode stills/scenes/posters without probing videos).

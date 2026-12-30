@@ -122,6 +122,10 @@ void ThumbCache::setUseMoviePosters(const bool usePosters) {
     useMoviePosters_.store(usePosters, std::memory_order_relaxed);
 }
 
+void ThumbCache::setOnlineMediaArt(const bool enabled) {
+    onlineMediaArt_.store(enabled, std::memory_order_relaxed);
+}
+
 void ThumbCache::setPriorityQueue(const uint64_t folderGeneration, const std::vector<size_t>& indices) {
     bool hasHeavy = false;
     {
@@ -213,7 +217,8 @@ void ThumbCache::runAndPublishJob(
                 bgG,
                 bgB,
                 [this, jobGen, jobToken]() { return isCancelled(jobGen, jobToken); },
-                useMoviePosters_.load(std::memory_order_relaxed));
+                useMoviePosters_.load(std::memory_order_relaxed),
+                onlineMediaArt_.load(std::memory_order_relaxed));
     } catch (...) {
         done = {};
         done.folderGeneration = jobGen;

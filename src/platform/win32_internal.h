@@ -8,7 +8,7 @@
 
 namespace platform::win32_internal {
 
-inline constexpr WORD kAppIconResourceId = 101;
+inline constexpr WORD kAppIconResourceId = 102;
 
 struct AppIcons {
     UniqueIcon big;
