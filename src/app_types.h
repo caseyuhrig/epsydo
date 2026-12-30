@@ -228,6 +228,7 @@ struct ThumbGpuSlot {
     bool bottomIsLight = false;
     bool isFullFrameThumb = false;
     bool fromMediaArt = false;
+    bool isMoviePoster = false;
     uint64_t lastUsedTick = 0;
 };
 

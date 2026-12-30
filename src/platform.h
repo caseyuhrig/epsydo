@@ -207,6 +207,7 @@ std::filesystem::path userHomeDir();
 std::vector<std::filesystem::path> systemDirs();
 std::filesystem::path defaultUiFontPath();
 std::filesystem::path defaultUiIconFontPath();
+std::vector<std::filesystem::path> defaultUiFallbackFontPaths();
 std::vector<std::string> commandLineArgs(int argc, char** argv);
 uint32_t currentProcessId();
 uint32_t currentThreadId();

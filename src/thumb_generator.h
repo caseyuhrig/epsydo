@@ -20,6 +20,7 @@ struct CompletedThumb {
     bool bottomIsLight = false;
     bool isFullFrameThumb = false;
     bool fromMediaArt = false;
+    bool isMoviePoster = false;
     uint16_t colorMask = 0;
     bool failed = false;
 };

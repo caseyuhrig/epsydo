@@ -195,12 +195,13 @@ add_executable(epsydo
 )
 target_compile_features(epsydo PRIVATE cxx_std_20)
 target_include_directories(epsydo PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_include_directories(epsydo SYSTEM PRIVATE "${FILAMENT_ROOT}/include" "${STB_INCLUDE}" ${FFMPEG_INCLUDE_DIRS})
+target_include_directories(epsydo SYSTEM PRIVATE "${FILAMENT_ROOT}/include" "${STB_INCLUDE}" ${FFMPEG_INCLUDE_DIRS} ${FREETYPE_INCLUDE_DIRS})
 target_link_libraries(epsydo PRIVATE
     glfw
     WebP::webp
     WebP::webpdemux
     cobbletext
+    Freetype::Freetype
     ${FFMPEG_LIBRARIES}
     filament
     backend

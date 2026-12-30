@@ -457,6 +457,7 @@ struct ThumbGenerationResult {
     int height = 0;
     bool isFullFrameThumb = false;
     bool fromMediaArt = false;
+    bool isMoviePoster = false;
 };
 
 bool loadCachedThumbRgba(
@@ -1023,12 +1024,14 @@ public:
         const MediaArtMode artMode = ctx.useMoviePosters
                 ? MediaArtMode::MoviePoster
                 : MediaArtMode::LandscapeCard;
+        bool isPoster = false;
         platform::RgbaBitmap mediaArt = media_art::tryLoadLocalOrCachedMediaArt(
                 ctx.sourcePath, /*isDirectory=*/true, artMode, ThumbGenerator::MAX_THUMB_DIM,
-                /*checkEmbeddedCoverArt=*/false, ctx.cancelCallback());
+                /*checkEmbeddedCoverArt=*/false, ctx.cancelCallback(), &isPoster);
         if (ctx.cancelled()) return false;
         if (applyRgbaBitmap(mediaArt, false, result, rgba, /*forceFullFrame=*/true)) {
             result.fromMediaArt = true;
+            result.isMoviePoster = isPoster;
             return true;
         }
 
@@ -1208,12 +1211,14 @@ public:
         const MediaArtMode artMode = ctx.useMoviePosters
                 ? MediaArtMode::MoviePoster
                 : MediaArtMode::LandscapeCard;
+        bool isPoster = false;
         platform::RgbaBitmap mediaArt = media_art::tryLoadLocalOrCachedMediaArt(
                 ctx.sourcePath, /*isDirectory=*/false, artMode, ThumbGenerator::MAX_THUMB_DIM,
-                /*checkEmbeddedCoverArt=*/true, ctx.cancelCallback());
+                /*checkEmbeddedCoverArt=*/true, ctx.cancelCallback(), &isPoster);
         if (ctx.cancelled()) return false;
         if (applyRgbaBitmap(mediaArt, false, result, rgba, /*forceFullFrame=*/true)) {
             result.fromMediaArt = true;
+            result.isMoviePoster = isPoster;
             return true;
         }
 
@@ -1550,6 +1555,7 @@ CompletedThumb ThumbGenerator::generate(
         result.height = genResult.height;
         result.isFullFrameThumb = genResult.isFullFrameThumb;
         result.fromMediaArt = genResult.fromMediaArt;
+        result.isMoviePoster = genResult.isMoviePoster;
         result.bottomIsLight = computeBottomStripIsLight(
                 rgba.data(), result.width, result.height, bgR, bgG, bgB);
         result.colorMask = computeDominantColorMask(

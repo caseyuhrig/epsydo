@@ -69,7 +69,8 @@ platform::RgbaBitmap tryLoadLocalOrCachedMediaArt(
         MediaArtMode mode,
         int maxDim,
         bool checkEmbeddedCoverArt = true,
-        const std::function<bool()>& isCancelled = {});
+        const std::function<bool()>& isCancelled = {},
+        bool* outIsMoviePoster = nullptr);
 
 // Returns the root directory for downloaded media metadata and artwork (~/.epsydo/media).
 std::filesystem::path mediaCacheRootDir();

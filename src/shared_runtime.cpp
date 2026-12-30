@@ -204,7 +204,11 @@ SharedRuntime::DpiFontEntry& SharedRuntime::getOrCreateUiFont(const float dpi) {
     if (inserted || !entry.atlas.isValid()) {
         entry.dpi = static_cast<float>(dpiKey) / 100.0f;
         entry.uploadedGen = 0;
-        entry.atlas.build(platform::defaultUiFontPath(), entry.dpi, platform::defaultUiIconFontPath());
+        entry.atlas.build(
+                platform::defaultUiFontPath(),
+                entry.dpi,
+                platform::defaultUiIconFontPath(),
+                platform::defaultUiFallbackFontPaths());
     }
     syncUiFontEntryTexture(entry);
     return entry;

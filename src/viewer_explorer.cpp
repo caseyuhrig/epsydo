@@ -1802,6 +1802,7 @@ bool ViewerApp::pollAndUploadCompletedThumbs() {
         gpuSlot.bottomIsLight = done.bottomIsLight;
         gpuSlot.isFullFrameThumb = done.isFullFrameThumb;
         gpuSlot.fromMediaArt = done.fromMediaArt || isMediaArtUpgrade;
+        gpuSlot.isMoviePoster = done.isMoviePoster;
         gpuSlot.lastUsedTick = thumbLruTick;
         thumbFileToSlot[done.fileIndex] = slotIdx;
         thumbFailedIndices.erase(done.fileIndex);
@@ -1901,10 +1902,11 @@ void ViewerApp::updateVideoHoverTarget(const int hitIndex) {
         return;
     }
     // Don't start video hover playback on tiles currently showing a vertical movie/show poster.
+    // Non-movie videos (including generated clips with their own embedded frame) keep playing on hover.
     if (isVid && useMoviePosters) {
         if (const auto slotIt = thumbFileToSlot.find(idx); slotIt != thumbFileToSlot.end()) {
             const ThumbGpuSlot& gs = thumbGpuSlots[slotIt->second];
-            if (gs.occupied && gs.folderGeneration == thumbFolderGen && gs.fromMediaArt) {
+            if (gs.occupied && gs.folderGeneration == thumbFolderGen && gs.isMoviePoster) {
                 if (videoPreviewPending || videoPreviewActive) {
                     stopVideoPreview();
                 }
@@ -2962,6 +2964,7 @@ void ViewerApp::setUseMoviePosters(const bool enabled) {
             const uint32_t slotIdx = it->second;
             thumbGpuSlots[slotIdx].occupied = false;
             thumbGpuSlots[slotIdx].fromMediaArt = false;
+            thumbGpuSlots[slotIdx].isMoviePoster = false;
             thumbGpuSlots[slotIdx].pathKey.clear();
             thumbFileToSlot.erase(it);
         }

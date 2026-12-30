@@ -265,6 +265,42 @@ std::filesystem::path defaultUiIconFontPath() {
     return {};
 }
 
+std::vector<std::filesystem::path> defaultUiFallbackFontPaths() {
+    wchar_t winDir[MAX_PATH] = {};
+    const UINT len = GetWindowsDirectoryW(winDir, MAX_PATH);
+    std::filesystem::path fontsDir = (len > 0 && len < MAX_PATH)
+            ? (std::filesystem::path(winDir) / L"Fonts")
+            : std::filesystem::path(L"C:\\Windows\\Fonts");
+
+    std::vector<std::filesystem::path> out;
+    std::error_code ec;
+    auto pushIfExists = [&](const wchar_t* name) -> bool {
+        const std::filesystem::path p = fontsDir / name;
+        if (std::filesystem::exists(p, ec) && !ec) {
+            out.push_back(p);
+            return true;
+        }
+        ec.clear();
+        return false;
+    };
+
+    // Symbols & geometric/emoji silhouettes first (e.g. ⚡, ★, arrows).
+    pushIfExists(L"seguisym.ttf");
+    pushIfExists(L"seguiemj.ttf");
+
+    // Pick one installed CJK/fullwidth font (covers fullwidth punctuation like ｜, ：, 【】, and CJK).
+    const wchar_t* cjkCandidates[] = {
+        L"YuGothR.ttc",
+        L"malgun.ttf",
+        L"msyh.ttc",
+        L"msgothic.ttc",
+    };
+    for (const wchar_t* name : cjkCandidates) {
+        if (pushIfExists(name)) break;
+    }
+    return out;
+}
+
 std::filesystem::path epsydoHomeDir() {
     return userHomeDir() / L".epsydo";
 }

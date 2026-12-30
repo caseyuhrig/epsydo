@@ -34,11 +34,12 @@ public:
     UiFontAtlas(const UiFontAtlas&) = delete;
     UiFontAtlas& operator=(const UiFontAtlas&) = delete;
 
-    // Initializes Cobbletext and loads the primary UI font (plus optional icon font) at the given DPI scale.
+    // Initializes Cobbletext and loads the primary UI font (plus optional icon & fallback fonts) at the given DPI scale.
     bool build(
             const std::filesystem::path& fontPath,
             float dpiScale,
-            const std::filesystem::path& iconFontPath = {});
+            const std::filesystem::path& iconFontPath = {},
+            const std::vector<std::filesystem::path>& fallbackFontPaths = {});
 
     bool isValid() const;
     bool hasIconFont() const;

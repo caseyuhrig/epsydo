@@ -2095,7 +2095,9 @@ platform::RgbaBitmap tryLoadLocalSidecarOrEmbeddedArt(
         const int maxDim,
         const bool checkEmbeddedCoverArt,
         const float videoAr,
-        const std::function<bool()>& isCancelled) {
+        const std::function<bool()>& isCancelled,
+        bool* outIsMoviePoster = nullptr) {
+    if (outIsMoviePoster != nullptr) *outIsMoviePoster = false;
     platform::RgbaBitmap out;
     if (path.empty() || maxDim <= 0) return out;
     if (isCancelled && isCancelled()) return out;
@@ -2143,7 +2145,10 @@ platform::RgbaBitmap tryLoadLocalSidecarOrEmbeddedArt(
     if (mode == MediaArtMode::MoviePoster) {
         if (!sidecarPoster.empty()) {
             out = loadImageFileAsBitmap(sidecarPoster, maxDim);
-            if (!out.rgba.empty()) return out;
+            if (!out.rgba.empty()) {
+                if (outIsMoviePoster != nullptr) *outIsMoviePoster = true;
+                return out;
+            }
         }
     } else {
         if (!sidecarLand.empty()) {
@@ -2186,11 +2191,16 @@ platform::RgbaBitmap tryLoadLocalSidecarOrEmbeddedArt(
                 path, maxDim, pref, /*timeoutMs=*/1500, isCancelled);
         if (isCancelled && isCancelled()) return {};
         if (!embedded.rgba.empty() && embedded.width > 0 && embedded.height > 0) {
+            const float artAr = static_cast<float>(embedded.width) / static_cast<float>(embedded.height);
             if (mode == MediaArtMode::MoviePoster) {
+                // Only treat embedded cover art as a movie poster override when it's a vertical poster
+                // embedded inside a widescreen video (not a generated video's own matching-aspect frame).
+                if (outIsMoviePoster != nullptr) {
+                    *outIsMoviePoster = (!videoIsNonWide && artAr < 0.90f);
+                }
                 return embedded;
             }
-            const float ar = static_cast<float>(embedded.width) / static_cast<float>(embedded.height);
-            if (videoIsNonWide || ar >= 1.30f) {
+            if (videoIsNonWide || artAr >= 1.30f) {
                 // Keep the exact aspect ratio of the video (never widen portrait/square videos).
                 std::vector<uint8_t> card = coverCropResizeRgba(
                         embedded.rgba.data(), embedded.width, embedded.height, cardW, cardH);
@@ -2223,13 +2233,15 @@ platform::RgbaBitmap tryLoadLocalOrCachedMediaArt(
         const MediaArtMode mode,
         const int maxDim,
         const bool checkEmbeddedCoverArt,
-        const std::function<bool()>& isCancelled) {
+        const std::function<bool()>& isCancelled,
+        bool* outIsMoviePoster) {
+    if (outIsMoviePoster != nullptr) *outIsMoviePoster = false;
     const bool isVideo = !isDirectory && file_utils::isVideoPath(path);
     const float videoAr = isVideo ? media::probeVideoDisplayAspect(path, /*timeoutMs=*/1000, isCancelled) : 0.0f;
     if (isCancelled && isCancelled()) return {};
 
     platform::RgbaBitmap out = tryLoadLocalSidecarOrEmbeddedArt(
-            path, isDirectory, mode, maxDim, checkEmbeddedCoverArt, videoAr, isCancelled);
+            path, isDirectory, mode, maxDim, checkEmbeddedCoverArt, videoAr, isCancelled, outIsMoviePoster);
     if (!out.rgba.empty() || (isCancelled && isCancelled())) return out;
 
     // Never apply online movie/TV artwork to non-wide (portrait/square) clips such as phone/AI videos.
@@ -2242,7 +2254,9 @@ platform::RgbaBitmap tryLoadLocalOrCachedMediaArt(
     if (query.valid()) {
         const CachedIndexEntry entry = readIndexEntry(query.cacheKey);
         if (tryLoadCachedAssetForEntry(entry, query, mode, out, maxDim)) {
-            if (isVideo && mode == MediaArtMode::LandscapeCard && videoAr > 0.2f) {
+            if (mode == MediaArtMode::MoviePoster) {
+                if (outIsMoviePoster != nullptr) *outIsMoviePoster = true;
+            } else if (isVideo && videoAr > 0.2f) {
                 fitBitmapToTargetAspect(out, videoAr, maxDim);
             }
             return out;
@@ -2586,6 +2600,8 @@ void MediaArtService::workerLoop() {
             done.width = art.width;
             done.height = art.height;
             done.isFullFrameThumb = true;
+            done.fromMediaArt = true;
+            done.isMoviePoster = (job.mode == MediaArtMode::MoviePoster);
             done.bottomIsLight = computeBottomIsLightForRgba(
                     art.rgba.data(), art.width, art.height, job.bgR, job.bgG, job.bgB);
             done.colorMask = computeDominantColorMask(art.rgba.data(), art.width, art.height);
