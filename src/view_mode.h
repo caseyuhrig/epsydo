@@ -3,7 +3,7 @@
 #include <filesystem>
 #include <string>
 
-struct ViewerApp;
+struct ExplorerWindow;
 
 class IViewMode {
 public:
@@ -13,53 +13,53 @@ public:
     virtual bool isExplorer() const { return false; }
     virtual bool isEmptyFolder() const { return false; }
 
-    virtual void onTick(ViewerApp& app) = 0;
-    virtual void onExternalFolderChange(ViewerApp& app) = 0;
-    virtual void onDisplayChanged(ViewerApp& app) = 0;
-    virtual void onDeleteAction(ViewerApp& app) = 0;
-    virtual void onScroll(ViewerApp& app, double xoffset, double yoffset) = 0;
-    virtual void onKey(ViewerApp& app, int key, int scancode, int action, int mods) = 0;
-    virtual std::filesystem::path activeContextPath(const ViewerApp& app) const = 0;
-    virtual std::string buildPinnedHudText(ViewerApp& app) const = 0;
+    virtual void onTick(ExplorerWindow& app) = 0;
+    virtual void onExternalFolderChange(ExplorerWindow& app) = 0;
+    virtual void onDisplayChanged(ExplorerWindow& app) = 0;
+    virtual void onDeleteAction(ExplorerWindow& app) = 0;
+    virtual void onScroll(ExplorerWindow& app, double xoffset, double yoffset) = 0;
+    virtual void onKey(ExplorerWindow& app, int key, int scancode, int action, int mods) = 0;
+    virtual std::filesystem::path activeContextPath(const ExplorerWindow& app) const = 0;
+    virtual std::string buildPinnedHudText(ExplorerWindow& app) const = 0;
 };
 
 class ImageViewMode final : public IViewMode {
 public:
     const char* name() const override { return "Image"; }
-    void onTick(ViewerApp& app) override;
-    void onExternalFolderChange(ViewerApp& app) override;
-    void onDisplayChanged(ViewerApp& app) override;
-    void onDeleteAction(ViewerApp& app) override;
-    void onScroll(ViewerApp& app, double xoffset, double yoffset) override;
-    void onKey(ViewerApp& app, int key, int scancode, int action, int mods) override;
-    std::filesystem::path activeContextPath(const ViewerApp& app) const override;
-    std::string buildPinnedHudText(ViewerApp& app) const override;
+    void onTick(ExplorerWindow& app) override;
+    void onExternalFolderChange(ExplorerWindow& app) override;
+    void onDisplayChanged(ExplorerWindow& app) override;
+    void onDeleteAction(ExplorerWindow& app) override;
+    void onScroll(ExplorerWindow& app, double xoffset, double yoffset) override;
+    void onKey(ExplorerWindow& app, int key, int scancode, int action, int mods) override;
+    std::filesystem::path activeContextPath(const ExplorerWindow& app) const override;
+    std::string buildPinnedHudText(ExplorerWindow& app) const override;
 };
 
 class ExplorerViewMode final : public IViewMode {
 public:
     const char* name() const override { return "Explorer"; }
     bool isExplorer() const override { return true; }
-    void onTick(ViewerApp& app) override;
-    void onExternalFolderChange(ViewerApp& app) override;
-    void onDisplayChanged(ViewerApp& app) override;
-    void onDeleteAction(ViewerApp& app) override;
-    void onScroll(ViewerApp& app, double xoffset, double yoffset) override;
-    void onKey(ViewerApp& app, int key, int scancode, int action, int mods) override;
-    std::filesystem::path activeContextPath(const ViewerApp& app) const override;
-    std::string buildPinnedHudText(ViewerApp& app) const override;
+    void onTick(ExplorerWindow& app) override;
+    void onExternalFolderChange(ExplorerWindow& app) override;
+    void onDisplayChanged(ExplorerWindow& app) override;
+    void onDeleteAction(ExplorerWindow& app) override;
+    void onScroll(ExplorerWindow& app, double xoffset, double yoffset) override;
+    void onKey(ExplorerWindow& app, int key, int scancode, int action, int mods) override;
+    std::filesystem::path activeContextPath(const ExplorerWindow& app) const override;
+    std::string buildPinnedHudText(ExplorerWindow& app) const override;
 };
 
 class EmptyFolderViewMode final : public IViewMode {
 public:
     const char* name() const override { return "EmptyFolder"; }
     bool isEmptyFolder() const override { return true; }
-    void onTick(ViewerApp& app) override;
-    void onExternalFolderChange(ViewerApp& app) override;
-    void onDisplayChanged(ViewerApp& app) override;
-    void onDeleteAction(ViewerApp& app) override;
-    void onScroll(ViewerApp& app, double xoffset, double yoffset) override;
-    void onKey(ViewerApp& app, int key, int scancode, int action, int mods) override;
-    std::filesystem::path activeContextPath(const ViewerApp& app) const override;
-    std::string buildPinnedHudText(ViewerApp& app) const override;
+    void onTick(ExplorerWindow& app) override;
+    void onExternalFolderChange(ExplorerWindow& app) override;
+    void onDisplayChanged(ExplorerWindow& app) override;
+    void onDeleteAction(ExplorerWindow& app) override;
+    void onScroll(ExplorerWindow& app, double xoffset, double yoffset) override;
+    void onKey(ExplorerWindow& app, int key, int scancode, int action, int mods) override;
+    std::filesystem::path activeContextPath(const ExplorerWindow& app) const override;
+    std::string buildPinnedHudText(ExplorerWindow& app) const override;
 };

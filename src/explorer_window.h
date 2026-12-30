@@ -61,11 +61,11 @@ struct DeleteResult {
     bool cancelled = false;
 };
 
-struct ViewerApp {
-    ViewerApp() = default;
-    ~ViewerApp() { destroy(); }
-    ViewerApp(const ViewerApp&) = delete;
-    ViewerApp& operator=(const ViewerApp&) = delete;
+struct ExplorerWindow {
+    ExplorerWindow() = default;
+    ~ExplorerWindow() { destroy(); }
+    ExplorerWindow(const ExplorerWindow&) = delete;
+    ExplorerWindow& operator=(const ExplorerWindow&) = delete;
 
     // -------------------------------------------------------------------------
     // Core window, Filament scene, and rendering state
@@ -432,13 +432,13 @@ struct ViewerApp {
     }
 
     // -------------------------------------------------------------------------
-    // Polymorphic view mode dispatch (implemented in viewer_image.cpp / viewer_explorer.cpp)
+    // Polymorphic view mode dispatch (implemented in explorer_image.cpp / explorer_grid.cpp)
     // -------------------------------------------------------------------------
     IViewMode& activeViewMode();
     const IViewMode& activeViewMode() const;
 
     // -------------------------------------------------------------------------
-    // Lifecycle, rendering & image view (src/viewer_image.cpp)
+    // Lifecycle, rendering & image view (src/explorer_image.cpp)
     // -------------------------------------------------------------------------
     std::filesystem::path activeContextPath() const;
     std::filesystem::path activeContextFilePath() const;
@@ -494,7 +494,7 @@ struct ViewerApp {
     void destroy();
 
     // -------------------------------------------------------------------------
-    // Explorer, thumbnails, tabs, filters, hover preview, modals & toasts (src/viewer_explorer.cpp)
+    // Explorer, thumbnails, tabs, filters, hover preview, modals & toasts (src/explorer_grid.cpp)
     // -------------------------------------------------------------------------
     void applyFolderSettings(const std::filesystem::path& dirPath);
     void saveSettings() const;
@@ -621,7 +621,7 @@ struct ViewerApp {
     void openDirectoryInThumbnails(const std::filesystem::path& dirPath);
 
     // -------------------------------------------------------------------------
-    // Batch & file operations + metadata window (src/viewer_batch.cpp)
+    // Batch & file operations + metadata window (src/explorer_batch.cpp)
     // -------------------------------------------------------------------------
     void renameCurrentFile();
     void deleteCurrentImage();
@@ -650,7 +650,7 @@ struct ViewerApp {
     void recycleSimilarLowerRes();
 
     // -------------------------------------------------------------------------
-    // Input, commands, context menu & Explorer actions (src/viewer_input.cpp)
+    // Input, commands, context menu & Explorer actions (src/explorer_input.cpp)
     // -------------------------------------------------------------------------
     void enqueueCommand(WindowCommand cmd);
     void processPendingCommands();
@@ -661,7 +661,7 @@ struct ViewerApp {
     void showContextMenu(int screenX, int screenY);
 };
 
-// Registers all GLFW input/window callbacks for a ViewerApp window slot (src/viewer_input.cpp).
+// Registers all GLFW input/window callbacks for a ExplorerWindow window slot (src/explorer_input.cpp).
 void attachViewerGlfwCallbacks(GLFWwindow* window);
 
 inline void showUserMessage(const std::string& message, const bool isError) {

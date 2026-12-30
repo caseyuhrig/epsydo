@@ -1,4 +1,4 @@
-#include "viewer_app.h"
+#include "explorer_window.h"
 
 #include <filament/Box.h>
 #include <filament/Camera.h>
@@ -40,7 +40,7 @@ using filament::math::mat4f;
 // Polymorphic view modes: ImageViewMode & EmptyFolderViewMode
 // =============================================================================
 
-IViewMode& ViewerApp::activeViewMode() {
+IViewMode& ExplorerWindow::activeViewMode() {
     static EmptyFolderViewMode sEmptyMode;
     static ExplorerViewMode sExplorerMode;
     static ImageViewMode sImageMode;
@@ -49,7 +49,7 @@ IViewMode& ViewerApp::activeViewMode() {
     return sImageMode;
 }
 
-const IViewMode& ViewerApp::activeViewMode() const {
+const IViewMode& ExplorerWindow::activeViewMode() const {
     static const EmptyFolderViewMode sEmptyMode;
     static const ExplorerViewMode sExplorerMode;
     static const ImageViewMode sImageMode;
@@ -58,28 +58,28 @@ const IViewMode& ViewerApp::activeViewMode() const {
     return sImageMode;
 }
 
-std::filesystem::path ViewerApp::activeContextPath() const {
+std::filesystem::path ExplorerWindow::activeContextPath() const {
     return activeViewMode().activeContextPath(*this);
 }
 
-std::string ViewerApp::buildPinnedHudText() {
+std::string ExplorerWindow::buildPinnedHudText() {
     return activeViewMode().buildPinnedHudText(*this);
 }
 
-void ViewerApp::handleExternalFolderChange() {
+void ExplorerWindow::handleExternalFolderChange() {
     activeViewMode().onExternalFolderChange(*this);
 }
 
-void ViewerApp::handleDisplayChanged() {
+void ExplorerWindow::handleDisplayChanged() {
     activeViewMode().onDisplayChanged(*this);
 }
 
-void ImageViewMode::onTick(ViewerApp& app) {
+void ImageViewMode::onTick(ExplorerWindow& app) {
     app.advanceAnimationIfDue();
     app.advanceSlideshowIfDue();
 }
 
-void ImageViewMode::onExternalFolderChange(ViewerApp& app) {
+void ImageViewMode::onExternalFolderChange(ExplorerWindow& app) {
     if (app.transferInProgress) return;
     const std::filesystem::path watchedDir = app.activeFolderPath();
     if (watchedDir.empty()) return;
@@ -129,7 +129,7 @@ void ImageViewMode::onExternalFolderChange(ViewerApp& app) {
     app.showEmptyFolderMessage();
 }
 
-void ImageViewMode::onDisplayChanged(ViewerApp& app) {
+void ImageViewMode::onDisplayChanged(ExplorerWindow& app) {
     if (app.activeWindow() == nullptr) return;
     const MonitorBounds monitor = monitorForWindow(app.activeWindow());
     log("Display configuration changed: active monitor " + std::to_string(monitor.width)
@@ -149,7 +149,7 @@ void ImageViewMode::onDisplayChanged(ViewerApp& app) {
     }
 }
 
-void ImageViewMode::onDeleteAction(ViewerApp& app) {
+void ImageViewMode::onDeleteAction(ExplorerWindow& app) {
     const std::filesystem::path target = activeContextPath(app);
     if (target.empty()) return;
     const DeleteResult result = app.confirmAndDelete({target});
@@ -172,7 +172,7 @@ void ImageViewMode::onDeleteAction(ViewerApp& app) {
     app.showEmptyFolderMessage();
 }
 
-void ImageViewMode::onScroll(ViewerApp& app, double, const double yoffset) {
+void ImageViewMode::onScroll(ExplorerWindow& app, double, const double yoffset) {
     if (app.hasLoadedImage) {
         double cx = 0.0;
         double cy = 0.0;
@@ -182,7 +182,7 @@ void ImageViewMode::onScroll(ViewerApp& app, double, const double yoffset) {
     }
 }
 
-void ImageViewMode::onKey(ViewerApp& app, const int key, int, const int action, const int mods) {
+void ImageViewMode::onKey(ExplorerWindow& app, const int key, int, const int action, const int mods) {
     if (app.handleSharedViewKey(key, action, mods)) return;
     const bool noMods = (mods & (GLFW_MOD_CONTROL | GLFW_MOD_ALT | GLFW_MOD_SUPER)) == 0;
     const bool ctrlOnly = (mods & GLFW_MOD_CONTROL) != 0 && (mods & (GLFW_MOD_ALT | GLFW_MOD_SUPER)) == 0;
@@ -260,11 +260,11 @@ void ImageViewMode::onKey(ViewerApp& app, const int key, int, const int action, 
     }
 }
 
-std::filesystem::path ImageViewMode::activeContextPath(const ViewerApp& app) const {
+std::filesystem::path ImageViewMode::activeContextPath(const ExplorerWindow& app) const {
     return app.currentFilePath;
 }
 
-std::string ImageViewMode::buildPinnedHudText(ViewerApp& app) const {
+std::string ImageViewMode::buildPinnedHudText(ExplorerWindow& app) const {
     if (!app.hasLoadedImage) return "No image";
     std::string label;
     if (app.folderIndex.isReady()) {
@@ -290,9 +290,9 @@ std::string ImageViewMode::buildPinnedHudText(ViewerApp& app) const {
     return label;
 }
 
-void EmptyFolderViewMode::onTick(ViewerApp&) {}
+void EmptyFolderViewMode::onTick(ExplorerWindow&) {}
 
-void EmptyFolderViewMode::onExternalFolderChange(ViewerApp& app) {
+void EmptyFolderViewMode::onExternalFolderChange(ExplorerWindow& app) {
     if (app.transferInProgress) return;
     const std::filesystem::path watchedDir = app.activeFolderPath();
     if (watchedDir.empty()) return;
@@ -320,7 +320,7 @@ void EmptyFolderViewMode::onExternalFolderChange(ViewerApp& app) {
     }
 }
 
-void EmptyFolderViewMode::onDisplayChanged(ViewerApp& app) {
+void EmptyFolderViewMode::onDisplayChanged(ExplorerWindow& app) {
     if (app.activeWindow() == nullptr) return;
     const MonitorBounds monitor = monitorForWindow(app.activeWindow());
     log("Display configuration changed: active monitor " + std::to_string(monitor.width)
@@ -329,11 +329,11 @@ void EmptyFolderViewMode::onDisplayChanged(ViewerApp& app) {
     app.needsRender = true;
 }
 
-void EmptyFolderViewMode::onDeleteAction(ViewerApp&) {}
+void EmptyFolderViewMode::onDeleteAction(ExplorerWindow&) {}
 
-void EmptyFolderViewMode::onScroll(ViewerApp&, double, double) {}
+void EmptyFolderViewMode::onScroll(ExplorerWindow&, double, double) {}
 
-void EmptyFolderViewMode::onKey(ViewerApp& app, const int key, int, const int action, const int mods) {
+void EmptyFolderViewMode::onKey(ExplorerWindow& app, const int key, int, const int action, const int mods) {
     if (app.handleSharedViewKey(key, action, mods)) return;
     if (action == GLFW_PRESS && key == GLFW_KEY_ESCAPE) {
         if (app.openDropdown != ExplorerDropdownKind::None) {
@@ -348,19 +348,19 @@ void EmptyFolderViewMode::onKey(ViewerApp& app, const int key, int, const int ac
     }
 }
 
-std::filesystem::path EmptyFolderViewMode::activeContextPath(const ViewerApp&) const {
+std::filesystem::path EmptyFolderViewMode::activeContextPath(const ExplorerWindow&) const {
     return {};
 }
 
-std::string EmptyFolderViewMode::buildPinnedHudText(ViewerApp&) const {
+std::string EmptyFolderViewMode::buildPinnedHudText(ExplorerWindow&) const {
     return "No image";
 }
 
 // =============================================================================
-// ViewerApp image view & rendering methods
+// ExplorerWindow image view & rendering methods
 // =============================================================================
 
-std::filesystem::path ViewerApp::activeContextFilePath() const {
+std::filesystem::path ExplorerWindow::activeContextFilePath() const {
     if (showingEmptyMessage) return {};
     if (thumbnailMode) {
         const std::optional<size_t> idx = activeThumbIndex();
@@ -369,7 +369,7 @@ std::filesystem::path ViewerApp::activeContextFilePath() const {
     return currentFilePath;
 }
 
-std::filesystem::path ViewerApp::activeFolderPath() const {
+std::filesystem::path ExplorerWindow::activeFolderPath() const {
     std::filesystem::path dir = folderIndex.directory();
     if (dir.empty()) {
         const std::filesystem::path target = activeContextFilePath();
@@ -383,7 +383,7 @@ std::filesystem::path ViewerApp::activeFolderPath() const {
     return dir;
 }
 
-void ViewerApp::updateWindowTitle(const std::filesystem::path& filePath) {
+void ExplorerWindow::updateWindowTitle(const std::filesystem::path& filePath) {
     std::string title = "epsydo";
     if (!filePath.empty()) {
         const std::string filename = utf8FromPath(resolveFullPathKeepLink(filePath).filename());
@@ -401,7 +401,7 @@ void ViewerApp::updateWindowTitle(const std::filesystem::path& filePath) {
     }
 }
 
-void ViewerApp::resetImageTransform() {
+void ExplorerWindow::resetImageTransform() {
     zoomLevel = 1.0;
     panPxX = 0.0;
     panPxY = 0.0;
@@ -411,7 +411,7 @@ void ViewerApp::resetImageTransform() {
     viewFlipV = false;
 }
 
-bool ViewerApp::selectFolderIndexByPath(const std::filesystem::path& path) {
+bool ExplorerWindow::selectFolderIndexByPath(const std::filesystem::path& path) {
     if (path.empty()) return false;
     const std::vector<std::filesystem::path> files = folderIndex.allFiles();
     for (size_t i = 0; i < files.size(); i++) {
@@ -423,7 +423,7 @@ bool ViewerApp::selectFolderIndexByPath(const std::filesystem::path& path) {
     return false;
 }
 
-void ViewerApp::stopSlideshow(const bool notify) {
+void ExplorerWindow::stopSlideshow(const bool notify) {
     if (!slideshowActive) return;
     slideshowActive = false;
     slideshowOrder.clear();
@@ -431,7 +431,7 @@ void ViewerApp::stopSlideshow(const bool notify) {
     if (notify) showToast("Slideshow Stopped", "", ModalTone::Info);
 }
 
-void ViewerApp::rebuildSlideshowOrder() {
+void ExplorerWindow::rebuildSlideshowOrder() {
     slideshowOrder = folderIndex.allFiles();
     slideshowPos = 0;
     if (slideshowOrder.size() <= 1) return;
@@ -456,7 +456,7 @@ void ViewerApp::rebuildSlideshowOrder() {
     }
 }
 
-void ViewerApp::toggleSlideshow() {
+void ExplorerWindow::toggleSlideshow() {
     if (showingEmptyMessage) return;
     if (slideshowActive) {
         stopSlideshow(true);
@@ -515,7 +515,7 @@ void ViewerApp::toggleSlideshow() {
     log("Slideshow: ON (" + std::to_string(secs) + "s" + (slideshowShuffle ? ", shuffle" : "") + ")");
 }
 
-void ViewerApp::setSlideshowInterval(const int ms) {
+void ExplorerWindow::setSlideshowInterval(const int ms) {
     slideshowIntervalMs = std::clamp(ms, 500, 60000);
     if (slideshowActive) {
         nextSlideshowTime = std::chrono::steady_clock::now() + std::chrono::milliseconds(slideshowIntervalMs);
@@ -524,7 +524,7 @@ void ViewerApp::setSlideshowInterval(const int ms) {
     showToast("Slideshow Interval", std::to_string(slideshowIntervalMs / 1000) + " seconds per image", ModalTone::Info);
 }
 
-void ViewerApp::toggleSlideshowShuffle() {
+void ExplorerWindow::toggleSlideshowShuffle() {
     slideshowShuffle = !slideshowShuffle;
     if (slideshowActive) {
         rebuildSlideshowOrder();
@@ -533,7 +533,7 @@ void ViewerApp::toggleSlideshowShuffle() {
     showToast("Slideshow Shuffle", slideshowShuffle ? "Shuffle enabled" : "Shuffle disabled", ModalTone::Info);
 }
 
-void ViewerApp::advanceSlideshowIfDue() {
+void ExplorerWindow::advanceSlideshowIfDue() {
     if (!slideshowActive || thumbnailMode || showingEmptyMessage || transferInProgress) return;
     const auto now = std::chrono::steady_clock::now();
     if (now < nextSlideshowTime) return;
@@ -563,7 +563,7 @@ void ViewerApp::advanceSlideshowIfDue() {
     }
 }
 
-void ViewerApp::uploadAnimationFrame(const size_t frameIdx) {
+void ExplorerWindow::uploadAnimationFrame(const size_t frameIdx) {
     if (!activeAnimation.has_value() || imageTexture == nullptr || engine == nullptr) return;
     if (frameIdx >= activeAnimation->frames.size()) return;
     const AnimationFrame& frame = activeAnimation->frames[frameIdx];
@@ -576,7 +576,7 @@ void ViewerApp::uploadAnimationFrame(const size_t frameIdx) {
     needsRender = true;
 }
 
-void ViewerApp::advanceAnimationIfDue() {
+void ExplorerWindow::advanceAnimationIfDue() {
     if (thumbnailMode || showingEmptyMessage || animPaused || !activeAnimation.has_value() ||
         !activeAnimation->isAnimated()) {
         return;
@@ -589,7 +589,7 @@ void ViewerApp::advanceAnimationIfDue() {
     nextAnimFrameTime = now + std::chrono::milliseconds(delayMs);
 }
 
-void ViewerApp::toggleAnimPause() {
+void ExplorerWindow::toggleAnimPause() {
     if (thumbnailMode || showingEmptyMessage || !activeAnimation.has_value() || !activeAnimation->isAnimated()) {
         return;
     }
@@ -601,7 +601,7 @@ void ViewerApp::toggleAnimPause() {
     showToast(animPaused ? "Animation Paused" : "Animation Playing", "", ModalTone::Info);
 }
 
-void ViewerApp::stepAnimationFrame(const int delta) {
+void ExplorerWindow::stepAnimationFrame(const int delta) {
     if (delta == 0 || thumbnailMode || showingEmptyMessage ||
         !activeAnimation.has_value() || !activeAnimation->isAnimated()) {
         return;
@@ -613,7 +613,7 @@ void ViewerApp::stepAnimationFrame(const int delta) {
     uploadAnimationFrame(static_cast<size_t>(next));
 }
 
-void ViewerApp::activeImageViewportSize(const int fbWidth, const int fbHeight, int& vpLeft, int& vpTop, int& vpW, int& vpH) const {
+void ExplorerWindow::activeImageViewportSize(const int fbWidth, const int fbHeight, int& vpLeft, int& vpTop, int& vpW, int& vpH) const {
     if (useMonitorBackdropWindow()) {
         if (blackBackground && zoomLevel > 1.001) {
             vpLeft = 0;
@@ -635,7 +635,7 @@ void ViewerApp::activeImageViewportSize(const int fbWidth, const int fbHeight, i
     vpH = std::max(1, fbHeight);
 }
 
-void ViewerApp::clampPan(const int vpW, const int vpH) {
+void ExplorerWindow::clampPan(const int vpW, const int vpH) {
     const int effW = effectiveImageWidth();
     const int effH = effectiveImageHeight();
     if (effW <= 0 || effH <= 0 || vpW <= 0 || vpH <= 0 || zoomLevel <= 1.001) {
@@ -654,7 +654,7 @@ void ViewerApp::clampPan(const int vpW, const int vpH) {
     panPxY = std::clamp(panPxY, -maxPanY, maxPanY);
 }
 
-void ViewerApp::applyImageQuadTransform(const int vpW, const int vpH) {
+void ExplorerWindow::applyImageQuadTransform(const int vpW, const int vpH) {
     if (!quadInScene || imageWidth <= 0 || imageHeight <= 0 || vpW <= 0 || vpH <= 0) return;
     const int effW = effectiveImageWidth();
     const int effH = effectiveImageHeight();
@@ -684,7 +684,7 @@ void ViewerApp::applyImageQuadTransform(const int vpW, const int vpH) {
     transforms.setTransform(instance, toNdc * panM * zoomM * rotM * flipM * sizeM);
 }
 
-void ViewerApp::zoomImageAt(const double factor, const double clientX, const double clientY) {
+void ExplorerWindow::zoomImageAt(const double factor, const double clientX, const double clientY) {
     if (thumbnailMode || showingEmptyMessage || !hasLoadedImage || activeWindow() == nullptr) return;
     const int fbW = active().viewportWidth;
     const int fbH = active().viewportHeight;
@@ -805,7 +805,7 @@ void ViewerApp::zoomImageAt(const double factor, const double clientX, const dou
     needsRender = true;
 }
 
-void ViewerApp::resetZoom() {
+void ExplorerWindow::resetZoom() {
     if (thumbnailMode || showingEmptyMessage || !hasLoadedImage) return;
     zoomLevel = 1.0;
     panPxX = 0.0;
@@ -827,7 +827,7 @@ void ViewerApp::resetZoom() {
     needsRender = true;
 }
 
-void ViewerApp::applyTransformChange(const bool dimsChanged) {
+void ExplorerWindow::applyTransformChange(const bool dimsChanged) {
     if (thumbnailMode || showingEmptyMessage || !hasLoadedImage || activeWindow() == nullptr) return;
     if (dimsChanged) {
         zoomLevel = 1.0;
@@ -853,13 +853,13 @@ void ViewerApp::applyTransformChange(const bool dimsChanged) {
     }
 }
 
-void ViewerApp::rotateImage(const int deltaQuad) {
+void ExplorerWindow::rotateImage(const int deltaQuad) {
     if (thumbnailMode || showingEmptyMessage || !hasLoadedImage) return;
     viewRotationQuad = (viewRotationQuad + deltaQuad % 4 + 4) % 4;
     applyTransformChange((deltaQuad % 2) != 0);
 }
 
-void ViewerApp::flipImage(const bool horizontal) {
+void ExplorerWindow::flipImage(const bool horizontal) {
     if (thumbnailMode || showingEmptyMessage || !hasLoadedImage) return;
     if (horizontal) {
         viewFlipH = !viewFlipH;
@@ -870,13 +870,13 @@ void ViewerApp::flipImage(const bool horizontal) {
     }
 }
 
-void ViewerApp::toggleHudPinned() {
+void ExplorerWindow::toggleHudPinned() {
     hudPinned = !hudPinned;
     saveSettings();
     needsRender = true;
 }
 
-void ViewerApp::updateHudOverlay(const int vpW, const int vpH) {
+void ExplorerWindow::updateHudOverlay(const int vpW, const int vpH) {
     if (hudMaterialInstance == nullptr || engine == nullptr || scene == nullptr || vpW <= 0 || vpH <= 0) {
         return;
     }
@@ -989,13 +989,13 @@ void ViewerApp::updateHudOverlay(const int vpW, const int vpH) {
     }
 }
 
-void ViewerApp::applyExplorerRoundedCorners() {
+void ExplorerWindow::applyExplorerRoundedCorners() {
     const bool wantRound = thumbnailMode && !explorerMaximized;
     windowHost.setRoundedCorners(0, wantRound);
     windowHost.setRoundedCorners(1, wantRound);
 }
 
-void ViewerApp::applyBackgroundClearColors() {
+void ExplorerWindow::applyBackgroundClearColors() {
     const bool pureBlack = !thumbnailMode && !showingEmptyMessage && blackBackground;
     if (materialInstance != nullptr) {
         materialInstance->setParameter("background",
@@ -1033,7 +1033,7 @@ void ViewerApp::applyBackgroundClearColors() {
     }
 }
 
-void ViewerApp::toggleBlackBackground() {
+void ExplorerWindow::toggleBlackBackground() {
     if (thumbnailMode || showingEmptyMessage || activeWindow() == nullptr) return;
     if (!blackBackground && !fullscreen) {
         fullscreenMonitor = monitorForWindow(activeWindow());
@@ -1062,7 +1062,7 @@ void ViewerApp::toggleBlackBackground() {
     log(std::string("Black background: ") + (blackBackground ? "ON" : "OFF"));
 }
 
-PixelRect ViewerApp::fittedImageRectInMonitor() const {
+PixelRect ExplorerWindow::fittedImageRectInMonitor() const {
     const int monW = std::max(1, fullscreenMonitor.width);
     const int monH = std::max(1, fullscreenMonitor.height);
     const int effW = effectiveImageWidth();
@@ -1101,7 +1101,7 @@ PixelRect ViewerApp::fittedImageRectInMonitor() const {
     return {left, top, left + fitW, top + fitH};
 }
 
-void ViewerApp::setSceneMode(const bool showThumbnails) {
+void ExplorerWindow::setSceneMode(const bool showThumbnails) {
     if (showThumbnails) {
         if (quadInScene && scene != nullptr) {
             scene->remove(quadEntity);
@@ -1123,7 +1123,7 @@ void ViewerApp::setSceneMode(const bool showThumbnails) {
     applyExplorerRoundedCorners();
 }
 
-void ViewerApp::rebuildStarOverlayMesh(const int fbWidth, const int fbHeight) {
+void ExplorerWindow::rebuildStarOverlayMesh(const int fbWidth, const int fbHeight) {
     if (starMaterialInstance == nullptr || engine == nullptr || scene == nullptr) {
         starDirty = false;
         return;
@@ -1235,7 +1235,7 @@ void ViewerApp::rebuildStarOverlayMesh(const int fbWidth, const int fbHeight) {
     starDirty = false;
 }
 
-void ViewerApp::updateSlotLayout(WindowSlot& slot, const int explicitWidth, const int explicitHeight) {
+void ExplorerWindow::updateSlotLayout(WindowSlot& slot, const int explicitWidth, const int explicitHeight) {
     if (slot.window == nullptr || slot.view == nullptr) return;
     int fbWidth = explicitWidth;
     int fbHeight = explicitHeight;
@@ -1276,7 +1276,7 @@ void ViewerApp::updateSlotLayout(WindowSlot& slot, const int explicitWidth, cons
     rebuildStarOverlayMesh(fbWidth, fbHeight);
 }
 
-bool ViewerApp::renderSlot(WindowSlot& slot, const bool waitForPresent, const bool revealIfFirst) {
+bool ExplorerWindow::renderSlot(WindowSlot& slot, const bool waitForPresent, const bool revealIfFirst) {
     if (slot.window == nullptr || engine == nullptr || slot.renderer == nullptr) {
         return false;
     }
@@ -1378,7 +1378,7 @@ bool ViewerApp::renderSlot(WindowSlot& slot, const bool waitForPresent, const bo
     return flushed;
 }
 
-bool ViewerApp::swapToStandby(const WindowRect& targetRect, const std::optional<PixelRect>& targetClip) {
+bool ExplorerWindow::swapToStandby(const WindowRect& targetRect, const std::optional<PixelRect>& targetClip) {
     WindowSlot& front = active();
     WindowSlot& back = standby();
 
@@ -1404,7 +1404,7 @@ bool ViewerApp::swapToStandby(const WindowRect& targetRect, const std::optional<
     return flushed;
 }
 
-void ViewerApp::uploadDecodedImage(LoadedImage& decoded, const std::string& label, const bool resizeWindow) {
+void ExplorerWindow::uploadDecodedImage(LoadedImage& decoded, const std::string& label, const bool resizeWindow) {
     const bool isAnim = decoded.animation.has_value() && decoded.animation->isAnimated();
     const uint32_t levels = isAnim ? 1u : mipLevelsFor(decoded.width, decoded.height);
     filament::Texture* newTexture = filament::Texture::Builder()
@@ -1519,7 +1519,7 @@ void ViewerApp::uploadDecodedImage(LoadedImage& decoded, const std::string& labe
     log(loadMsg);
 }
 
-bool ViewerApp::loadImage(const std::filesystem::path& filePath, const bool resizeWindow, const bool updateFolderIndex) {
+bool ExplorerWindow::loadImage(const std::filesystem::path& filePath, const bool resizeWindow, const bool updateFolderIndex) {
     if (thumbnailMode) {
         thumbCache.clearPending();
         if (shared != nullptr) {
@@ -1558,7 +1558,7 @@ bool ViewerApp::loadImage(const std::filesystem::path& filePath, const bool resi
     return true;
 }
 
-void ViewerApp::navigateFavorite(const int delta) {
+void ExplorerWindow::navigateFavorite(const int delta) {
     if (delta == 0 || showingEmptyMessage) return;
     reloadFavoritesIfChanged();
     if (favorites.empty()) return;
@@ -1644,7 +1644,7 @@ void ViewerApp::navigateFavorite(const int delta) {
     }
 }
 
-void ViewerApp::navigateFolder(const int delta) {
+void ExplorerWindow::navigateFolder(const int delta) {
     if (delta == 0) return;
     if (!folderIndex.isReady()) {
         showToast("Indexing Folder", "Please wait while files are scanned.", ModalTone::Warning);
@@ -1663,7 +1663,7 @@ void ViewerApp::navigateFolder(const int delta) {
     }
 }
 
-void ViewerApp::toggleFavorite() {
+void ExplorerWindow::toggleFavorite() {
     const std::filesystem::path target = activeContextFilePath();
     if (target.empty()) return;
     const std::optional<bool> toggled = favorites.toggle(target);
@@ -1690,7 +1690,7 @@ void ViewerApp::toggleFavorite() {
     log(std::string(isNowFav ? "Favorited: " : "Unfavorited: ") + utf8FromPath(target));
 }
 
-bool ViewerApp::hasFavoritesInFolder(const std::filesystem::path& activeDir) const {
+bool ExplorerWindow::hasFavoritesInFolder(const std::filesystem::path& activeDir) const {
     if (activeDir.empty() || favorites.empty()) return false;
     if (cachedHasFavGen == favoritesMutationGen && cachedHasFavDir == activeDir) {
         return cachedHasFavResult;
@@ -1710,7 +1710,7 @@ bool ViewerApp::hasFavoritesInFolder(const std::filesystem::path& activeDir) con
     return found;
 }
 
-std::vector<std::filesystem::path> ViewerApp::favoritesInCurrentFolder() const {
+std::vector<std::filesystem::path> ExplorerWindow::favoritesInCurrentFolder() const {
     const std::filesystem::path activeDir = activeFolderPath();
     if (activeDir.empty() || favorites.empty()) return {};
     const std::string activeKey = FavoritesStore::normalizeKey(activeDir);
@@ -1724,7 +1724,7 @@ std::vector<std::filesystem::path> ViewerApp::favoritesInCurrentFolder() const {
     return matching;
 }
 
-void ViewerApp::showEmptyFolderMessage() {
+void ExplorerWindow::showEmptyFolderMessage() {
     thumbCache.clearPending();
     constexpr int CARD_W = 560;
     constexpr int CARD_H = 220;
@@ -1808,7 +1808,7 @@ void ViewerApp::showEmptyFolderMessage() {
     }
 }
 
-bool ViewerApp::loadNextNonPendingImage(const std::unordered_set<std::string>& pendingKeys) {
+bool ExplorerWindow::loadNextNonPendingImage(const std::unordered_set<std::string>& pendingKeys) {
     const std::vector<std::filesystem::path> files = folderIndex.allFiles();
     if (files.empty()) return false;
     const size_t total = files.size();
@@ -1825,7 +1825,7 @@ bool ViewerApp::loadNextNonPendingImage(const std::unordered_set<std::string>& p
     return false;
 }
 
-void ViewerApp::setViewSizeMode(const ViewSizeMode targetMode) {
+void ExplorerWindow::setViewSizeMode(const ViewSizeMode targetMode) {
     if (showingEmptyMessage || activeWindow() == nullptr) return;
     if (thumbnailMode) {
         // Image size/fullscreen shortcuts in Explorer only apply when a supported image is selected;
@@ -1878,7 +1878,7 @@ void ViewerApp::setViewSizeMode(const ViewSizeMode targetMode) {
     log(std::string("View size mode: ") + modeName);
 }
 
-void ViewerApp::cycleViewSizeMode() {
+void ExplorerWindow::cycleViewSizeMode() {
     if (showingEmptyMessage || activeWindow() == nullptr) return;
     if (thumbnailMode) {
         setViewSizeMode(ViewSizeMode::Fullscreen);
@@ -1897,7 +1897,7 @@ void ViewerApp::cycleViewSizeMode() {
     }
 }
 
-void ViewerApp::destroy() {
+void ExplorerWindow::destroy() {
     if (destroyed) return;
     destroyed = true;
     log("Shutdown started");

@@ -1,4 +1,4 @@
-#include "viewer_app.h"
+#include "explorer_window.h"
 
 #include <GLFW/glfw3.h>
 
@@ -14,7 +14,7 @@
 #include <utility>
 #include <vector>
 
-bool ViewerApp::handleSharedViewKey(const int key, const int action, const int mods) {
+bool ExplorerWindow::handleSharedViewKey(const int key, const int action, const int mods) {
     const bool noMods = (mods & (GLFW_MOD_CONTROL | GLFW_MOD_ALT | GLFW_MOD_SUPER)) == 0;
     const bool ctrlOnly = (mods & GLFW_MOD_CONTROL) != 0 && (mods & (GLFW_MOD_ALT | GLFW_MOD_SUPER)) == 0;
 
@@ -94,7 +94,7 @@ bool ViewerApp::handleSharedViewKey(const int key, const int action, const int m
     return false;
 }
 
-void ViewerApp::enqueueCommand(WindowCommand cmd) {
+void ExplorerWindow::enqueueCommand(WindowCommand cmd) {
     switch (cmd.kind) {
         case WindowCommandKind::ZoomImageAt:
             for (WindowCommand& existing : pendingCommands) {
@@ -145,7 +145,7 @@ void ViewerApp::enqueueCommand(WindowCommand cmd) {
     pendingCommands.push_back(std::move(cmd));
 }
 
-void ViewerApp::handleExplorerDropdownAction(const ExplorerMenuAction act) {
+void ExplorerWindow::handleExplorerDropdownAction(const ExplorerMenuAction act) {
     closeDropdown();
     switch (act) {
         case ExplorerMenuAction::SortLastModified:
@@ -264,7 +264,7 @@ void ViewerApp::handleExplorerDropdownAction(const ExplorerMenuAction act) {
     }
 }
 
-void ViewerApp::handleExplorerAction(const ExplorerHitResult& hit, const bool middleClick) {
+void ExplorerWindow::handleExplorerAction(const ExplorerHitResult& hit, const bool middleClick) {
     switch (hit.action) {
         case ExplorerActionId::CaptionMinimize:
             windowHost.minimizeWindow();
@@ -433,7 +433,7 @@ void ViewerApp::handleExplorerAction(const ExplorerHitResult& hit, const bool mi
     }
 }
 
-void ViewerApp::handleDroppedPath(const std::filesystem::path& droppedPath) {
+void ExplorerWindow::handleDroppedPath(const std::filesystem::path& droppedPath) {
     std::filesystem::path clean = stripTrailingSeparators(droppedPath);
     log("Dropped path: " + utf8FromPath(clean));
     std::error_code ec;
@@ -460,7 +460,7 @@ void ViewerApp::handleDroppedPath(const std::filesystem::path& droppedPath) {
     }
 }
 
-void ViewerApp::showContextMenu(const int screenX, const int screenY) {
+void ExplorerWindow::showContextMenu(const int screenX, const int screenY) {
     if (transferInProgress || activeWindow() == nullptr) return;
     stopVideoPreview();
 
@@ -751,7 +751,7 @@ void ViewerApp::showContextMenu(const int screenX, const int screenY) {
     }
 }
 
-void ViewerApp::processPendingCommands() {
+void ExplorerWindow::processPendingCommands() {
     if (pendingCommands.empty()) return;
     std::vector<WindowCommand> batch;
     batch.swap(pendingCommands);
@@ -927,7 +927,7 @@ void ViewerApp::processPendingCommands() {
 
 namespace {
 
-size_t searchByteIndexForX(ViewerApp& app, const float clientX) {
+size_t searchByteIndexForX(ExplorerWindow& app, const float clientX) {
     const float s = std::max(1.0f, app.explorerRegions.dpiScale);
     const UiRect& pill = app.explorerRegions.searchPill;
     if (!pill.valid()) return app.searchInput.text.size();
@@ -940,7 +940,7 @@ size_t searchByteIndexForX(ViewerApp& app, const float clientX) {
 }
 
 void onChar(GLFWwindow* window, const unsigned int codepoint) {
-    auto* app = static_cast<ViewerApp*>(glfwGetWindowUserPointer(window));
+    auto* app = static_cast<ExplorerWindow*>(glfwGetWindowUserPointer(window));
     if (app == nullptr) return;
     const bool modalInput = app->modalActive && app->modalState.config.hasInput;
     const bool searchInput = !app->modalActive && app->thumbnailMode && app->searchFocused;
@@ -981,7 +981,7 @@ void onChar(GLFWwindow* window, const unsigned int codepoint) {
 }
 
 void onKey(GLFWwindow* window, const int key, const int scancode, const int action, const int mods) {
-    auto* app = static_cast<ViewerApp*>(glfwGetWindowUserPointer(window));
+    auto* app = static_cast<ExplorerWindow*>(glfwGetWindowUserPointer(window));
     if (app == nullptr) return;
 
     if (app->modalActive) {
@@ -1058,7 +1058,7 @@ void onKey(GLFWwindow* window, const int key, const int scancode, const int acti
 }
 
 void onMouseButton(GLFWwindow* window, const int button, const int action, const int mods) {
-    auto* app = static_cast<ViewerApp*>(glfwGetWindowUserPointer(window));
+    auto* app = static_cast<ExplorerWindow*>(glfwGetWindowUserPointer(window));
     if (app == nullptr || window != app->activeWindow()) return;
 
     if (app->modalActive) {
@@ -1378,7 +1378,7 @@ void onMouseButton(GLFWwindow* window, const int button, const int action, const
 }
 
 void onCursorPos(GLFWwindow* window, const double xpos, const double ypos) {
-    auto* app = static_cast<ViewerApp*>(glfwGetWindowUserPointer(window));
+    auto* app = static_cast<ExplorerWindow*>(glfwGetWindowUserPointer(window));
     if (app == nullptr || window != app->activeWindow()) return;
 
     if (app->modalActive) {
@@ -1641,7 +1641,7 @@ void onCursorPos(GLFWwindow* window, const double xpos, const double ypos) {
 }
 
 void onScroll(GLFWwindow* window, const double xoffset, const double yoffset) {
-    auto* app = static_cast<ViewerApp*>(glfwGetWindowUserPointer(window));
+    auto* app = static_cast<ExplorerWindow*>(glfwGetWindowUserPointer(window));
     if (app == nullptr || app->modalActive || app->transferInProgress ||
         window != app->activeWindow() || yoffset == 0.0) {
         return;
@@ -1651,7 +1651,7 @@ void onScroll(GLFWwindow* window, const double xoffset, const double yoffset) {
 
 void onFramebufferSize(GLFWwindow* window, const int width, const int height) {
     if (width <= 0 || height <= 0) return;
-    if (auto* app = static_cast<ViewerApp*>(glfwGetWindowUserPointer(window))) {
+    if (auto* app = static_cast<ExplorerWindow*>(glfwGetWindowUserPointer(window))) {
         if (app->suppressResizeRender || window != app->activeWindow()) return;
         app->resizePendingPresent = true;
         app->needsRender = true;
@@ -1663,7 +1663,7 @@ void onFramebufferSize(GLFWwindow* window, const int width, const int height) {
 }
 
 void onWindowRefresh(GLFWwindow* window) {
-    if (auto* app = static_cast<ViewerApp*>(glfwGetWindowUserPointer(window))) {
+    if (auto* app = static_cast<ExplorerWindow*>(glfwGetWindowUserPointer(window))) {
         if (app->suppressResizeRender || window != app->activeWindow() || !app->shown) return;
         int curW = 0, curH = 0;
         app->windowHost.getClientSize(app->activeSlot, curW, curH);
@@ -1679,7 +1679,7 @@ void onWindowRefresh(GLFWwindow* window) {
 
 void onDrop(GLFWwindow* window, const int pathCount, const char** paths) {
     if (pathCount <= 0 || paths == nullptr || paths[0] == nullptr) return;
-    if (auto* app = static_cast<ViewerApp*>(glfwGetWindowUserPointer(window))) {
+    if (auto* app = static_cast<ExplorerWindow*>(glfwGetWindowUserPointer(window))) {
         if (app->transferInProgress) return;
         app->enqueueCommand(WindowCommand::dropPath(pathFromUtf8(paths[0])));
     }
@@ -1711,7 +1711,7 @@ void attachViewerGlfwCallbacks(GLFWwindow* window) {
     glfwSetCursorEnterCallback(window, [](GLFWwindow* w, int entered) {
         try {
             if (entered == GLFW_FALSE) {
-                if (auto* a = static_cast<ViewerApp*>(glfwGetWindowUserPointer(w)); a != nullptr) {
+                if (auto* a = static_cast<ExplorerWindow*>(glfwGetWindowUserPointer(w)); a != nullptr) {
                     a->stopVideoPreview();
                 }
             }

@@ -3201,8 +3201,8 @@ void MediaArtService::workerLoop() {
                 computeDimsForAspect(videoAr, ThumbGenerator::MAX_THUMB_DIM, targetW, targetH);
             }
 
-            // Otherwise resolve from ~/.epsydo/media/ cache or online fetch and publish to ViewerApp;
-            // ViewerApp skips re-uploading if Pass 1 (ThumbGenerator) already uploaded media art for this slot.
+            // Otherwise resolve from ~/.epsydo/media/ cache or online fetch and publish to ExplorerWindow;
+            // ExplorerWindow skips re-uploading if Pass 1 (ThumbGenerator) already uploaded media art for this slot.
             std::string officialTitle;
             const std::filesystem::path srcVideo = !job.isDirectory ? job.path : std::filesystem::path{};
             platform::RgbaBitmap art = fetchOrLoadOnlineArt(

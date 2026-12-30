@@ -43,7 +43,7 @@ See [UI.md](UI.md) for the planned unified Vulkan UI toolkit refactor (`src/ui/`
 ## File Utilities & Metadata
 
 - **Visual Similarity Cleanup (`src/similar_images.cpp`):** Multi-threaded 128-bit perceptual dHash clustering for resized copies, format duplicates, and near-identical images. A copy is only marked redundant when it directly matches a kept image (no transitive chaining).
-- **Exact Duplicate Finder (`src/viewer_batch.cpp`):** Multi-core size-grouped SHA-256 checksum scan with batched Recycle Bin cleanup (keeping the oldest copy).
+- **Exact Duplicate Finder (`src/explorer_batch.cpp`):** Multi-core size-grouped SHA-256 checksum scan with batched Recycle Bin cleanup (keeping the oldest copy).
 - **Safe Deletion (`src/delete_plan.cpp`):** Link-aware delete planning (symlinks, junctions, `.lnk` shortcuts) that operates on links by default with an explicit option to also delete safe link targets, and prompts before permanent deletion when no Recycle Bin is available.
 - **Favorites & Batch Move (`src/favorites.cpp`):** Stored in `~/.epsydo/favorites.txt` with atomic writes and load-failure protection; batch move preserves insertion order and original file timestamps.
 - **Metadata Inspector (`src/metadata.cpp`):** Live-updating viewer parsing file details, PNG text/AI chunks (`tEXt`, `zTXt`, `iTXt`, `eXIf`), JPEG/WebP EXIF/GPS/XMP/`UserComment`, GIF comments, and BMP headers.
@@ -63,13 +63,13 @@ All user data lives under `~/.epsydo/`:
 
 ## Source Layout
 
-- `src/main.cpp`, `src/shared_runtime.{h,cpp}`, `src/viewer_app.h` — application lifecycle, shared Vulkan runtime, multi-window management
-- `src/viewer_explorer.cpp`, `src/explorer_ui.{h,cpp}`, `src/explorer_theme.{h,cpp}` — Explorer grid/gallery layout, tabs, chrome, filtering
-- `src/viewer_image.cpp`, `src/image_io.{h,cpp}`, `src/image_prefetcher.{h,cpp}` — Image View, decoding, animation, neighbor pre-decoding
-- `src/viewer_input.cpp`, `src/modal_dialog.{h,cpp}`, `src/toast_overlay.{h,cpp}` — input handling, modals, notifications
+- `src/main.cpp`, `src/shared_runtime.{h,cpp}`, `src/explorer_window.h` — application lifecycle, shared Vulkan runtime, multi-window management
+- `src/explorer_grid.cpp`, `src/explorer_ui.{h,cpp}`, `src/explorer_theme.{h,cpp}` — Explorer grid/gallery layout, tabs, chrome, filtering
+- `src/explorer_image.cpp`, `src/image_io.{h,cpp}`, `src/image_prefetcher.{h,cpp}` — Image View, decoding, animation, neighbor pre-decoding
+- `src/explorer_input.cpp`, `src/modal_dialog.{h,cpp}`, `src/toast_overlay.{h,cpp}` — input handling, modals, notifications
 - `src/thumb_cache.{h,cpp}`, `src/thumb_generator.{h,cpp}` — multi-lane thumbnail workers and providers
 - `src/media_decode.{h,cpp}`, `src/audio_waveform.{h,cpp}` — static FFmpeg decoding and FFT waveform rendering
-- `src/viewer_batch.cpp`, `src/delete_plan.{h,cpp}`, `src/item_selection.{h,cpp}`, `src/similar_images.{h,cpp}` — selection, delete planning, duplicate/similarity tools
+- `src/explorer_batch.cpp`, `src/delete_plan.{h,cpp}`, `src/item_selection.{h,cpp}`, `src/similar_images.{h,cpp}` — selection, delete planning, duplicate/similarity tools
 - `src/folder_index.{h,cpp}`, `src/folder_watcher.{h,cpp}`, `src/favorites.{h,cpp}`, `src/settings.{h,cpp}`, `src/metadata.{h,cpp}` — indexing, persistence, metadata parsing
 - `src/platform.h`, `src/platform/win32_*.cpp` — OS abstraction boundary and Win32 implementation
 - `materials/*.mat` — Filament shader materials (`image`, `thumb_grid`, `star`, `hud`, `ui`)

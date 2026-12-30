@@ -36,7 +36,7 @@
 #include "platform.h"
 #include "settings.h"
 #include "shared_runtime.h"
-#include "viewer_app.h"
+#include "explorer_window.h"
 
 #include <filament/Camera.h>
 #include <filament/Engine.h>
@@ -121,7 +121,7 @@ CommandLineOptions parseCommandLine(const int argc, char** argv) {
 }
 
 bool tryFindDockTarget(
-        ViewerApp& dragging,
+        ExplorerWindow& dragging,
         const int screenX, const int screenY,
         WindowId& outTargetId,
         int& outClientX, int& outClientY) {
@@ -134,7 +134,7 @@ bool tryFindDockTarget(
     // Hysteresis: right after tearing a tab off its source window, require the pointer to leave
     // that source window's tab strip once before allowing it to snap right back into the same window.
     if (!dragging.tearOffLeftSourceTabBar && dragging.tearOffSourceWindowId != INVALID_WINDOW_ID) {
-        ViewerApp* src = dragging.shared->findWindow(dragging.tearOffSourceWindowId);
+        ExplorerWindow* src = dragging.shared->findWindow(dragging.tearOffSourceWindowId);
         if (src == nullptr) {
             dragging.tearOffSourceWindowId = INVALID_WINDOW_ID;
             dragging.tearOffLeftSourceTabBar = true;
@@ -157,7 +157,7 @@ bool tryFindDockTarget(
         }
     }
 
-    std::vector<ViewerApp*> candApps;
+    std::vector<ExplorerWindow*> candApps;
     std::vector<const platform::WindowHost*> candHosts;
     candApps.reserve(dragging.shared->windows.size());
     candHosts.reserve(dragging.shared->windows.size());
@@ -174,7 +174,7 @@ bool tryFindDockTarget(
             candHosts, &dragging.windowHost, screenX, screenY);
     if (topIdx < 0 || static_cast<size_t>(topIdx) >= candApps.size()) return false;
 
-    ViewerApp* target = candApps[static_cast<size_t>(topIdx)];
+    ExplorerWindow* target = candApps[static_cast<size_t>(topIdx)];
     if (target->windowId == dragging.tearOffSourceWindowId && !dragging.tearOffLeftSourceTabBar) {
         return false;
     }
@@ -201,8 +201,8 @@ bool tryFindDockTarget(
 }
 
 void dockWindowIntoTarget(SharedRuntime& shared, PendingDock&& req) {
-    ViewerApp* src = shared.findWindow(req.sourceId);
-    ViewerApp* target = shared.findWindow(req.targetId);
+    ExplorerWindow* src = shared.findWindow(req.sourceId);
+    ExplorerWindow* target = shared.findWindow(req.targetId);
     if (src == nullptr || target == nullptr || src == target) return;
     if (!src->thumbnailMode || !target->thumbnailMode || src->explorerTabs.size() != 1) return;
 
@@ -338,13 +338,13 @@ void dockWindowIntoTarget(SharedRuntime& shared, PendingDock&& req) {
     log("Docked window into target tab bar at index " + std::to_string(insertIdx));
 }
 
-std::unique_ptr<ViewerApp> createWindowApp(
+std::unique_ptr<ExplorerWindow> createWindowApp(
         SharedRuntime& shared,
         const WindowRect& initialRect,
         const AppSettings& savedSettings,
         const bool launchedIntoExplorer) {
-    auto appPtr = std::make_unique<ViewerApp>();
-    ViewerApp& app = *appPtr;
+    auto appPtr = std::make_unique<ExplorerWindow>();
+    ExplorerWindow& app = *appPtr;
     app.windowId = shared.allocateWindowId();
     app.shared = &shared;
     app.engine = shared.engine;
@@ -539,12 +539,12 @@ void spawnTornOffWindow(SharedRuntime& shared, PendingTearOff&& req) {
         initialRect.y = curY - req.grabY;
     }
 
-    ViewerApp* src = shared.findWindow(req.sourceId);
+    ExplorerWindow* src = shared.findWindow(req.sourceId);
     const bool reusedSpare = (shared.spareWindow != nullptr);
-    std::unique_ptr<ViewerApp> winPtr;
+    std::unique_ptr<ExplorerWindow> winPtr;
     if (reusedSpare) {
         winPtr = std::move(shared.spareWindow);
-        ViewerApp& w = *winPtr;
+        ExplorerWindow& w = *winPtr;
         w.thumbLayout.cellSize = std::clamp(s.thumbCellSize, 96, 512);
         w.navPaneWidthDip = std::clamp(s.navPaneWidthDip, 140, 520);
         w.explorerChromeVisible = s.explorerChromeVisible;
@@ -568,7 +568,7 @@ void spawnTornOffWindow(SharedRuntime& shared, PendingTearOff&& req) {
         winPtr->ensureUiResourcesInitialized();
     }
     const auto t1 = std::chrono::steady_clock::now();
-    ViewerApp& win = *winPtr;
+    ExplorerWindow& win = *winPtr;
     win.thumbnailMode = true;
     win.clearAllFilters(/*refresh=*/false);
     win.applyBackgroundClearColors();
@@ -733,7 +733,7 @@ void spawnImageViewerWindow(SharedRuntime& shared, PendingOpenImage&& req) {
     const auto t0 = std::chrono::steady_clock::now();
     LoadedImage img = decodeImageFile(req.imagePath, /*decodeAnimation=*/true);
     if (img.pixels == nullptr || img.width <= 0 || img.height <= 0) {
-        if (ViewerApp* src = shared.findWindow(req.sourceId)) {
+        if (ExplorerWindow* src = shared.findWindow(req.sourceId)) {
             src->showToast("Open Failed",
                     "Could not decode " + utf8FromPath(req.imagePath.filename()),
                     ModalTone::Danger, 2800);
@@ -768,9 +768,9 @@ void spawnImageViewerWindow(SharedRuntime& shared, PendingOpenImage&& req) {
 
     // Always create a clean, lightweight Image View window at the exact target rect
     // (never consume shared.spareWindow, which carries a 268 MB thumbnail GPU texture array).
-    std::unique_ptr<ViewerApp> winPtr = createWindowApp(shared, initialRect, s, /*launchedIntoExplorer=*/false);
+    std::unique_ptr<ExplorerWindow> winPtr = createWindowApp(shared, initialRect, s, /*launchedIntoExplorer=*/false);
 
-    ViewerApp& app = *winPtr;
+    ExplorerWindow& app = *winPtr;
     app.parentWindowId = req.sourceId;
     app.fullscreen = (vMode == ViewSizeMode::Fullscreen);
     if (app.fullscreen || app.blackBackground) {
@@ -812,12 +812,12 @@ void spawnExplorerWindow(SharedRuntime& shared, PendingNewExplorerWindow&& req) 
     if (cleanDir.empty() || !std::filesystem::is_directory(cleanDir, dirEc) || dirEc) return;
 
     const AppSettings saved = SettingsStore::loadForFolder(cleanDir);
-    ViewerApp* src = shared.findWindow(req.sourceId);
+    ExplorerWindow* src = shared.findWindow(req.sourceId);
 
     const MonitorBounds mon = (req.monitor.width > 0 && req.monitor.height > 0)
             ? req.monitor
             : MonitorBounds{0, 0, DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT};
-    WindowRect initialRect = ViewerApp::defaultExplorerWindowRect(mon);
+    WindowRect initialRect = ExplorerWindow::defaultExplorerWindowRect(mon);
     if (src != nullptr && src->thumbnailMode && !src->explorerMaximized) {
         const WindowRect srcRect = src->currentWindowRect();
         if (srcRect.width >= MIN_WINDOW_SIZE && srcRect.height >= MIN_WINDOW_SIZE) {
@@ -834,10 +834,10 @@ void spawnExplorerWindow(SharedRuntime& shared, PendingNewExplorerWindow&& req) 
     }
 
     const bool reusedSpare = (shared.spareWindow != nullptr);
-    std::unique_ptr<ViewerApp> winPtr;
+    std::unique_ptr<ExplorerWindow> winPtr;
     if (reusedSpare) {
         winPtr = std::move(shared.spareWindow);
-        ViewerApp& w = *winPtr;
+        ExplorerWindow& w = *winPtr;
         w.applyFolderSettings(cleanDir);
         if (src != nullptr) {
             w.explorerTheme = src->explorerTheme;
@@ -854,7 +854,7 @@ void spawnExplorerWindow(SharedRuntime& shared, PendingNewExplorerWindow&& req) 
         winPtr->ensureUiResourcesInitialized();
     }
 
-    ViewerApp& win = *winPtr;
+    ExplorerWindow& win = *winPtr;
     win.ensureThumbResourcesInitialized();
     win.thumbnailMode = true;
     win.clearAllFilters(/*refresh=*/false);
@@ -888,7 +888,7 @@ void spawnExplorerWindow(SharedRuntime& shared, PendingNewExplorerWindow&& req) 
             + (reusedSpare ? " (reused spare): " : ": ") + utf8FromPath(cleanDir));
 }
 
-void tickWindowApp(ViewerApp& app) {
+void tickWindowApp(ExplorerWindow& app) {
     app.processPendingCommands();
     if (app.pendingAsyncTabReload && app.folderIndex.isReady()) {
         app.pendingAsyncTabReload = false;
@@ -984,7 +984,7 @@ void run(StartupTarget target) {
         WindowRect initialRect;
         if (target.isDirectory) {
             initialRect = savedSettings.explorerChromeVisible
-                    ? ViewerApp::defaultExplorerWindowRect(launchWorkArea)
+                    ? ExplorerWindow::defaultExplorerWindowRect(launchWorkArea)
                     : centeredThumbWindowRect(initialThumbCount, launchWorkArea, initLayout);
         } else {
             const bool initFs = (initViewMode == ViewSizeMode::Fullscreen);
@@ -999,7 +999,7 @@ void run(StartupTarget target) {
                 + std::to_string(initialRect.width) + "x" + std::to_string(initialRect.height));
 
         auto firstWin = createWindowApp(shared, initialRect, savedSettings, target.launchedIntoExplorer);
-        ViewerApp& app = *firstWin;
+        ExplorerWindow& app = *firstWin;
 
         if (target.isDirectory) {
             app.ensureThumbResourcesInitialized();
@@ -1095,12 +1095,12 @@ void run(StartupTarget target) {
             }
             double waitSeconds = 0.05;
             for (size_t i = 0; i < shared.windows.size(); ) {
-                ViewerApp& w = *shared.windows[i];
+                ExplorerWindow& w = *shared.windows[i];
                 if (w.closeRequested ||
                     glfwWindowShouldClose(w.slots[0].window) ||
                     glfwWindowShouldClose(w.slots[1].window)) {
                     const WindowId dyingId = w.windowId;
-                    ViewerApp* focusAfter = shared.findWindow(w.parentWindowId);
+                    ExplorerWindow* focusAfter = shared.findWindow(w.parentWindowId);
                     if (focusAfter == nullptr || focusAfter->windowId == dyingId) {
                         focusAfter = nullptr;
                         for (auto& other : shared.windows) {
@@ -1178,7 +1178,7 @@ void run(StartupTarget target) {
             // and the UI is idle, so tearing off a tab opens in ~5ms with zero creation stall.
             // Defer thumbArrayTexture (~268 MB VRAM) until actual tear-off (which swaps or creates lazily).
             if (shared.spareWindow == nullptr) {
-                ViewerApp* multiTabWin = nullptr;
+                ExplorerWindow* multiTabWin = nullptr;
                 bool anyBusy = false;
                 for (auto& wp : shared.windows) {
                     if (!wp) continue;

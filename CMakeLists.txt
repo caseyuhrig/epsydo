@@ -162,10 +162,10 @@ endif()
 add_executable(epsydo
     src/main.cpp
     src/shared_runtime.cpp
-    src/viewer_image.cpp
-    src/viewer_explorer.cpp
-    src/viewer_batch.cpp
-    src/viewer_input.cpp
+    src/explorer_image.cpp
+    src/explorer_grid.cpp
+    src/explorer_batch.cpp
+    src/explorer_input.cpp
     src/audio_waveform.cpp
     src/delete_plan.cpp
     src/explorer_theme.cpp

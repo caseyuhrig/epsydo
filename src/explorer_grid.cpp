@@ -1,4 +1,4 @@
-#include "viewer_app.h"
+#include "explorer_window.h"
 #include "progress_task.h"
 #include "settings.h"
 
@@ -32,7 +32,7 @@ using filament::math::float3;
 // Polymorphic view mode: ExplorerViewMode
 // =============================================================================
 
-void ExplorerViewMode::onTick(ViewerApp& app) {
+void ExplorerViewMode::onTick(ExplorerWindow& app) {
     app.handleThumbNavigation();
     if (app.pollAndUploadCompletedThumbs()) {
         app.thumbGridDirty = true;
@@ -41,7 +41,7 @@ void ExplorerViewMode::onTick(ViewerApp& app) {
     app.tickVideoPreview();
 }
 
-void ExplorerViewMode::onExternalFolderChange(ViewerApp& app) {
+void ExplorerViewMode::onExternalFolderChange(ExplorerWindow& app) {
     if (app.transferInProgress) return;
     const std::filesystem::path watchedDir = app.activeFolderPath();
     if (watchedDir.empty()) return;
@@ -133,7 +133,7 @@ void ExplorerViewMode::onExternalFolderChange(ViewerApp& app) {
     app.needsRender = true;
 }
 
-void ExplorerViewMode::onDisplayChanged(ViewerApp& app) {
+void ExplorerViewMode::onDisplayChanged(ExplorerWindow& app) {
     if (app.activeWindow() == nullptr) return;
     const MonitorBounds monitor = monitorForWindow(app.activeWindow());
     log("Display configuration changed: active monitor " + std::to_string(monitor.width)
@@ -150,7 +150,7 @@ void ExplorerViewMode::onDisplayChanged(ViewerApp& app) {
         targetRect = WindowRect{workX, workY, workW, workH};
     } else if (app.explorerChromeVisible) {
         const WindowRect cur = app.currentWindowRect();
-        const WindowRect fallback = ViewerApp::defaultExplorerWindowRect(monitor);
+        const WindowRect fallback = ExplorerWindow::defaultExplorerWindowRect(monitor);
         const int w = std::clamp(cur.width > 0 ? cur.width : fallback.width, MIN_WINDOW_SIZE, workW);
         const int h = std::clamp(cur.height > 0 ? cur.height : fallback.height, MIN_WINDOW_SIZE, workH);
         const int x = std::clamp(cur.x, workX, std::max(workX, workX + workW - w));
@@ -166,11 +166,11 @@ void ExplorerViewMode::onDisplayChanged(ViewerApp& app) {
     app.swapToStandby(targetRect, std::nullopt);
 }
 
-void ExplorerViewMode::onDeleteAction(ViewerApp& app) {
+void ExplorerViewMode::onDeleteAction(ExplorerWindow& app) {
     app.confirmAndDelete(app.thumbSelection.inOrder(app.thumbFiles));
 }
 
-void ExplorerViewMode::onScroll(ViewerApp& app, double, const double yoffset) {
+void ExplorerViewMode::onScroll(ExplorerWindow& app, double, const double yoffset) {
     GLFWwindow* window = app.activeWindow();
     const bool ctrlHeld = platform::isControlKeyDown() ||
             glfwGetKey(window, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS ||
@@ -212,7 +212,7 @@ void ExplorerViewMode::onScroll(ViewerApp& app, double, const double yoffset) {
     app.pendingThumbScrollDelta -= yoffset * static_cast<double>(step) * 0.5;
 }
 
-void ExplorerViewMode::onKey(ViewerApp& app, const int key, int, const int action, const int mods) {
+void ExplorerViewMode::onKey(ExplorerWindow& app, const int key, int, const int action, const int mods) {
     const bool noMods = (mods & (GLFW_MOD_CONTROL | GLFW_MOD_ALT | GLFW_MOD_SUPER)) == 0;
     const bool ctrlOnly = (mods & GLFW_MOD_CONTROL) != 0 && (mods & (GLFW_MOD_ALT | GLFW_MOD_SUPER)) == 0;
 
@@ -439,12 +439,12 @@ void ExplorerViewMode::onKey(ViewerApp& app, const int key, int, const int actio
     }
 }
 
-std::filesystem::path ExplorerViewMode::activeContextPath(const ViewerApp& app) const {
+std::filesystem::path ExplorerViewMode::activeContextPath(const ExplorerWindow& app) const {
     const std::optional<size_t> idx = app.activeThumbIndex();
     return idx.has_value() ? app.thumbFiles[*idx] : std::filesystem::path{};
 }
 
-std::string ExplorerViewMode::buildPinnedHudText(ViewerApp& app) const {
+std::string ExplorerViewMode::buildPinnedHudText(ExplorerWindow& app) const {
     std::string label;
     if (!app.thumbFiles.empty()) {
         label = std::to_string(app.thumbSelected + 1) + " / " + std::to_string(app.thumbFiles.size());
@@ -463,10 +463,10 @@ std::string ExplorerViewMode::buildPinnedHudText(ViewerApp& app) const {
 }
 
 // =============================================================================
-// ViewerApp explorer, thumbnail grid, tabs, filters, hover preview & modals
+// ExplorerWindow explorer, thumbnail grid, tabs, filters, hover preview & modals
 // =============================================================================
 
-void ViewerApp::applyFolderSettings(const std::filesystem::path& dirPath) {
+void ExplorerWindow::applyFolderSettings(const std::filesystem::path& dirPath) {
     const AppSettings s = SettingsStore::loadForFolder(dirPath);
     folderIndex.setSortOrder(
             s.sortOrder == 1 ? FolderSortOrder::Name : FolderSortOrder::LastModified,
@@ -497,7 +497,7 @@ void ViewerApp::applyFolderSettings(const std::filesystem::path& dirPath) {
     needsRender = true;
 }
 
-void ViewerApp::saveSettings() const {
+void ExplorerWindow::saveSettings() const {
     AppSettings s;
     s.sortOrder = (folderIndex.sortOrder() == FolderSortOrder::Name) ? 1 : 0;
     s.sortAscending = folderIndex.sortAscending();
@@ -516,7 +516,7 @@ void ViewerApp::saveSettings() const {
     SettingsStore::saveForFolder(activeFolderPath(), s);
 }
 
-platform::ToastSoundKind ViewerApp::soundKindForTone(const ModalTone tone) {
+platform::ToastSoundKind ExplorerWindow::soundKindForTone(const ModalTone tone) {
     switch (tone) {
         case ModalTone::Positive: return platform::ToastSoundKind::Positive;
         case ModalTone::Warning: return platform::ToastSoundKind::Warning;
@@ -527,7 +527,7 @@ platform::ToastSoundKind ViewerApp::soundKindForTone(const ModalTone tone) {
     }
 }
 
-void ViewerApp::showToast(
+void ExplorerWindow::showToast(
         const std::string& title,
         const std::string& message,
         const ModalTone tone,
@@ -551,7 +551,7 @@ void ViewerApp::showToast(
     }
 }
 
-void ViewerApp::dismissToast() {
+void ExplorerWindow::dismissToast() {
     if (!toastActive && toastTitle.empty() && toastMessage.empty()) return;
     toastActive = false;
     toastTitle.clear();
@@ -564,14 +564,14 @@ void ViewerApp::dismissToast() {
     needsRender = true;
 }
 
-bool ViewerApp::isToastAnimating() const {
+bool ExplorerWindow::isToastAnimating() const {
     if (!hasActiveToast() || modalActive) return false;
     if (toastElapsedMs < TOAST_FADE_IN_MS) return true;
     if (!toastHovered && toastElapsedMs >= TOAST_FADE_IN_MS + toastHoldMs) return true;
     return false;
 }
 
-void ViewerApp::currentToastAnim(const float dpi, float& outOpacity, float& outYOffsetPx) const {
+void ExplorerWindow::currentToastAnim(const float dpi, float& outOpacity, float& outYOffsetPx) const {
     outOpacity = 0.0f;
     outYOffsetPx = 0.0f;
     if (!hasActiveToast()) return;
@@ -601,7 +601,7 @@ void ViewerApp::currentToastAnim(const float dpi, float& outOpacity, float& outY
     outYOffsetPx = easeIn * 20.0f * dpi;
 }
 
-void ViewerApp::tickToastTimer() {
+void ExplorerWindow::tickToastTimer() {
     if (!hasActiveToast()) return;
     const auto now = std::chrono::steady_clock::now();
     const int64_t dtMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - toastLastTick).count();
@@ -639,7 +639,7 @@ void ViewerApp::tickToastTimer() {
     }
 }
 
-void ViewerApp::adjustThumbCellSize(const int deltaPx) {
+void ExplorerWindow::adjustThumbCellSize(const int deltaPx) {
     if (!thumbnailMode || deltaPx == 0) return;
     const int next = std::clamp(thumbLayout.cellSize + deltaPx, 96, 512);
     if (next == thumbLayout.cellSize) return;
@@ -700,7 +700,7 @@ void ViewerApp::adjustThumbCellSize(const int deltaPx) {
     needsRender = true;
 }
 
-void ViewerApp::toggleFavoritesFilter() {
+void ExplorerWindow::toggleFavoritesFilter() {
     if (!thumbnailMode || showingEmptyMessage) return;
     reloadFavoritesIfChanged();
     if (!thumbFavoritesOnly) {
@@ -738,7 +738,7 @@ void ViewerApp::toggleFavoritesFilter() {
     }
 }
 
-void ViewerApp::populateThumbAspectRatios(const bool probeUncachedImages) {
+void ExplorerWindow::populateThumbAspectRatios(const bool probeUncachedImages) {
     thumbAspectRatios.assign(thumbFiles.size(), 1.0f);
     int probedCount = 0;
     for (size_t i = 0; i < thumbFiles.size(); i++) {
@@ -782,7 +782,7 @@ void ViewerApp::populateThumbAspectRatios(const bool probeUncachedImages) {
     cachedGalleryValid = false;
 }
 
-ThumbGridMetrics ViewerApp::computeThumbMetrics(const int fbWidth, const int fbHeight) const {
+ThumbGridMetrics ExplorerWindow::computeThumbMetrics(const int fbWidth, const int fbHeight) const {
     const int gx = explorerRegions.gridRect.valid()
             ? std::max(0, static_cast<int>(std::lround(explorerRegions.gridRect.x0)))
             : 0;
@@ -952,7 +952,7 @@ ThumbGridMetrics ViewerApp::computeThumbMetrics(const int fbWidth, const int fbH
     return layoutWithReserve(thumbLayout.scrollbarSpace());
 }
 
-int ViewerApp::hitTestThumbnail(const int clientX, const int clientY) const {
+int ExplorerWindow::hitTestThumbnail(const int clientX, const int clientY) const {
     if (!thumbnailMode || thumbFiles.empty()) return -1;
     const int fbWidth = active().viewportWidth;
     const int fbHeight = active().viewportHeight;
@@ -999,7 +999,7 @@ int ViewerApp::hitTestThumbnail(const int clientX, const int clientY) const {
     return static_cast<int>(idx);
 }
 
-std::vector<uint8_t> ViewerApp::renderThumbPlaceholderRgba(
+std::vector<uint8_t> ExplorerWindow::renderThumbPlaceholderRgba(
         const int dim, const std::string& label,
         const uint8_t bgR, const uint8_t bgG, const uint8_t bgB,
         const uint8_t borderR, const uint8_t borderG, const uint8_t borderB,
@@ -1022,7 +1022,7 @@ std::vector<uint8_t> ViewerApp::renderThumbPlaceholderRgba(
     return rgba;
 }
 
-void ViewerApp::uploadThumbPlaceholderLayer(const uint32_t layer, const std::vector<uint8_t>& rgba) {
+void ExplorerWindow::uploadThumbPlaceholderLayer(const uint32_t layer, const std::vector<uint8_t>& rgba) {
     auto mips = ThumbCache::buildMipChain(
             rgba.data(), ThumbCache::MAX_THUMB_DIM, ThumbCache::MAX_THUMB_DIM, /*opaqueEdgeClamp=*/true);
     for (uint8_t level = 0; level < mips.size(); level++) {
@@ -1037,7 +1037,7 @@ void ViewerApp::uploadThumbPlaceholderLayer(const uint32_t layer, const std::vec
     }
 }
 
-void ViewerApp::ensureThumbResourcesInitialized() {
+void ExplorerWindow::ensureThumbResourcesInitialized() {
     if (thumbArrayTexture != nullptr) return;
 
     thumbArrayTexture = filament::Texture::Builder()
@@ -1070,7 +1070,7 @@ void ViewerApp::ensureThumbResourcesInitialized() {
     thumbCache.start();
 }
 
-WindowRect ViewerApp::defaultExplorerWindowRect(const MonitorBounds& monitor) {
+WindowRect ExplorerWindow::defaultExplorerWindowRect(const MonitorBounds& monitor) {
     const int targetW = std::clamp(static_cast<int>(std::lround(monitor.width * 0.78)), 640, monitor.width);
     const int targetH = std::clamp(static_cast<int>(std::lround(monitor.height * 0.78)), 440, monitor.height);
     return {
@@ -1081,7 +1081,7 @@ WindowRect ViewerApp::defaultExplorerWindowRect(const MonitorBounds& monitor) {
     };
 }
 
-void ViewerApp::syncUiFontTextureIfNeeded() {
+void ExplorerWindow::syncUiFontTextureIfNeeded() {
     if (shared == nullptr) return;
     const float dpi = currentDpiScale();
     const int dpiKey = SharedRuntime::quantizeUiDpi(dpi);
@@ -1099,7 +1099,7 @@ void ViewerApp::syncUiFontTextureIfNeeded() {
     boundUiFontGen = entry.uploadedGen;
 }
 
-void ViewerApp::ensureNavTreeLoaded() {
+void ExplorerWindow::ensureNavTreeLoaded() {
     if (navInitialized || shared == nullptr) return;
     shared->ensureTemplateNavTreeLoaded();
     navRoots = shared->templateNavRoots;
@@ -1107,7 +1107,7 @@ void ViewerApp::ensureNavTreeLoaded() {
     navRowsCacheDirty = true;
 }
 
-NavTreeItem* ViewerApp::findNavTreeItem(std::vector<NavTreeItem>& items, const uint64_t nodeId) {
+NavTreeItem* ExplorerWindow::findNavTreeItem(std::vector<NavTreeItem>& items, const uint64_t nodeId) {
     for (NavTreeItem& item : items) {
         if (item.node.id == nodeId) return &item;
         if (NavTreeItem* found = findNavTreeItem(item.children, nodeId)) return found;
@@ -1115,7 +1115,7 @@ NavTreeItem* ViewerApp::findNavTreeItem(std::vector<NavTreeItem>& items, const u
     return nullptr;
 }
 
-void ViewerApp::flattenNavTree(
+void ExplorerWindow::flattenNavTree(
         const std::vector<NavTreeItem>& items,
         const std::filesystem::path& activeDir,
         std::vector<ExplorerNavRow>& out) {
@@ -1142,7 +1142,7 @@ void ViewerApp::flattenNavTree(
     }
 }
 
-std::vector<ExplorerBreadcrumb> ViewerApp::buildBreadcrumbsForPath(const std::filesystem::path& dirPath) {
+std::vector<ExplorerBreadcrumb> ExplorerWindow::buildBreadcrumbsForPath(const std::filesystem::path& dirPath) {
     std::vector<ExplorerBreadcrumb> crumbs;
     if (dirPath.empty()) return crumbs;
     std::filesystem::path acc;
@@ -1164,7 +1164,7 @@ std::vector<ExplorerBreadcrumb> ViewerApp::buildBreadcrumbsForPath(const std::fi
     return crumbs;
 }
 
-std::string ViewerApp::folderDisplayName(const std::filesystem::path& dirPath) {
+std::string ExplorerWindow::folderDisplayName(const std::filesystem::path& dirPath) {
     if (dirPath.empty()) return "Explorer";
     const std::filesystem::path clean = stripTrailingSeparators(dirPath);
     const std::string name = utf8FromPath(clean.filename());
@@ -1172,7 +1172,7 @@ std::string ViewerApp::folderDisplayName(const std::filesystem::path& dirPath) {
     return utf8FromPath(clean);
 }
 
-void ViewerApp::ensureUiResourcesInitialized() {
+void ExplorerWindow::ensureUiResourcesInitialized() {
     if (engine == nullptr || shared == nullptr) return;
     const float dpi = currentDpiScale();
     shared->ensureUiSharedInitialized(dpi);
@@ -1192,7 +1192,7 @@ void ViewerApp::ensureUiResourcesInitialized() {
     ensureNavTreeLoaded();
 }
 
-void ViewerApp::syncActiveTabState(const std::filesystem::path& dir) {
+void ExplorerWindow::syncActiveTabState(const std::filesystem::path& dir) {
     if (explorerTabs.empty()) {
         ExplorerTab t;
         t.directory = dir;
@@ -1212,7 +1212,7 @@ void ViewerApp::syncActiveTabState(const std::filesystem::path& dir) {
     }
 }
 
-const std::string& ViewerApp::cachedThumbFilenameUtf8(const size_t idx) {
+const std::string& ExplorerWindow::cachedThumbFilenameUtf8(const size_t idx) {
     if (thumbFilenamesUtf8.size() != thumbFiles.size()) {
         thumbFilenamesUtf8.assign(thumbFiles.size(), {});
     }
@@ -1223,7 +1223,7 @@ const std::string& ViewerApp::cachedThumbFilenameUtf8(const size_t idx) {
     return cached;
 }
 
-void ViewerApp::prepareExplorerStateAndRegions(const int fbWidth, const int fbHeight) {
+void ExplorerWindow::prepareExplorerStateAndRegions(const int fbWidth, const int fbHeight) {
     ensureUiResourcesInitialized();
     const float dpi = currentDpiScale();
     const std::filesystem::path curDir = activeFolderPath();
@@ -1386,7 +1386,7 @@ void ViewerApp::prepareExplorerStateAndRegions(const int fbWidth, const int fbHe
     explorerState.navScrollY = navScrollY;
 }
 
-void ViewerApp::tryConfirmActiveModal() {
+void ExplorerWindow::tryConfirmActiveModal() {
     if (!modalActive || modalState.config.isProgress) return;
     if (modalState.config.hasInput && modalValidator) {
         const std::string err = modalValidator(modalState.inputText);
@@ -1401,7 +1401,7 @@ void ViewerApp::tryConfirmActiveModal() {
     modalState.finished = true;
 }
 
-bool ViewerApp::runModalDialog(
+bool ExplorerWindow::runModalDialog(
         ModalDialogConfig cfg,
         std::function<std::string(const std::string&)> validator) {
     if (activeWindow() == nullptr) return false;
@@ -1451,7 +1451,7 @@ bool ViewerApp::runModalDialog(
     return accepted;
 }
 
-bool ViewerApp::showConfirmModal(
+bool ExplorerWindow::showConfirmModal(
         const ModalTone tone,
         const std::string& title,
         const std::string& message,
@@ -1467,7 +1467,7 @@ bool ViewerApp::showConfirmModal(
     return runModalDialog(std::move(cfg));
 }
 
-std::optional<std::string> ViewerApp::showInputModal(
+std::optional<std::string> ExplorerWindow::showInputModal(
         const ModalTone tone,
         const std::string& title,
         const std::string& message,
@@ -1490,7 +1490,7 @@ std::optional<std::string> ViewerApp::showInputModal(
     return modalState.inputText;
 }
 
-ProgressModalHost ViewerApp::makeProgressModalHost(
+ProgressModalHost ExplorerWindow::makeProgressModalHost(
         const ModalTone tone,
         const std::string& title,
         const std::string& initialStatus) {
@@ -1567,7 +1567,7 @@ ProgressModalHost ViewerApp::makeProgressModalHost(
     return host;
 }
 
-void ViewerApp::rebuildExplorerUiMesh(const int fbWidth, const int fbHeight, const bool alreadyPrepared) {
+void ExplorerWindow::rebuildExplorerUiMesh(const int fbWidth, const int fbHeight, const bool alreadyPrepared) {
     if (engine == nullptr || scene == nullptr) return;
     if (!thumbnailMode && !modalActive && !hasActiveToast()) {
         uiMesh.hide(scene);
@@ -1674,7 +1674,7 @@ void ViewerApp::rebuildExplorerUiMesh(const int fbWidth, const int fbHeight, con
     uiDirty = false;
 }
 
-void ViewerApp::ensureSelectedThumbVisible(const int fbWidth, const int fbHeight) {
+void ExplorerWindow::ensureSelectedThumbVisible(const int fbWidth, const int fbHeight) {
     if (thumbFiles.empty()) {
         thumbScrollY = 0.0;
         return;
@@ -1694,7 +1694,7 @@ void ViewerApp::ensureSelectedThumbVisible(const int fbWidth, const int fbHeight
     }
 }
 
-bool ViewerApp::allVisibleThumbsReady(const int fbWidth, const int fbHeight) const {
+bool ExplorerWindow::allVisibleThumbsReady(const int fbWidth, const int fbHeight) const {
     if (thumbFiles.empty()) return true;
     const ThumbGridMetrics m = computeThumbMetrics(fbWidth, fbHeight);
     const int pad = explorerChromeVisible ? 8 : thumbLayout.pageMargin;
@@ -1713,7 +1713,7 @@ bool ViewerApp::allVisibleThumbsReady(const int fbWidth, const int fbHeight) con
     return true;
 }
 
-void ViewerApp::preloadVisibleThumbsBeforePresent(const int fbWidth, const int fbHeight, const int maxWaitMs) {
+void ExplorerWindow::preloadVisibleThumbsBeforePresent(const int fbWidth, const int fbHeight, const int maxWaitMs) {
     if (thumbFiles.empty() || thumbArrayTexture == nullptr) return;
     scheduleVisibleThumbnails(fbWidth, fbHeight);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(maxWaitMs);
@@ -1736,7 +1736,7 @@ void ViewerApp::preloadVisibleThumbsBeforePresent(const int fbWidth, const int f
     }
 }
 
-void ViewerApp::scheduleVisibleThumbnails(const int fbWidth, const int fbHeight) {
+void ExplorerWindow::scheduleVisibleThumbnails(const int fbWidth, const int fbHeight) {
     if (thumbFiles.empty()) return;
     const ThumbGridMetrics m = computeThumbMetrics(fbWidth, fbHeight);
     const int pad = explorerChromeVisible ? 8 : thumbLayout.pageMargin;
@@ -1843,7 +1843,7 @@ void ViewerApp::scheduleVisibleThumbnails(const int fbWidth, const int fbHeight)
     thumbQueueDirty = false;
 }
 
-void ViewerApp::invalidateFolderThumbForDir(const std::filesystem::path& dirPath) {
+void ExplorerWindow::invalidateFolderThumbForDir(const std::filesystem::path& dirPath) {
     if (dirPath.empty()) return;
     // Invalidate the current folder's cached collage (and up to one parent level for nested
     // folders like Show/Season 1) on disk and in every open window's warm GPU LRU cache,
@@ -1884,7 +1884,7 @@ void ViewerApp::invalidateFolderThumbForDir(const std::filesystem::path& dirPath
     }
 }
 
-bool ViewerApp::pollAndUploadCompletedThumbs() {
+bool ExplorerWindow::pollAndUploadCompletedThumbs() {
     if (!thumbnailMode || thumbArrayTexture == nullptr) return false;
     std::vector<CompletedThumb> ready;
     ready.reserve(16);
@@ -2058,7 +2058,7 @@ bool ViewerApp::pollAndUploadCompletedThumbs() {
     return changed;
 }
 
-void ViewerApp::stopVideoPreview() {
+void ExplorerWindow::stopVideoPreview() {
     if (shared != nullptr) {
         shared->flushAudioHoverVolumeIfDue(/*force=*/true);
     }
@@ -2081,7 +2081,7 @@ void ViewerApp::stopVideoPreview() {
     }
 }
 
-void ViewerApp::updateVideoHoverTarget(const int hitIndex) {
+void ExplorerWindow::updateVideoHoverTarget(const int hitIndex) {
     if (!thumbnailMode || modalActive || openDropdown != ExplorerDropdownKind::None ||
         tabDragging || tearOffDragActive ||
         navSplitterDragging || navScrollbarDragging || gridScrollbarDragging ||
@@ -2148,7 +2148,7 @@ void ViewerApp::updateVideoHoverTarget(const int hitIndex) {
     videoHoverStartTime = std::chrono::steady_clock::now();
 }
 
-void ViewerApp::tickVideoPreview() {
+void ExplorerWindow::tickVideoPreview() {
     if (shared != nullptr) {
         shared->flushAudioHoverVolumeIfDue(/*force=*/false);
     }
@@ -2258,7 +2258,7 @@ void ViewerApp::tickVideoPreview() {
     }
 }
 
-void ViewerApp::scrollNavToThumbTop(const float desiredThumbY0) {
+void ExplorerWindow::scrollNavToThumbTop(const float desiredThumbY0) {
     const UiRect& tr = explorerRegions.navScrollbarTrack;
     const UiRect& th = explorerRegions.navScrollbarThumb;
     if (!tr.valid() || !th.valid() || explorerRegions.navMaxScrollY <= 0.0f) return;
@@ -2272,7 +2272,7 @@ void ViewerApp::scrollNavToThumbTop(const float desiredThumbY0) {
     }
 }
 
-void ViewerApp::scrollGridToThumbTop(const float desiredThumbY0) {
+void ExplorerWindow::scrollGridToThumbTop(const float desiredThumbY0) {
     const UiRect& tr = explorerRegions.gridScrollbarTrack;
     const UiRect& th = explorerRegions.gridScrollbarThumb;
     if (!tr.valid() || !th.valid() || explorerState.gridMaxScrollY <= 0.0) return;
@@ -2288,7 +2288,7 @@ void ViewerApp::scrollGridToThumbTop(const float desiredThumbY0) {
     }
 }
 
-void ViewerApp::rebuildThumbGridMesh(const int fbWidth, const int fbHeight) {
+void ExplorerWindow::rebuildThumbGridMesh(const int fbWidth, const int fbHeight) {
     if (thumbArrayTexture == nullptr) return;
     const ThumbGridMetrics m = computeThumbMetrics(fbWidth, fbHeight);
     thumbScrollY = std::clamp(thumbScrollY, 0.0, m.maxScrollY);
@@ -2585,7 +2585,7 @@ void ViewerApp::rebuildThumbGridMesh(const int fbWidth, const int fbHeight) {
     uiDirty = true;
 }
 
-bool ViewerApp::filenameMatchesQuery(const std::filesystem::path& p, const std::string& lowerQuery) {
+bool ExplorerWindow::filenameMatchesQuery(const std::filesystem::path& p, const std::string& lowerQuery) {
     if (lowerQuery.empty()) return true;
     std::string name = utf8FromPath(p.filename());
     for (char& ch : name) {
@@ -2594,7 +2594,7 @@ bool ViewerApp::filenameMatchesQuery(const std::filesystem::path& p, const std::
     return name.find(lowerQuery) != std::string::npos;
 }
 
-bool ViewerApp::isAnimatedCandidateExtension(const std::filesystem::path& p) {
+bool ExplorerWindow::isAnimatedCandidateExtension(const std::filesystem::path& p) {
     std::string ext = p.extension().string();
     for (char& ch : ext) {
         if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
@@ -2602,7 +2602,7 @@ bool ViewerApp::isAnimatedCandidateExtension(const std::filesystem::path& p) {
     return ext == ".gif" || ext == ".webp";
 }
 
-void ViewerApp::ensureOrientationsCachedForFolder() {
+void ExplorerWindow::ensureOrientationsCachedForFolder() {
     if (shared == nullptr) return;
     const std::vector<std::filesystem::path> imgs = folderIndex.allFiles();
     for (const auto& p : imgs) {
@@ -2616,7 +2616,7 @@ void ViewerApp::ensureOrientationsCachedForFolder() {
     }
 }
 
-void ViewerApp::ensureColorMasksCachedForFolder() {
+void ExplorerWindow::ensureColorMasksCachedForFolder() {
     if (shared == nullptr) return;
     const std::vector<std::filesystem::path> imgs = folderIndex.allFiles();
     int decodedBudget = 0;
@@ -2646,7 +2646,7 @@ void ViewerApp::ensureColorMasksCachedForFolder() {
     }
 }
 
-void ViewerApp::applyActiveFiltersAndRefresh(const bool resetScroll) {
+void ExplorerWindow::applyActiveFiltersAndRefresh(const bool resetScroll) {
     if (!thumbnailMode) return;
     const std::filesystem::path focusPath = focusedThumbPath();
     syncThumbFilesFromFolderIndex(
@@ -2660,7 +2660,7 @@ void ViewerApp::applyActiveFiltersAndRefresh(const bool resetScroll) {
     needsRender = true;
 }
 
-void ViewerApp::clearAllFilters(const bool refresh) {
+void ExplorerWindow::clearAllFilters(const bool refresh) {
     const bool hadAny = !searchInput.text.empty() || searchFocused || thumbFavoritesOnly ||
             thumbFilterType != ExplorerFilterType::All ||
             thumbFilterOrient != ExplorerOrientationFilter::Any ||
@@ -2684,7 +2684,7 @@ void ViewerApp::clearAllFilters(const bool refresh) {
     }
 }
 
-void ViewerApp::syncThumbFilesFromFolderIndex(
+void ExplorerWindow::syncThumbFilesFromFolderIndex(
         const std::optional<std::filesystem::path>& focusPath,
         const size_t fallbackIndex) {
     stopVideoPreview();
@@ -2916,7 +2916,7 @@ void ViewerApp::syncThumbFilesFromFolderIndex(
     }
 }
 
-void ViewerApp::applySortOrder(const FolderSortOrder order, const std::optional<bool> ascending) {
+void ExplorerWindow::applySortOrder(const FolderSortOrder order, const std::optional<bool> ascending) {
     const bool targetAsc = ascending.has_value()
             ? *ascending
             : (order != folderIndex.sortOrder() ? defaultSortAscending(order) : folderIndex.sortAscending());
@@ -2943,18 +2943,18 @@ void ViewerApp::applySortOrder(const FolderSortOrder order, const std::optional<
             + (targetAsc ? " (Ascending)" : " (Descending)"));
 }
 
-void ViewerApp::applySortDirection(const bool ascending) {
+void ExplorerWindow::applySortDirection(const bool ascending) {
     applySortOrder(folderIndex.sortOrder(), ascending);
 }
 
-void ViewerApp::cycleSortOrder() {
+void ExplorerWindow::cycleSortOrder() {
     const FolderSortOrder next = (folderIndex.sortOrder() == FolderSortOrder::LastModified)
             ? FolderSortOrder::Name
             : FolderSortOrder::LastModified;
     applySortOrder(next);
 }
 
-void ViewerApp::navigateThumbnailDirectory(
+void ExplorerWindow::navigateThumbnailDirectory(
         const std::filesystem::path& dirPath,
         const std::optional<std::filesystem::path>& focusChildPath,
         const bool recordHistory,
@@ -3032,7 +3032,7 @@ void ViewerApp::navigateThumbnailDirectory(
             + ", dirs=" + std::to_string(thumbDirCount) + ")");
 }
 
-void ViewerApp::navigateBackInTab() {
+void ExplorerWindow::navigateBackInTab() {
     if (!thumbnailMode || explorerTabs.empty()) {
         navigateToParentFolder();
         return;
@@ -3049,7 +3049,7 @@ void ViewerApp::navigateBackInTab() {
     }
 }
 
-void ViewerApp::navigateForwardInTab() {
+void ExplorerWindow::navigateForwardInTab() {
     if (!thumbnailMode || explorerTabs.empty()) return;
     ExplorerTab& tab = explorerTabs[activeTabIndex];
     if (tab.forwardHistory.empty()) return;
@@ -3060,7 +3060,7 @@ void ViewerApp::navigateForwardInTab() {
     navigateThumbnailDirectory(target, std::nullopt, /*recordHistory=*/false);
 }
 
-void ViewerApp::openNewExplorerTab(const std::filesystem::path& dirPath) {
+void ExplorerWindow::openNewExplorerTab(const std::filesystem::path& dirPath) {
     if (!thumbnailMode) return;
     std::filesystem::path target = dirPath.empty() ? platform::userHomeDir() : dirPath;
     std::error_code ec;
@@ -3076,7 +3076,7 @@ void ViewerApp::openNewExplorerTab(const std::filesystem::path& dirPath) {
     navigateThumbnailDirectory(explorerTabs[activeTabIndex].directory, std::nullopt, false);
 }
 
-void ViewerApp::openFolderInNewWindow(const std::filesystem::path& dirPath) {
+void ExplorerWindow::openFolderInNewWindow(const std::filesystem::path& dirPath) {
     if (shared == nullptr) return;
     std::filesystem::path target = dirPath.empty() ? activeFolderPath() : dirPath;
     if (target.empty()) target = platform::userHomeDir();
@@ -3091,7 +3091,7 @@ void ViewerApp::openFolderInNewWindow(const std::filesystem::path& dirPath) {
     shared->pendingNewExplorer = std::move(req);
 }
 
-void ViewerApp::switchExplorerTab(const size_t idx) {
+void ExplorerWindow::switchExplorerTab(const size_t idx) {
     if (!thumbnailMode || idx >= explorerTabs.size() || idx == activeTabIndex) return;
     syncActiveTabState(activeFolderPath());
     activeTabIndex = idx;
@@ -3102,7 +3102,7 @@ void ViewerApp::switchExplorerTab(const size_t idx) {
     navigateThumbnailDirectory(tab.directory, focus, false, tab.scrollY, /*maxPreloadMs=*/450);
 }
 
-void ViewerApp::closeExplorerTab(const size_t idx, const int maxPreloadMs) {
+void ExplorerWindow::closeExplorerTab(const size_t idx, const int maxPreloadMs) {
     if (!thumbnailMode || idx >= explorerTabs.size()) return;
     if (explorerTabs.size() <= 1) {
         closeRequested = true;
@@ -3127,7 +3127,7 @@ void ViewerApp::closeExplorerTab(const size_t idx, const int maxPreloadMs) {
     }
 }
 
-void ViewerApp::cancelTabDrag() {
+void ExplorerWindow::cancelTabDrag() {
     if (!tabDragging) return;
     tabDragging = false;
     tabDragOffsetX = 0.0f;
@@ -3136,7 +3136,7 @@ void ViewerApp::cancelTabDrag() {
     needsRender = true;
 }
 
-void ViewerApp::detachTabToNewWindow(const size_t idx, const float clientDropX, const float clientDropY) {
+void ExplorerWindow::detachTabToNewWindow(const size_t idx, const float clientDropX, const float clientDropY) {
     if (!thumbnailMode || shared == nullptr || idx >= explorerTabs.size() || explorerTabs.size() <= 1) return;
     syncActiveTabState(activeFolderPath());
     const ExplorerTab& tab = explorerTabs[idx];
@@ -3180,7 +3180,7 @@ void ViewerApp::detachTabToNewWindow(const size_t idx, const float clientDropX, 
     shared->pendingTearOff = std::move(req);
 }
 
-void ViewerApp::toggleExplorerChrome() {
+void ExplorerWindow::toggleExplorerChrome() {
     if (!thumbnailMode) return;
     explorerChromeVisible = !explorerChromeVisible;
     saveSettings();
@@ -3197,7 +3197,7 @@ void ViewerApp::toggleExplorerChrome() {
     }
 }
 
-void ViewerApp::toggleThumbCaptions() {
+void ExplorerWindow::toggleThumbCaptions() {
     if (!thumbnailMode) return;
     thumbCaptionsVisible = !thumbCaptionsVisible;
     saveSettings();
@@ -3206,7 +3206,7 @@ void ViewerApp::toggleThumbCaptions() {
     needsRender = true;
 }
 
-void ViewerApp::setThumbGalleryMode(const bool enabled) {
+void ExplorerWindow::setThumbGalleryMode(const bool enabled) {
     if (!thumbnailMode || thumbGalleryMode == enabled) return;
     thumbGalleryMode = enabled;
     cachedGalleryValid = false;
@@ -3225,7 +3225,7 @@ void ViewerApp::setThumbGalleryMode(const bool enabled) {
     needsRender = true;
 }
 
-void ViewerApp::scheduleMediaArtForCurrentFolder() {
+void ExplorerWindow::scheduleMediaArtForCurrentFolder() {
     if (shared == nullptr || !thumbnailMode) return;
     std::vector<media_art::MediaArtJobItem> items;
     items.reserve(thumbFiles.size());
@@ -3253,7 +3253,7 @@ void ViewerApp::scheduleMediaArtForCurrentFolder() {
             std::move(items));
 }
 
-void ViewerApp::setUseMoviePosters(const bool enabled) {
+void ExplorerWindow::setUseMoviePosters(const bool enabled) {
     if (!thumbnailMode || useMoviePosters == enabled) return;
     stopVideoPreview();
     useMoviePosters = enabled;
@@ -3299,7 +3299,7 @@ void ViewerApp::setUseMoviePosters(const bool enabled) {
             ModalTone::Positive, 2400);
 }
 
-void ViewerApp::promptTmdbApiKey() {
+void ExplorerWindow::promptTmdbApiKey() {
     if (shared == nullptr) return;
     ModalDialogConfig cfg;
     cfg.tone = ModalTone::Info;
@@ -3338,7 +3338,7 @@ void ViewerApp::promptTmdbApiKey() {
             ModalTone::Positive, 2800);
 }
 
-void ViewerApp::setThumbCellSizePreset(const int px) {
+void ExplorerWindow::setThumbCellSizePreset(const int px) {
     if (!thumbnailMode) return;
     const int clamped = std::clamp(px, 96, 512);
     if (thumbLayout.cellSize == clamped) return;
@@ -3353,7 +3353,7 @@ void ViewerApp::setThumbCellSizePreset(const int px) {
     needsRender = true;
 }
 
-void ViewerApp::closeDropdown() {
+void ExplorerWindow::closeDropdown() {
     if (openDropdown == ExplorerDropdownKind::None) return;
     openDropdown = ExplorerDropdownKind::None;
     explorerState.openDropdown = ExplorerDropdownKind::None;
@@ -3361,7 +3361,7 @@ void ViewerApp::closeDropdown() {
     needsRender = true;
 }
 
-void ViewerApp::setOpenDropdown(const ExplorerDropdownKind kind) {
+void ExplorerWindow::setOpenDropdown(const ExplorerDropdownKind kind) {
     if (openDropdown == kind) return;
     if (kind != ExplorerDropdownKind::None) {
         stopVideoPreview();
@@ -3372,7 +3372,7 @@ void ViewerApp::setOpenDropdown(const ExplorerDropdownKind kind) {
     needsRender = true;
 }
 
-void ViewerApp::toggleExplorerMaximize() {
+void ExplorerWindow::toggleExplorerMaximize() {
     if (!thumbnailMode || activeWindow() == nullptr) return;
     if (explorerMaximized) {
         explorerMaximized = false;
@@ -3391,7 +3391,7 @@ void ViewerApp::toggleExplorerMaximize() {
     }
 }
 
-void ViewerApp::refreshSystemTheme() {
+void ExplorerWindow::refreshSystemTheme() {
     explorerTheme = ExplorerTheme::fromWindowsSystem();
     applyBackgroundClearColors();
     thumbGridDirty = true;
@@ -3399,7 +3399,7 @@ void ViewerApp::refreshSystemTheme() {
     needsRender = true;
 }
 
-void ViewerApp::refreshCurrentFolder() {
+void ExplorerWindow::refreshCurrentFolder() {
     const std::filesystem::path dir = activeFolderPath();
     if (dir.empty()) return;
     const std::filesystem::path prevFocus = focusedThumbPath();
@@ -3440,7 +3440,7 @@ void ViewerApp::refreshCurrentFolder() {
     needsRender = true;
 }
 
-void ViewerApp::navigateToParentFolder() {
+void ExplorerWindow::navigateToParentFolder() {
     if (transferInProgress) return;
     const std::filesystem::path curDir = activeFolderPath();
     if (curDir.empty()) {
@@ -3456,7 +3456,7 @@ void ViewerApp::navigateToParentFolder() {
     navigateThumbnailDirectory(parent, curDir, true);
 }
 
-void ViewerApp::enterThumbnailMode() {
+void ExplorerWindow::enterThumbnailMode() {
     if (thumbnailMode || showingEmptyMessage || activeWindow() == nullptr) return;
     if (!folderIndex.isReady()) {
         showToast("Indexing Folder", "Please wait while files are scanned.", ModalTone::Warning);
@@ -3497,7 +3497,7 @@ void ViewerApp::enterThumbnailMode() {
             + ", dirs=" + std::to_string(thumbDirCount) + ")");
 }
 
-void ViewerApp::exitThumbnailModeAndOpenSelected(
+void ExplorerWindow::exitThumbnailModeAndOpenSelected(
         const bool toggledByKey,
         const std::optional<ViewSizeMode> initialViewSizeMode,
         const bool startSlideshow) {
@@ -3635,11 +3635,11 @@ void ViewerApp::exitThumbnailModeAndOpenSelected(
     swapToStandby(rect, std::nullopt);
 }
 
-std::filesystem::path ViewerApp::focusedThumbPath() const {
+std::filesystem::path ExplorerWindow::focusedThumbPath() const {
     return thumbSelected < thumbFiles.size() ? thumbFiles[thumbSelected] : std::filesystem::path{};
 }
 
-std::optional<size_t> ViewerApp::activeThumbIndex() const {
+std::optional<size_t> ExplorerWindow::activeThumbIndex() const {
     if (thumbSelection.empty()) return std::nullopt;
     if (thumbSelected < thumbFiles.size() && thumbSelection.contains(thumbFiles[thumbSelected])) return thumbSelected;
     for (size_t i = 0; i < thumbFiles.size(); i++) {
@@ -3648,14 +3648,14 @@ std::optional<size_t> ViewerApp::activeThumbIndex() const {
     return std::nullopt;
 }
 
-void ViewerApp::selectAllThumbnails() {
+void ExplorerWindow::selectAllThumbnails() {
     thumbSelection.selectAll(thumbFiles);
     thumbGridDirty = true;
     uiDirty = true;
     needsRender = true;
 }
 
-void ViewerApp::clearThumbSelection() {
+void ExplorerWindow::clearThumbSelection() {
     if (thumbSelection.empty()) return;
     thumbSelection.clear();
     thumbGridDirty = true;
@@ -3663,7 +3663,7 @@ void ViewerApp::clearThumbSelection() {
     needsRender = true;
 }
 
-void ViewerApp::selectThumbnailIndex(const size_t newIndex, const bool scrollToShow, const SelectMode mode) {
+void ExplorerWindow::selectThumbnailIndex(const size_t newIndex, const bool scrollToShow, const SelectMode mode) {
     if (thumbFiles.empty()) return;
     thumbSelected = std::min(newIndex, thumbFiles.size() - 1);
     switch (mode) {
@@ -3686,7 +3686,7 @@ void ViewerApp::selectThumbnailIndex(const size_t newIndex, const bool scrollToS
     needsRender = true;
 }
 
-void ViewerApp::handleThumbNavigation() {
+void ExplorerWindow::handleThumbNavigation() {
     const SelectMode selectMode = std::exchange(pendingThumbExtend, false) ? SelectMode::Range : SelectMode::Only;
     if (!thumbnailMode) {
         pendingThumbMoveX = 0;
@@ -3817,7 +3817,7 @@ void ViewerApp::handleThumbNavigation() {
     }
 }
 
-void ViewerApp::openDirectoryInThumbnails(const std::filesystem::path& dirPath) {
+void ExplorerWindow::openDirectoryInThumbnails(const std::filesystem::path& dirPath) {
     const std::filesystem::path cleanDir = stripTrailingSeparators(dirPath);
     FolderIndex probe;
     probe.setSortOrder(folderIndex.sortOrder(), std::nullopt, folderIndex.sortAscending());

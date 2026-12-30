@@ -193,7 +193,7 @@ src/                         # App-specific windows composing src/ui/
 - `materials/hud.mat` (replaced by `UiHudPill` on `ui.mat`)
 - `src/explorer_theme.{h,cpp}`, `src/modal_dialog.{h,cpp}`, `src/toast_overlay.{h,cpp}`, `src/ui_primitives.h`, `src/ui_text_input.{h,cpp}` (superseded cleanly by `src/ui/*`)
 - `src/platform/win32_dialogs.{h,cpp}` (`Win32WindowBase`, `NativeMetadataWindow`, `NativeProgressDialog`) and `drawCenteredTextOnRgba` in `win32_audio_text.cpp` (replaced by Vulkan `MetadataWindow`, `UiProgressDialog`, `UiHudPill`, `UiEmptyCard`)
-- `hudMaterial`, `hudMaterialInstance`, `hudTexture`, `hudMesh` in `SharedRuntime` & `ViewerApp`, and `renderEmptyFolderCardRgba` in `app_types.h`
+- `hudMaterial`, `hudMaterialInstance`, `hudTexture`, `hudMesh` in `SharedRuntime` & `ExplorerWindow`, and `renderEmptyFolderCardRgba` in `app_types.h`
 
 ---
 
@@ -203,4 +203,4 @@ src/                         # App-specific windows composing src/ui/
 2. **Text Controls**: Build `UiTextControl` → `UiTextInput` + `UiTextArea` (full multi-line editing, selection, scrollbars, viewport culling, undo/redo, read-only & editable modes).
 3. **Dialogs, Overlays & Generic Window**: Build `UiDialog`, `UiModalDialog`, `UiProgressDialog`, `UiToast`, `UiPopupMenu`, `UiHudPill`, `UiEmptyCard`, and `UiWindow` (Z-order stack, hover/capture/focus/cursor routing).
 4. **App Windows & Chrome**: Build standalone Vulkan `MetadataWindow : UiWindow` (`src/metadata_window.{h,cpp}`) and migrate Explorer chrome + Image View overlays onto `src/ui/` controls and `UiWindow`.
-5. **Integrate & Retire Legacy Code**: Wire `ViewerApp` / `SharedRuntime` / `progress_task.h` to the new `src/ui/` layer, remove `hud.mat`, GDI text rendering (`drawCenteredTextOnRgba`, `renderEmptyFolderCardRgba`), old `modal_dialog`/`toast_overlay`/`explorer_theme`, and Win32 `NativeMetadataWindow`/`NativeProgressDialog`, update `CMakeLists.txt`, and verify a clean zero-warning Release build (`./build.sh`).
+5. **Integrate & Retire Legacy Code**: Wire `ExplorerWindow` / `SharedRuntime` / `progress_task.h` to the new `src/ui/` layer, remove `hud.mat`, GDI text rendering (`drawCenteredTextOnRgba`, `renderEmptyFolderCardRgba`), old `modal_dialog`/`toast_overlay`/`explorer_theme`, and Win32 `NativeMetadataWindow`/`NativeProgressDialog`, update `CMakeLists.txt`, and verify a clean zero-warning Release build (`./build.sh`).

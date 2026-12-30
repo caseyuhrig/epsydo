@@ -1,4 +1,4 @@
-#include "viewer_app.h"
+#include "explorer_window.h"
 #include "delete_plan.h"
 #include "file_utils.h"
 #include "metadata.h"
@@ -36,12 +36,12 @@ constexpr int DELETE_PROGRESS_DELAY_MS = 400;
 
 }  // namespace
 
-void ViewerApp::deleteCurrentImage() {
+void ExplorerWindow::deleteCurrentImage() {
     if (transferInProgress) return;
     activeViewMode().onDeleteAction(*this);
 }
 
-DeleteResult ViewerApp::confirmAndDelete(const std::vector<std::filesystem::path>& items) {
+DeleteResult ExplorerWindow::confirmAndDelete(const std::vector<std::filesystem::path>& items) {
     if (transferInProgress || showingEmptyMessage || items.empty()) return {};
 
     const DeletePlan plan = planDelete(items);
@@ -62,7 +62,7 @@ DeleteResult ViewerApp::confirmAndDelete(const std::vector<std::filesystem::path
     return result;
 }
 
-DeleteResult ViewerApp::deletePaths(
+DeleteResult ExplorerWindow::deletePaths(
         const std::vector<std::filesystem::path>& paths,
         const std::string& progressTitle,
         const int showProgressAfterMs) {
@@ -206,7 +206,7 @@ DeleteResult ViewerApp::deletePaths(
     return result;
 }
 
-void ViewerApp::showDeleteResult(
+void ExplorerWindow::showDeleteResult(
         const DeleteResult& result,
         const std::string& title,
         const std::string& singleName,
@@ -231,7 +231,7 @@ void ViewerApp::showDeleteResult(
     showToast(title, text, (left > 0) ? ModalTone::Warning : ModalTone::Danger, 2800);
 }
 
-void ViewerApp::renameCurrentFile() {
+void ExplorerWindow::renameCurrentFile() {
     if (transferInProgress || showingEmptyMessage) return;
     if (thumbnailMode && thumbSelection.size() > 1) {
         showToast("Rename", "Select just one item to rename it.", ModalTone::Info, 2500);
@@ -323,7 +323,7 @@ void ViewerApp::renameCurrentFile() {
     log("Renamed " + oldName + " -> " + newName);
 }
 
-void ViewerApp::buildMetadataTitleAndText(std::string& outTitle, std::string& outText) const {
+void ExplorerWindow::buildMetadataTitleAndText(std::string& outTitle, std::string& outText) const {
     const std::filesystem::path targetPath = activeContextFilePath();
     const int knownW = (!thumbnailMode && hasLoadedImage && pathsEqual(targetPath, currentFilePath)) ? imageWidth : 0;
     const int knownH = (!thumbnailMode && hasLoadedImage && pathsEqual(targetPath, currentFilePath)) ? imageHeight : 0;
@@ -335,25 +335,25 @@ void ViewerApp::buildMetadataTitleAndText(std::string& outTitle, std::string& ou
     }
 }
 
-void ViewerApp::refreshMetadataWindow() {
+void ExplorerWindow::refreshMetadataWindow() {
     if (!windowHost.isMetadataWindowOpen()) return;
     std::string title, text;
     buildMetadataTitleAndText(title, text);
     windowHost.updateMetadataWindow(title, text);
 }
 
-void ViewerApp::openMetadataWindow() {
+void ExplorerWindow::openMetadataWindow() {
     std::string title, text;
     buildMetadataTitleAndText(title, text);
     const MonitorBounds mon = monitorForWindow(activeWindow());
     windowHost.openMetadataWindow(toPlatformRect(mon), title, text);
 }
 
-void ViewerApp::closeMetadataWindow() {
+void ExplorerWindow::closeMetadataWindow() {
     windowHost.closeMetadataWindow(activeSlot);
 }
 
-void ViewerApp::toggleMetadataWindow() {
+void ExplorerWindow::toggleMetadataWindow() {
     if (windowHost.isMetadataWindowOpen()) {
         closeMetadataWindow();
         log("Metadata window: closed");
@@ -363,7 +363,7 @@ void ViewerApp::toggleMetadataWindow() {
     }
 }
 
-void ViewerApp::moveFavorites() {
+void ExplorerWindow::moveFavorites() {
     if (transferInProgress) return;
     reloadFavoritesIfChanged();
     const std::vector<std::filesystem::path> list = favoritesInCurrentFolder();
@@ -593,7 +593,7 @@ void ViewerApp::moveFavorites() {
             + (failedCount > 0 ? (" (" + std::to_string(failedCount) + " failed)") : ""));
 }
 
-void ViewerApp::checkForDuplicates() {
+void ExplorerWindow::checkForDuplicates() {
     if (transferInProgress || showingEmptyMessage) return;
 
     const std::vector<std::filesystem::path> files = withoutLinks(folderIndex.allFiles());
@@ -798,7 +798,7 @@ void ViewerApp::checkForDuplicates() {
     showDeleteResult(result, "Duplicates Removed", "", "duplicate", "duplicates");
 }
 
-void ViewerApp::checkForSimilarImages() {
+void ExplorerWindow::checkForSimilarImages() {
     if (transferInProgress || showingEmptyMessage) return;
 
     const std::vector<std::filesystem::path> files = withoutLinks(folderIndex.allFiles());
@@ -976,7 +976,7 @@ void ViewerApp::checkForSimilarImages() {
             ModalTone::Custom, 3200);
 }
 
-void ViewerApp::recycleSimilarLowerRes() {
+void ExplorerWindow::recycleSimilarLowerRes() {
     if (!similarReviewActive || similarLowerRes.empty() || transferInProgress) return;
 
     std::vector<std::filesystem::path> targets;

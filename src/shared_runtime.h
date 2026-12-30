@@ -24,7 +24,7 @@ class Material;
 class Texture;
 }  // namespace filament
 
-struct ViewerApp;
+struct ExplorerWindow;
 
 struct PendingTearOff {
     WindowId sourceId = INVALID_WINDOW_ID;
@@ -141,8 +141,8 @@ struct SharedRuntime {
     }
 
     WindowId nextWindowId = 1;
-    std::vector<std::unique_ptr<ViewerApp>> windows;
-    std::unique_ptr<ViewerApp> spareWindow;
+    std::vector<std::unique_ptr<ExplorerWindow>> windows;
+    std::unique_ptr<ExplorerWindow> spareWindow;
     std::optional<PendingTearOff> pendingTearOff;
     std::optional<PendingDock> pendingDock;
     std::optional<PendingOpenImage> pendingOpenImage;
@@ -160,7 +160,7 @@ struct SharedRuntime {
     void flushAudioHoverVolumeIfDue(bool force = false);
 
     WindowId allocateWindowId() { return nextWindowId++; }
-    ViewerApp* findWindow(WindowId id) const;
+    ExplorerWindow* findWindow(WindowId id) const;
 
     void initEngineAndMaterials();
     int uploadUiIconRgba(const std::string& key, const platform::RgbaBitmap& bmp);

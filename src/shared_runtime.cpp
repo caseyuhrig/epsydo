@@ -3,7 +3,7 @@
 #include "filament_helpers.h"
 #include "image_io.h"
 #include "settings.h"
-#include "viewer_app.h"
+#include "explorer_window.h"
 
 #include <filament/Engine.h>
 #include <filament/Material.h>
@@ -40,7 +40,7 @@ SharedRuntime::~SharedRuntime() {
     destroy();
 }
 
-ViewerApp* SharedRuntime::findWindow(const WindowId id) const {
+ExplorerWindow* SharedRuntime::findWindow(const WindowId id) const {
     if (id == INVALID_WINDOW_ID) return nullptr;
     for (const auto& wp : windows) {
         if (wp && wp->windowId == id && !wp->closeRequested) {
