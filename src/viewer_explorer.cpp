@@ -1764,6 +1764,47 @@ void ViewerApp::scheduleVisibleThumbnails(const int fbWidth, const int fbHeight)
     thumbQueueDirty = false;
 }
 
+void ViewerApp::invalidateFolderThumbForDir(const std::filesystem::path& dirPath) {
+    if (dirPath.empty()) return;
+    // Invalidate the current folder's cached collage (and up to one parent level for nested
+    // folders like Show/Season 1) on disk and in every open window's warm GPU LRU cache,
+    // without recursively generating anything.
+    std::filesystem::path cur = dirPath;
+    for (int depth = 0; depth < 2; depth++) {
+        if (cur.empty()) break;
+        const std::filesystem::path parent = cur.parent_path();
+        if (parent == cur) break;  // Stop at drive / filesystem root.
+
+        ThumbGenerator::invalidateFolderThumbCache(cur);
+
+        const std::string targetKey = utf8FromPath(cur);
+        if (shared != nullptr && !targetKey.empty()) {
+            for (const auto& win : shared->windows) {
+                if (!win) continue;
+                bool evictedActive = false;
+                for (uint32_t i = 0; i < THUMB_DYNAMIC_SLOTS; i++) {
+                    ThumbGpuSlot& gs = win->thumbGpuSlots[i];
+                    if (!gs.occupied || gs.pathKey != targetKey) continue;
+                    if (gs.folderGeneration == win->thumbFolderGen) {
+                        win->thumbFileToSlot.erase(gs.fileIndex);
+                        evictedActive = true;
+                    }
+                    gs.occupied = false;
+                    gs.pathKey.clear();
+                    gs.fromMediaArt = false;
+                    gs.isMoviePoster = false;
+                }
+                if (evictedActive) {
+                    win->thumbQueueDirty = true;
+                    win->thumbGridDirty = true;
+                    win->needsRender = true;
+                }
+            }
+        }
+        cur = parent;
+    }
+}
+
 bool ViewerApp::pollAndUploadCompletedThumbs() {
     if (!thumbnailMode || thumbArrayTexture == nullptr) return false;
     std::vector<CompletedThumb> ready;
@@ -1920,6 +1961,11 @@ bool ViewerApp::pollAndUploadCompletedThumbs() {
                     static_cast<uint32_t>(m.width), static_cast<uint32_t>(m.height), 1,
                     pixelBufferFromVector(std::move(m.rgba),
                             filament::Texture::Format::RGBA, filament::Texture::Type::UBYTE));
+        }
+        if ((done.freshlyGenerated || isMediaArtUpgrade) &&
+            folderThumbInvalidatedGen != thumbFolderGen) {
+            folderThumbInvalidatedGen = thumbFolderGen;
+            invalidateFolderThumbForDir(activeFolderPath());
         }
         changed = true;
     };

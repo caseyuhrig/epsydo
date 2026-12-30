@@ -652,8 +652,18 @@ std::string cleanMediaTitleString(
 
     std::string joined;
     for (size_t i = 0; i < stopIdx; i++) {
+        std::string t = tokens[i];
+        // Strip leading/trailing separator dashes/pipes/colons (e.g. "Cyberpunk - Edgerunners - S02E01")
+        // while preserving internal hyphens inside compound words like "Spider-Man" or "X-Files".
+        while (!t.empty() && (t.front() == '-' || t.front() == '|' || t.front() == ':')) {
+            t.erase(t.begin());
+        }
+        while (!t.empty() && (t.back() == '-' || t.back() == '|' || t.back() == ':')) {
+            t.pop_back();
+        }
+        if (t.empty() || t == "\xE2\x80\x93" || t == "\xE2\x80\x94") continue;
         if (!joined.empty()) joined.push_back(' ');
-        joined += tokens[i];
+        joined += t;
     }
     return collapseSpaces(trimAscii(joined));
 }
@@ -2815,6 +2825,42 @@ platform::RgbaBitmap tryLoadLocalOrCachedMediaArt(
     return {};
 }
 
+platform::RgbaBitmap tryLoadCachedMediaArtForFolderPreview(
+        const std::filesystem::path& path,
+        const MediaArtMode mode,
+        const int maxDim) {
+    platform::RgbaBitmap out;
+    if (path.empty() || !file_utils::isVideoPath(path)) return out;
+    const ParsedMediaQuery query = parseMediaTitle(path, false);
+    if (!query.valid()) return out;
+
+    const CachedIndexEntry entry = readIndexEntry(query.cacheKey);
+    if (!entry.found || !entry.isHit || entry.provider.empty() || entry.mediaId.empty()) {
+        return out;
+    }
+
+    const std::filesystem::path dir = assetDirFor(entry.provider, entry.mediaType, entry.mediaId);
+    auto tryPng = [&](const std::filesystem::path& p) -> bool {
+        if (!tryLoadCachedPng(p, out, maxDim)) return false;
+        out.isThumbnail = true;
+        return true;
+    };
+
+    if (mode == MediaArtMode::MoviePoster) {
+        if (tryPng(dir / "poster.png")) return out;
+    }
+    if (query.kind == MediaQueryKind::TvEpisode && query.season.has_value() && query.episode.has_value()) {
+        if (tryPng(dir / pathFromUtf8(episodeStillFilename(*query.season, *query.episode)))) {
+            return out;
+        }
+    }
+    if (tryPng(dir / "scene_16x9.png")) return out;
+    if (tryPng(dir / "video_scene.png")) return out;
+    if (tryPng(dir / "card_16x9.png")) return out;
+    if (tryPng(dir / "poster.png")) return out;
+    return {};
+}
+
 // --- MediaArtService Implementation ---
 MediaArtService::~MediaArtService() {
     stop();
@@ -3180,6 +3226,7 @@ void MediaArtService::workerLoop() {
             done.height = art.height;
             done.isFullFrameThumb = true;
             done.fromMediaArt = true;
+            done.freshlyGenerated = true;
             done.isMoviePoster = (job.mode == MediaArtMode::MoviePoster);
             done.bottomIsLight = computeBottomIsLightForRgba(
                     art.rgba.data(), art.width, art.height, job.bgR, job.bgG, job.bgB);

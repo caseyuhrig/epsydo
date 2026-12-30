@@ -22,6 +22,7 @@ struct CompletedThumb {
     bool isFullFrameThumb = false;
     bool fromMediaArt = false;
     bool isMoviePoster = false;
+    bool freshlyGenerated = false;
     uint16_t colorMask = 0;
     std::string mediaTitle;
     bool failed = false;
@@ -30,7 +31,7 @@ struct CompletedThumb {
 // Custom thumbnail generator with polymorphic per-type provider dispatch, hung-Shell
 // recovery, native page-1 PDF rendering (for large PDFs and Shell fallbacks), and disk
 // caching under ~/.epsydo/thumbs/<path>/<filename>.thumb512.png (plus .sine2sa4.png for
-// audio and .folder512v4.png for folders).
+// audio and .folder512v6.png for folders).
 class ThumbGenerator {
 public:
     static constexpr int MAX_THUMB_DIM = 512;
@@ -49,8 +50,12 @@ public:
     static bool isPdfExtension(const std::filesystem::path& path);
 
     // Computes the canonical ~/.epsydo/thumbs/<path>/<filename><suffix> cache path for a
-    // resolved source file or directory (.thumb512.png, .sine2sa4.png, or .folder512v4.png).
+    // resolved source file or directory (.thumb512.png, .sine2sa4.png, or .folder512v6.png).
     static std::filesystem::path cachePathFor(const std::filesystem::path& sourcePath);
+
+    // Removes the cached folder collage PNG for dirPath so the parent view regenerates it
+    // using newly generated child thumbnails/media art.
+    static void invalidateFolderThumbCache(const std::filesystem::path& dirPath);
 
     static bool isThumbCacheFresh(
             const std::filesystem::path& thumbPath, const std::filesystem::path& sourcePath);

@@ -458,6 +458,7 @@ struct ThumbGenerationResult {
     bool isFullFrameThumb = false;
     bool fromMediaArt = false;
     bool isMoviePoster = false;
+    bool freshlyGenerated = false;
 };
 
 bool loadCachedThumbRgba(
@@ -662,6 +663,7 @@ std::vector<uint8_t> generateAudioWaveformRgba(
 
 std::vector<MiniThumb> collectFolderMiniThumbs(
         const std::filesystem::path& folderPath,
+        const bool useMoviePosters,
         const std::function<bool()>& isCancelled) {
     constexpr size_t kMaxThumbs = 4;
     constexpr size_t kMaxTopEntries = 128;
@@ -677,7 +679,21 @@ std::vector<MiniThumb> collectFolderMiniThumbs(
         return isCancelled && isCancelled();
     };
 
-    auto tryLoadCached = [&](const std::filesystem::path& p) -> bool {
+    const MediaArtMode artMode = useMoviePosters
+            ? MediaArtMode::MoviePoster
+            : MediaArtMode::LandscapeCard;
+
+    auto tryLoadCached = [&](const std::filesystem::path& p, const file_utils::MediaKind kind) -> bool {
+        // For video files, first reuse already-downloaded/extracted media art (episode stills,
+        // movie scenes, posters) directly from ~/.epsydo/media/ — zero network, zero decoding.
+        if (kind == file_utils::MediaKind::Video) {
+            platform::RgbaBitmap art = media_art::tryLoadCachedMediaArtForFolderPreview(
+                    p, artMode, ThumbGenerator::MAX_THUMB_DIM);
+            if (!art.rgba.empty() && art.width > 0 && art.height > 0) {
+                out.push_back({art.width, art.height, std::move(art.rgba)});
+                return true;
+            }
+        }
         MiniThumb mt;
         if (!loadCachedThumbRgba(p, ThumbGenerator::cachePathFor(p), mt.width, mt.height, mt.rgba)) {
             return false;
@@ -729,8 +745,8 @@ std::vector<MiniThumb> collectFolderMiniThumbs(
             } else if (!platform::isHiddenFile(p)) {
                 const file_utils::MediaKind kind = file_utils::classifyPath(p);
                 if (kind != file_utils::MediaKind::Unknown) {
-                    // Pass 1 (instant): prefer already-cached thumbnails first!
-                    if (tryLoadCached(p)) {
+                    // Pass 1 (instant): prefer already-cached media art and thumbnails first!
+                    if (tryLoadCached(p, kind)) {
                         it.increment(ec);
                         continue;
                     }
@@ -784,11 +800,20 @@ std::vector<MiniThumb> collectFolderMiniThumbs(
     }
     if (cancelled() || out.size() >= kMaxThumbs) return out;
 
-    // Pass 3: videos (instant Shell cache check first, then in-process libav fallback + disk cache).
+    // Pass 3: uncached videos — use smart non-black scene sampling (skipping 0-1s black fades/intros)
+    // and persist to .thumb512.png so opening the folder later reuses the same frame immediately.
     for (const auto& vidPath : uncachedVideos) {
         if (cancelled() || out.size() >= kMaxThumbs) break;
+        platform::RgbaBitmap scene = media::extractBestVideoSceneRgba(
+                vidPath, ThumbGenerator::MAX_THUMB_DIM, /*timeoutMs=*/3000, isCancelled);
+        if (!cancelled() && !scene.rgba.empty() && scene.width > 0 && scene.height > 0) {
+            writePngFileAtomic(ThumbGenerator::cachePathFor(vidPath),
+                    scene.rgba.data(), scene.width, scene.height);
+            out.push_back({scene.width, scene.height, std::move(scene.rgba)});
+            continue;
+        }
         VideoPreviewOutcome preview = extractVideoPreviewBitmap(
-                vidPath, /*shellDim=*/256, /*shellTimeoutMs=*/500, /*libavTimeoutMs=*/5000, isCancelled);
+                vidPath, /*shellDim=*/256, /*shellTimeoutMs=*/500, /*libavTimeoutMs=*/3500, isCancelled);
         if (!preview.bitmap.rgba.empty() && preview.bitmap.width > 0 && preview.bitmap.height > 0) {
             out.push_back({preview.bitmap.width, preview.bitmap.height, std::move(preview.bitmap.rgba)});
         }
@@ -1028,7 +1053,7 @@ public:
         if (ctx.cancelled()) return false;
 
         const std::function<bool()> cancelCb = ctx.cancelCallback();
-        const std::vector<MiniThumb> minis = collectFolderMiniThumbs(ctx.sourcePath, cancelCb);
+        const std::vector<MiniThumb> minis = collectFolderMiniThumbs(ctx.sourcePath, ctx.useMoviePosters, cancelCb);
         if (ctx.cancelled()) return false;
         if (!minis.empty()) {
             std::vector<uint8_t> collageRgba = renderFolderCollageRgba(minis, ThumbGenerator::MAX_THUMB_DIM);
@@ -1100,6 +1125,7 @@ public:
             return false;
         }
         result.isFullFrameThumb = true;
+        result.freshlyGenerated = true;
         if (!ctx.cancelled()) {
             writePngFileAtomic(thumbPath, rgba.data(), result.width, result.height);
         }
@@ -1147,6 +1173,7 @@ public:
                 applyRgbaBitmap(shellRes.bitmap, false, result, rgba)) {
                 if (result.isFullFrameThumb && !ctx.cancelled()) {
                     writePngFileAtomic(pdfThumbPath, rgba.data(), result.width, result.height);
+                    result.freshlyGenerated = true;
                 }
                 return true;
             }
@@ -1168,6 +1195,7 @@ public:
         if (applyRgbaBitmap(pdfPage, false, result, rgba, /*forceFullFrame=*/true)) {
             if (!ctx.cancelled()) {
                 writePngFileAtomic(pdfThumbPath, rgba.data(), result.width, result.height);
+                result.freshlyGenerated = true;
             }
             return true;
         }
@@ -1222,6 +1250,7 @@ public:
                 ctx.cancelCallback());
         if (ctx.cancelled()) return false;
         if (applyRgbaBitmap(preview.bitmap, false, result, rgba, /*forceFullFrame=*/preview.fromLibav)) {
+            result.freshlyGenerated = true;
             return true;
         }
 
@@ -1257,6 +1286,7 @@ public:
             result.width = ThumbGenerator::MAX_THUMB_DIM;
             result.height = ThumbGenerator::MAX_THUMB_DIM;
             result.isFullFrameThumb = false;
+            result.freshlyGenerated = true;
             rgba = std::move(waveRgba);
             return true;
         }
@@ -1371,12 +1401,21 @@ std::filesystem::path ThumbGenerator::cachePathFor(const std::filesystem::path& 
     if (filename.empty()) filename = isDir ? "folder" : "image";
     const char* suffix = ".thumb512.png";
     if (isDir) {
-        suffix = ".folder512v4.png";
+        suffix = ".folder512v6.png";
     } else if (file_utils::isAudioPath(sourcePath)) {
         suffix = ".sine2sa4.png";
     }
     out /= pathFromUtf8(filename + suffix);
     return out;
+}
+
+void ThumbGenerator::invalidateFolderThumbCache(const std::filesystem::path& dirPath) {
+    if (dirPath.empty()) return;
+    std::error_code ec;
+    if (!std::filesystem::is_directory(dirPath, ec) || ec) return;
+    const std::filesystem::path cacheFile = cachePathFor(dirPath);
+    ec.clear();
+    std::filesystem::remove(cacheFile, ec);
 }
 
 bool ThumbGenerator::isThumbCacheFresh(
@@ -1542,6 +1581,7 @@ CompletedThumb ThumbGenerator::generate(
         result.isFullFrameThumb = genResult.isFullFrameThumb;
         result.fromMediaArt = genResult.fromMediaArt;
         result.isMoviePoster = genResult.isMoviePoster;
+        result.freshlyGenerated = genResult.freshlyGenerated;
         result.bottomIsLight = computeBottomStripIsLight(
                 rgba.data(), result.width, result.height, bgR, bgG, bgB);
         result.colorMask = computeDominantColorMask(

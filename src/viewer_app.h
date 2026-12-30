@@ -282,6 +282,7 @@ struct ViewerApp {
     bool thumbGridDirty = false;
     bool thumbQueueDirty = false;
     uint64_t thumbFolderGen = 0;
+    uint64_t folderThumbInvalidatedGen = 0;
     uint64_t thumbLruTick = 0;
     std::vector<std::filesystem::path> thumbFiles;
     size_t thumbDirCount = 0;
@@ -557,6 +558,7 @@ struct ViewerApp {
     bool allVisibleThumbsReady(int fbWidth, int fbHeight) const;
     void preloadVisibleThumbsBeforePresent(int fbWidth, int fbHeight, int maxWaitMs);
     void scheduleVisibleThumbnails(int fbWidth, int fbHeight);
+    void invalidateFolderThumbForDir(const std::filesystem::path& dirPath);
     bool pollAndUploadCompletedThumbs();
     void stopVideoPreview();
     void updateVideoHoverTarget(int hitIndex);

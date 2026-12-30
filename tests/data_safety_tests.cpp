@@ -585,6 +585,21 @@ void mediaTitleParsingAndCompositing() {
         CHECK(q.title == "Breaking Bad");
         CHECK(q.season.has_value() && *q.season == 1);
         CHECK(q.episode.has_value() && *q.episode == 2);
+
+        // Dash-separated titles (e.g. Windows colon replacement "Show - Subtitle - S02E01 - Ep.mkv")
+        // normalize to the exact same cacheKey as dot-separated titles, while preserving internal hyphens.
+        const auto dashEp = media_art::parseMediaTitle(
+                gRoot / "Cyberpunk - Edgerunners - S02E01 - Last Chance for a Slow Dance.mkv", false);
+        const auto dotEp = media_art::parseMediaTitle(
+                gRoot / "Cyberpunk.Edgerunners.S02E01.1080p.WEB-DL.mkv", false);
+        CHECK(dashEp.valid() && dotEp.valid());
+        CHECK(dashEp.title == "Cyberpunk Edgerunners");
+        CHECK(dashEp.cacheKey == dotEp.cacheKey);
+        CHECK(dashEp.season.has_value() && *dashEp.season == 2);
+        CHECK(dashEp.episode.has_value() && *dashEp.episode == 1);
+
+        const auto hyphenEp = media_art::parseMediaTitle(gRoot / "Spider-Man - S01E03 - Title.mkv", false);
+        CHECK(hyphenEp.valid() && hyphenEp.title == "Spider-Man");
     }
     // 4. TV Episode inside Show/Season 2/05 - Title.mkv.
     {
@@ -902,6 +917,16 @@ void tvOverlayTitleCasingAndResolution() {
     const size_t scenePx = (144u * 512u + 420u) * 4u;
     CHECK(movieCard.rgba[posterPx + 0] > 180 && movieCard.rgba[posterPx + 1] < 80);
     CHECK(movieCard.rgba[scenePx + 1] > 140 && movieCard.rgba[scenePx + 0] < 80);
+
+    // Folder preview helper reuses cached video_scene.png (Landscape) or poster.png (Poster) with zero FFmpeg.
+    const platform::RgbaBitmap folderPrevLand = media_art::tryLoadCachedMediaArtForFolderPreview(
+            odysseyVideo, MediaArtMode::LandscapeCard, 512);
+    CHECK(!folderPrevLand.rgba.empty() && folderPrevLand.width == 320 && folderPrevLand.height == 180);
+    const platform::RgbaBitmap folderPrevPost = media_art::tryLoadCachedMediaArtForFolderPreview(
+            odysseyVideo, MediaArtMode::MoviePoster, 512);
+    CHECK(!folderPrevPost.rgba.empty() && folderPrevPost.width == 160 && folderPrevPost.height == 240);
+    CHECK(media_art::tryLoadCachedMediaArtForFolderPreview(
+            gRoot / "uncached_clip.mp4", MediaArtMode::LandscapeCard, 512).rgba.empty());
 
     // 5. Smart video scene frame scoring prefers rich scenes with subjects over black/text/flat/white frames.
     const int sw = 160, sh = 90;

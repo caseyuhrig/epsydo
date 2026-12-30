@@ -108,6 +108,13 @@ platform::RgbaBitmap tryLoadLocalOrCachedMediaArt(
         const std::function<bool()>& isCancelled = {},
         bool* outIsMoviePoster = nullptr);
 
+// Fast zero-network, zero-FFmpeg lookup of already-cached media artwork for a video file
+// (used by folder collages to reuse crisp cached episode stills/scenes/posters without probing videos).
+platform::RgbaBitmap tryLoadCachedMediaArtForFolderPreview(
+        const std::filesystem::path& path,
+        MediaArtMode mode,
+        int maxDim);
+
 // Returns the root directory for downloaded media metadata and artwork (~/.epsydo/media).
 std::filesystem::path mediaCacheRootDir();
 
