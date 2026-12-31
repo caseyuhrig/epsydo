@@ -169,18 +169,25 @@ endif()
 add_executable(epsydo
     src/main.cpp
     src/shared_runtime.cpp
-    src/explorer_image.cpp
-    src/explorer_grid.cpp
     src/explorer_batch.cpp
+    src/explorer_commands.cpp
+    src/explorer_context_actions.cpp
+    src/explorer_context_menu.cpp
+    src/explorer_file_ops.cpp
+    src/explorer_filter.cpp
+    src/explorer_grid.cpp
+    src/explorer_image.cpp
     src/explorer_input.cpp
+    src/explorer_modals.cpp
+    src/explorer_renderer.cpp
+    src/explorer_tabs.cpp
+    src/explorer_theme.cpp
+    src/explorer_ui.cpp
     src/animation_player.cpp
     src/audio_waveform.cpp
     src/compressed_file.cpp
     src/context_menu_overlay.cpp
     src/delete_plan.cpp
-    src/explorer_context_menu.cpp
-    src/explorer_theme.cpp
-    src/explorer_ui.cpp
     src/favorites.cpp
     src/file_utils.cpp
     src/folder_index.cpp
@@ -214,6 +221,10 @@ add_executable(epsydo
     src/ui_menu.cpp
     src/ui_overlay_stack.cpp
     src/ui_text_input.cpp
+    src/view_mode/empty_folder_view_mode.cpp
+    src/view_mode/explorer_view_mode.cpp
+    src/view_mode/image_view_mode.cpp
+    src/view_mode/view_mode.cpp
     src/zip_file.cpp
     ${EPSYDO_PLATFORM_SOURCES}
     ${MATERIAL_INCLUDES}

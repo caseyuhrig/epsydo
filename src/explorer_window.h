@@ -26,7 +26,7 @@
 #include "ui_menu.h"
 #include "ui_overlay_stack.h"
 #include "ui_text_input.h"
-#include "view_mode.h"
+#include "view_mode/view_mode.h"
 
 #include <filament/Camera.h>
 #include <filament/Engine.h>
