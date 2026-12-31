@@ -9,16 +9,6 @@
 #include <cctype>
 #include <string_view>
 
-namespace {
-
-std::filesystem::path pathFromUtf8Segment(const std::string& utf8) {
-    return std::filesystem::path(std::u8string(
-            reinterpret_cast<const char8_t*>(utf8.data()),
-            reinterpret_cast<const char8_t*>(utf8.data() + utf8.size())));
-}
-
-}  // namespace
-
 void CompressedFile::collectSourceEntries(
         const std::vector<std::filesystem::path>& sources,
         const ArchiveProgressCallbacks& cb,
@@ -88,19 +78,19 @@ std::filesystem::path CompressedFile::uniqueOutputPath(
         const std::string& baseName,
         const std::string& extension) {
     const std::string cleanBase = baseName.empty() ? "Archive" : baseName;
-    std::filesystem::path candidate = dir / pathFromUtf8Segment(cleanBase + extension);
+    std::filesystem::path candidate = dir / file_utils::pathFromUtf8(cleanBase + extension);
     std::error_code ec;
     if (!std::filesystem::exists(candidate, ec) && !ec) {
         return candidate;
     }
     for (int i = 1; i < 100000; i++) {
-        candidate = dir / pathFromUtf8Segment(cleanBase + " (" + std::to_string(i) + ")" + extension);
+        candidate = dir / file_utils::pathFromUtf8(cleanBase + " (" + std::to_string(i) + ")" + extension);
         ec.clear();
         if (!std::filesystem::exists(candidate, ec) && !ec) {
             return candidate;
         }
     }
-    return dir / pathFromUtf8Segment(cleanBase + "_new" + extension);
+    return dir / file_utils::pathFromUtf8(cleanBase + "_new" + extension);
 }
 
 std::optional<std::filesystem::path> CompressedFile::safeResolveEntryPath(
@@ -129,7 +119,7 @@ std::optional<std::filesystem::path> CompressedFile::safeResolveEntryPath(
         if (part == "..") return std::nullopt;
         if (part.find(':') != std::string::npos) return std::nullopt;
 
-        result /= pathFromUtf8Segment(part);
+        result /= file_utils::pathFromUtf8(part);
         hasComponent = true;
     }
     if (!hasComponent) return std::nullopt;

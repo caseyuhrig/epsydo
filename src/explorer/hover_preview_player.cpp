@@ -50,8 +50,8 @@ void HoverPreviewPlayer::updateTarget(ExplorerWindow& app, const int hitIndex) {
         if (isBusy()) app.thumbGrid.stopVideoPreview();
         return;
     }
-    const bool isVid = isSupportedVideoExtension(app.thumbFiles[idx]);
-    const bool isAud = !isVid && isSupportedAudioExtension(app.thumbFiles[idx]);
+    const bool isVid = file_utils::isVideoPath(app.thumbFiles[idx]);
+    const bool isAud = !isVid && file_utils::isAudioPath(app.thumbFiles[idx]);
     if (!isVid && !isAud) {
         if (isBusy()) app.thumbGrid.stopVideoPreview();
         return;

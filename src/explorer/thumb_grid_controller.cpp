@@ -1166,7 +1166,7 @@ void ThumbGridController::rebuildMesh(const int fbWidth, const int fbHeight) {
                             v1 = (originY + std::clamp(cropY0 + side, minV, maxV)) * invAtlas;
                         } else {
                             const bool isAudioTile =
-                                    !isDirTile && isSupportedAudioExtension(win_.thumbFiles[idx]);
+                                    !isDirTile && file_utils::isAudioPath(win_.thumbFiles[idx]);
                             const bool fillTile = isSlotFullFrame || isAudioTile;
                             const float iconScale = fillTile ? 1.0f : 0.72f;
                             const float boxMaxW = cellW * iconScale;

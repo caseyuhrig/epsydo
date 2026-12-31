@@ -18,7 +18,10 @@ enum class MediaKind {
     Text,
 };
 
+std::filesystem::path pathFromUtf8(std::string_view utf8);
 std::string utf8FromPath(const std::filesystem::path& p);
+std::filesystem::path stripTrailingSeparators(const std::filesystem::path& input);
+std::string formatBytes(uint64_t bytes);
 std::string asciiLower(std::string_view s);
 std::string lowerExtensionUtf8(const std::filesystem::path& p);
 

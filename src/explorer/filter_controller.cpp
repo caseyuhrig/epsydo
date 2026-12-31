@@ -350,7 +350,7 @@ void FilterController::syncThumbFilesFromFolderIndex(
         } else if (filterType == ExplorerFilterType::Videos) {
             dirs.clear();
             std::erase_if(files, [](const std::filesystem::path& f) {
-                return !isSupportedVideoExtension(f);
+                return !file_utils::isVideoPath(f);
             });
         } else if (filterType == ExplorerFilterType::Animated) {
             dirs.clear();

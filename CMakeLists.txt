@@ -155,6 +155,7 @@ if(WIN32)
         src/platform/win32_audio_text.cpp
         src/platform/win32_dialogs.cpp
         src/platform/win32_http.cpp
+        src/platform/win32_install.cpp
         src/platform/win32_window_host.cpp
         assets/epsydo.rc
     )
@@ -195,7 +196,6 @@ add_executable(epsydo
     src/media/image_io.cpp
     src/media/image_prefetcher.cpp
     src/explorer/image_view_controller.cpp
-    src/core/install.cpp
     src/core/item_selection.cpp
     src/core/libarchive_file.cpp
     src/core/logging.cpp
@@ -306,7 +306,7 @@ if(WIN32)
 endif()
 
 # Data-safety tests. Not part of the normal build; run them with `./build.sh --test`.
-# tests/data_safety_tests.cpp includes src/core/install.cpp itself, so that file is not listed here.
+# tests/data_safety_tests.cpp includes src/platform/win32_install.cpp itself, so that file is not listed here.
 add_executable(epsydo_tests EXCLUDE_FROM_ALL
     tests/data_safety_tests.cpp
     src/core/compressed_file.cpp

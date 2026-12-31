@@ -1,5 +1,5 @@
 #include "core/folder_watcher.hpp"
-#include "media/image_io.hpp"
+#include "core/file_utils.hpp"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -36,7 +36,7 @@ bool isInternalTempFilename(const std::wstring_view filename) {
 
 std::string normalizeDirKey(const std::filesystem::path& path) {
     if (path.empty()) return {};
-    std::string utf8 = utf8FromPath(resolveFullPath(path).lexically_normal());
+    std::string utf8 = file_utils::utf8FromPath(file_utils::resolveFullPath(path).lexically_normal());
 #ifdef _WIN32
     std::replace(utf8.begin(), utf8.end(), '/', '\\');
     while (utf8.size() > 3 && utf8.back() == '\\') utf8.pop_back();
@@ -76,7 +76,7 @@ void FolderWatcher::watch(const std::filesystem::path& dirPath) {
         stop();
         return;
     }
-    const std::filesystem::path resolved = resolveFullPath(dirPath);
+    const std::filesystem::path resolved = file_utils::resolveFullPath(dirPath);
     {
         const std::lock_guard<std::mutex> lock(impl_->mutex_);
         if (!impl_->watchedDir_.empty() && normalizeDirKey(impl_->watchedDir_) == normalizeDirKey(resolved) &&

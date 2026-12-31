@@ -26,6 +26,16 @@ struct QuadVertex {
     float u, v;
 };
 
+inline uint32_t mipLevelsFor(const int width, const int height) {
+    uint32_t levels = 1;
+    int extent = std::max(width, height);
+    while (extent > 1) {
+        extent >>= 1;
+        levels++;
+    }
+    return levels;
+}
+
 inline void configureQuadVertex(filament::VertexBuffer::Builder& b) {
     b.attribute(filament::VertexAttribute::POSITION, 0, filament::VertexBuffer::AttributeType::FLOAT3,
             offsetof(QuadVertex, x), sizeof(QuadVertex))

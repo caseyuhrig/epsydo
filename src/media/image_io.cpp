@@ -573,27 +573,10 @@ void LoadedImage::release() {
     }
 }
 
-std::filesystem::path pathFromUtf8(const std::string& utf8) {
-    return std::filesystem::path(
-            std::u8string_view(reinterpret_cast<const char8_t*>(utf8.data()), utf8.size()));
-}
-
-std::string utf8FromPath(const std::filesystem::path& path) {
-    return file_utils::utf8FromPath(path);
-}
-
-std::filesystem::path resolveFullPath(const std::filesystem::path& filePath) {
-    return file_utils::resolveFullPath(filePath);
-}
-
-std::filesystem::path resolveFullPathKeepLink(const std::filesystem::path& filePath) {
-    return file_utils::resolveFullPathKeepLink(filePath);
-}
-
 LoadedImage decodeImageFile(const std::filesystem::path& filePath, const bool decodeAnimation) {
     LoadedImage result;
     try {
-    const std::string displayPath = utf8FromPath(filePath);
+    const std::string displayPath = file_utils::utf8FromPath(filePath);
     if (filePath.empty()) {
         result.error = "Invalid file path";
         return result;
@@ -863,14 +846,6 @@ std::optional<std::string> inflateZlibBytes(const uint8_t* data, const size_t si
     std::string result(inflated, static_cast<size_t>(outLen));
     stbi_image_free(inflated);
     return result;
-}
-
-bool isSupportedVideoExtension(const std::filesystem::path& p) {
-    return file_utils::isVideoPath(p);
-}
-
-bool isSupportedAudioExtension(const std::filesystem::path& p) {
-    return file_utils::isAudioPath(p);
 }
 
 PerceptualHash computePerceptualDHash(const uint8_t* rgba, const int width, const int height) {

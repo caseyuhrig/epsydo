@@ -9,7 +9,7 @@
 #include "core/install.hpp"
 #include "core/logging.hpp"
 #include "core/settings.hpp"
-#include "explorer/app_types.hpp"
+#include "explorer/explorer_types.hpp"
 #include "explorer/explorer_app.hpp"
 #include "explorer/explorer_window.hpp"
 #include "media/image_io.hpp"

@@ -13,6 +13,19 @@
 #include <utility>
 #include <vector>
 
+namespace {
+
+bool copyImageToClipboard(GLFWwindow* window, const std::filesystem::path& filePath) {
+    LoadedImage image = decodeImageFile(filePath);
+    if (image.pixels == nullptr || image.width <= 0 || image.height <= 0) {
+        log(image.error);
+        return false;
+    }
+    return platform::copyRgbaImageToClipboard(window, image.pixels, image.width, image.height);
+}
+
+}  // namespace
+
 // =============================================================================
 // Command queue, shared view shortcuts, Explorer UI actions & context menu
 // =============================================================================

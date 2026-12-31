@@ -7,6 +7,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <fstream>
 #include <iterator>
 #include <thread>
@@ -67,9 +68,39 @@ bool isTextLowerExt(const std::string_view ext) {
 
 }  // namespace
 
+std::filesystem::path pathFromUtf8(const std::string_view utf8) {
+    return std::filesystem::path(
+            std::u8string_view(reinterpret_cast<const char8_t*>(utf8.data()), utf8.size()));
+}
+
 std::string utf8FromPath(const std::filesystem::path& p) {
     const std::u8string u8 = p.u8string();
     return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
+}
+
+std::filesystem::path stripTrailingSeparators(const std::filesystem::path& input) {
+    std::string raw = utf8FromPath(input);
+    while (raw.size() > 1 && (raw.back() == '\\' || raw.back() == '/')) {
+        // Keep drive roots like "C:\" intact.
+        if (raw.size() == 3 && raw[1] == ':') break;
+        raw.pop_back();
+    }
+    return pathFromUtf8(raw);
+}
+
+std::string formatBytes(const uint64_t bytes) {
+    char buf[64];
+    const double b = static_cast<double>(bytes);
+    if (bytes >= 1024ull * 1024ull * 1024ull) {
+        std::snprintf(buf, sizeof buf, "%.2f GB", b / (1024.0 * 1024.0 * 1024.0));
+    } else if (bytes >= 1024ull * 1024ull) {
+        std::snprintf(buf, sizeof buf, "%.2f MB", b / (1024.0 * 1024.0));
+    } else if (bytes >= 1024ull) {
+        std::snprintf(buf, sizeof buf, "%.1f KB", b / 1024.0);
+    } else {
+        std::snprintf(buf, sizeof buf, "%llu bytes", static_cast<unsigned long long>(bytes));
+    }
+    return buf;
 }
 
 std::string asciiLower(const std::string_view s) {

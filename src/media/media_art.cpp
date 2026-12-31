@@ -703,7 +703,7 @@ std::filesystem::path findFirstExistingWithExts(
     for (const std::string& stem : stems) {
         if (stem.empty()) continue;
         for (const char* ext : kExts) {
-            const std::filesystem::path cand = dir / pathFromUtf8(stem + ext);
+            const std::filesystem::path cand = dir / file_utils::pathFromUtf8(stem + ext);
             std::error_code ec;
             if (std::filesystem::is_regular_file(cand, ec) && !ec) {
                 return cand;
@@ -719,12 +719,12 @@ int64_t nowEpochSeconds() {
 }
 
 std::filesystem::path indexFilePathForKey(const std::string& cacheKey) {
-    return mediaCacheRootDir() / "index" / pathFromUtf8(hexHash64(cacheKey) + ".json");
+    return mediaCacheRootDir() / "index" / file_utils::pathFromUtf8(hexHash64(cacheKey) + ".json");
 }
 
 std::filesystem::path assetDirFor(
         const std::string& provider, const std::string& mediaType, const std::string& mediaId) {
-    return mediaCacheRootDir() / pathFromUtf8(provider) / pathFromUtf8(mediaType + "-" + mediaId);
+    return mediaCacheRootDir() / file_utils::pathFromUtf8(provider) / file_utils::pathFromUtf8(mediaType + "-" + mediaId);
 }
 
 std::string episodeStillFilename(const int season, const int episode) {
@@ -832,7 +832,7 @@ bool tryLoadCachedAssetForEntry(
     };
 
     if (query.kind == MediaQueryKind::TvEpisode && query.season.has_value() && query.episode.has_value()) {
-        const std::filesystem::path epPath = dir / pathFromUtf8(episodeStillFilename(*query.season, *query.episode));
+        const std::filesystem::path epPath = dir / file_utils::pathFromUtf8(episodeStillFilename(*query.season, *query.episode));
         std::error_code epEc;
         if (std::filesystem::is_regular_file(epPath, epEc) && !epEc) {
             return loadSceneWithOptionalCornerPoster(epPath);
@@ -1540,7 +1540,7 @@ platform::RgbaBitmap tryLoadCachedMediaArtForFolderPreview(
         if (tryPng(dir / "poster.png")) return out;
     }
     if (query.kind == MediaQueryKind::TvEpisode && query.season.has_value() && query.episode.has_value()) {
-        if (tryPng(dir / pathFromUtf8(episodeStillFilename(*query.season, *query.episode)))) {
+        if (tryPng(dir / file_utils::pathFromUtf8(episodeStillFilename(*query.season, *query.episode)))) {
             return out;
         }
     }

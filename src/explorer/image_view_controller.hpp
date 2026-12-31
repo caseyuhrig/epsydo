@@ -1,13 +1,57 @@
 #pragma once
 
-#include "explorer/app_types.hpp"
+#include "explorer/explorer_types.hpp"
 #include "media/image_io.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <string>
 #include <unordered_set>
 
 struct ExplorerWindow;
+
+enum class ViewSizeMode {
+    Fit80,       // Scale up or down maintaining aspect ratio to fill 80% of monitor (default)
+    Fullscreen,  // Monitor-sized borderless fullscreen'ish mode with transparent margins
+    Actual,      // Normal 1:1 pixel size (clamped to monitor if larger)
+};
+
+// Sizes the image window according to ViewSizeMode:
+//   Fit80  - scales up or down preserving aspect ratio to fill 80% of the monitor
+//   Actual - 1:1 native pixel size (scaled down only if larger than the monitor)
+inline WindowRect windowRectForImage(
+        const int contentWidth, const int contentHeight,
+        const MonitorBounds& monitor, const ViewSizeMode mode) {
+    const int safeW = std::max(1, contentWidth);
+    const int safeH = std::max(1, contentHeight);
+    int targetWidth = safeW;
+    int targetHeight = safeH;
+
+    if (mode == ViewSizeMode::Fit80) {
+        const double maxWidth = monitor.width * MAX_FIT_SCREEN_FRACTION;
+        const double maxHeight = monitor.height * MAX_FIT_SCREEN_FRACTION;
+        const double scale = std::min(maxWidth / safeW, maxHeight / safeH);
+        targetWidth = static_cast<int>(std::lround(safeW * scale));
+        targetHeight = static_cast<int>(std::lround(safeH * scale));
+    } else if (safeW > monitor.width || safeH > monitor.height) {
+        const double scale = std::min(
+                static_cast<double>(monitor.width) / safeW,
+                static_cast<double>(monitor.height) / safeH);
+        targetWidth = static_cast<int>(std::lround(safeW * scale));
+        targetHeight = static_cast<int>(std::lround(safeH * scale));
+    }
+
+    targetWidth = std::max(MIN_WINDOW_SIZE, targetWidth);
+    targetHeight = std::max(MIN_WINDOW_SIZE, targetHeight);
+
+    WindowRect rect;
+    rect.width = targetWidth;
+    rect.height = targetHeight;
+    rect.x = monitor.x + (monitor.width - rect.width) / 2;
+    rect.y = monitor.y + (monitor.height - rect.height) / 2;
+    return rect;
+}
 
 // Handles Image View presentation: loading, viewport transforms (zoom/pan/rotate/flip),
 // slideshow, animation playback, HUD overlay, black-background & view-size modes,

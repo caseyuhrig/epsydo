@@ -24,7 +24,7 @@
 #include "../src/ui/ui_input_router.hpp"
 
 // Included as source to reach the PATH functions, which are private to this file.
-#include "../src/core/install.cpp"
+#include "../src/platform/win32_install.cpp"
 
 // Lightweight stubs so epsydo_tests can link src/media_art.cpp without FFmpeg or ThumbGenerator.
 namespace {

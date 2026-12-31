@@ -1,6 +1,7 @@
 #pragma once
 
-#include "explorer/app_types.hpp"
+#include "explorer/explorer_types.hpp"
+#include "explorer/thumb_grid_types.hpp"
 
 #include <cstddef>
 #include <cstdint>

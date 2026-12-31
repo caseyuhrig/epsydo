@@ -1,6 +1,5 @@
 #include "core/favorites.hpp"
 #include "core/file_utils.hpp"
-#include "media/image_io.hpp"
 #include "core/logging.hpp"
 #include "platform/platform.hpp"
 
@@ -13,7 +12,7 @@ std::filesystem::path FavoritesStore::filePath() {
 
 std::string FavoritesStore::normalizeKey(const std::filesystem::path& path) {
     if (path.empty()) return {};
-    const std::filesystem::path normalized = resolveFullPath(path).lexically_normal();
+    const std::filesystem::path normalized = file_utils::resolveFullPath(path).lexically_normal();
     std::string utf8 = file_utils::utf8FromPath(normalized);
 #ifdef _WIN32
     std::replace(utf8.begin(), utf8.end(), '/', '\\');
@@ -49,7 +48,7 @@ void FavoritesStore::load() {
         }
         if (line.empty()) continue;
 
-        const std::filesystem::path itemPath = pathFromUtf8(line);
+        const std::filesystem::path itemPath = file_utils::pathFromUtf8(line);
         const std::string key = normalizeKey(itemPath);
         if (key.empty() || lookup_.find(key) != lookup_.end()) continue;
         lookup_.insert(key);
@@ -106,7 +105,7 @@ std::optional<bool> FavoritesStore::toggle(const std::filesystem::path& path) {
     reloadIfChanged();
     if (loadFailed_ || path.empty()) return std::nullopt;
 
-    const std::filesystem::path resolved = resolveFullPath(path);
+    const std::filesystem::path resolved = file_utils::resolveFullPath(path);
     const std::string key = normalizeKey(resolved);
     if (key.empty()) return std::nullopt;
 
@@ -177,7 +176,7 @@ bool FavoritesStore::rename(const std::filesystem::path& oldPath, const std::fil
     const auto it = lookup_.find(oldKey);
     if (it == lookup_.end()) return false;
 
-    const std::filesystem::path resolvedNew = resolveFullPath(newPath);
+    const std::filesystem::path resolvedNew = file_utils::resolveFullPath(newPath);
     const std::string newKey = normalizeKey(resolvedNew);
     const bool duplicateTarget = !newKey.empty() && newKey != oldKey && lookup_.count(newKey) > 0;
     lookup_.erase(it);
@@ -214,8 +213,8 @@ size_t FavoritesStore::renameDirectory(
         return std::filesystem::path(std::move(s));
     };
 
-    const std::filesystem::path resolvedOld = stripTrail(resolveFullPath(oldDir));
-    const std::filesystem::path resolvedNew = stripTrail(resolveFullPath(newDir));
+    const std::filesystem::path resolvedOld = stripTrail(file_utils::resolveFullPath(oldDir));
+    const std::filesystem::path resolvedNew = stripTrail(file_utils::resolveFullPath(newDir));
     const std::string oldKey = normalizeKey(resolvedOld);
     const std::string newKey = normalizeKey(resolvedNew);
     if (oldKey.empty() || newKey.empty() || oldKey == newKey) return 0;

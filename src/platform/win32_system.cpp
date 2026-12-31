@@ -1,6 +1,5 @@
 #include "platform/platform.hpp"
 #include "core/file_utils.hpp"
-#include "media/image_io.hpp"
 
 #include <GLFW/glfw3.h>
 #define GLFW_EXPOSE_NATIVE_WIN32
@@ -104,7 +103,7 @@ void setHasInheritedStderr(const bool inherited) {
 std::filesystem::path fastFullPath(const std::filesystem::path& p) {
     if (p.empty()) return {};
     if (p.is_absolute()) return p.lexically_normal();
-    return resolveFullPath(p);
+    return file_utils::resolveFullPath(p);
 }
 
 HWND hwndOf(GLFWwindow* window) {
@@ -611,7 +610,7 @@ int caseInsensitiveCompare(const std::string& a, const std::string& b) {
 
 void revealInFileManager(const std::filesystem::path& filePath) {
     if (filePath.empty()) return;
-    std::filesystem::path full = resolveFullPath(filePath);
+    std::filesystem::path full = file_utils::resolveFullPath(filePath);
     full.make_preferred();
     const std::wstring widePath = full.wstring();
 
@@ -629,7 +628,7 @@ void revealInFileManager(const std::filesystem::path& filePath) {
 
 bool openFileWithDefaultApp(const std::filesystem::path& filePath) {
     if (filePath.empty()) return false;
-    const std::filesystem::path full = resolveFullPath(filePath);
+    const std::filesystem::path full = file_utils::resolveFullPath(filePath);
     SHELLEXECUTEINFOW sei{};
     sei.cbSize = sizeof(sei);
     sei.fMask = SEE_MASK_FLAG_NO_UI;
@@ -658,7 +657,7 @@ ShellShortcutInfo resolveShellShortcut(const std::filesystem::path& filePath) {
         return info;
     }
 
-    const std::filesystem::path fullLnk = resolveFullPath(filePath);
+    const std::filesystem::path fullLnk = file_utils::resolveFullPath(filePath);
     if (FAILED(persistFile->Load(fullLnk.c_str(), STGM_READ))) {
         return info;
     }
@@ -705,7 +704,7 @@ ShellShortcutInfo resolveShellShortcut(const std::filesystem::path& filePath) {
             resolvedWide.pop_back();
         }
         info.hasTargetPath = true;
-        info.targetPath = resolveFullPath(std::filesystem::path(resolvedWide));
+        info.targetPath = file_utils::resolveFullPath(std::filesystem::path(resolvedWide));
         std::error_code ec;
         info.targetExists = std::filesystem::exists(info.targetPath, ec) && !ec;
         if (info.targetExists) {

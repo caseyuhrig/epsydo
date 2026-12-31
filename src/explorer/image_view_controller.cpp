@@ -151,7 +151,11 @@ void ImageViewController::advanceSlideshowIfDue() {
 
 void ImageViewController::advanceAnimationIfDue() {
     if (win_.thumbnailMode || win_.showingEmptyMessage) return;
-    if (win_.animPlayer.advanceIfDue(win_.engine, win_.imageTexture)) {
+    if (const AnimationFrame* frame = win_.animPlayer.advanceIfDue();
+        frame != nullptr && win_.engine != nullptr && win_.imageTexture != nullptr) {
+        win_.imageTexture->setImage(*win_.engine, 0,
+                pixelBufferFromVector(std::vector<uint8_t>(frame->rgba),
+                        filament::Texture::Format::RGBA, filament::Texture::Type::UBYTE));
         win_.needsRender = true;
     }
 }
@@ -163,7 +167,11 @@ void ImageViewController::toggleAnimPause() {
 
 void ImageViewController::stepAnimationFrame(const int delta) {
     if (delta == 0 || win_.thumbnailMode || win_.showingEmptyMessage) return;
-    if (win_.animPlayer.stepFrame(delta, win_.engine, win_.imageTexture)) {
+    if (const AnimationFrame* frame = win_.animPlayer.stepFrame(delta);
+        frame != nullptr && win_.engine != nullptr && win_.imageTexture != nullptr) {
+        win_.imageTexture->setImage(*win_.engine, 0,
+                pixelBufferFromVector(std::vector<uint8_t>(frame->rgba),
+                        filament::Texture::Format::RGBA, filament::Texture::Type::UBYTE));
         win_.needsRender = true;
     }
 }
@@ -764,6 +772,35 @@ void ImageViewController::navigateFolder(const int delta) {
         stepDelta = direction;
     }
 }
+
+namespace {
+
+std::vector<uint8_t> renderEmptyFolderCardRgba(const int width, const int height) {
+    std::vector<uint8_t> rgba(static_cast<size_t>(width) * static_cast<size_t>(height) * 4u, 255);
+    for (int y = 0; y < height; y++) {
+        const bool isBorderY = (y == 0 || y == height - 1);
+        for (int x = 0; x < width; x++) {
+            const bool isBorder = isBorderY || x == 0 || x == width - 1;
+            const size_t o = (static_cast<size_t>(y) * static_cast<size_t>(width) + static_cast<size_t>(x)) * 4u;
+            rgba[o + 0] = isBorder ? 52 : 20;
+            rgba[o + 1] = isBorder ? 54 : 20;
+            rgba[o + 2] = isBorder ? 60 : 22;
+            rgba[o + 3] = 255;
+        }
+    }
+    platform::drawCenteredTextOnRgba(
+            rgba.data(), width, height,
+            24, height / 2 - 36, width - 24, height / 2 + 2,
+            "No images in this folder", 26, true, 236, 239, 244, false);
+    platform::drawCenteredTextOnRgba(
+            rgba.data(), width, height,
+            24, height / 2 + 8, width - 24, height / 2 + 40,
+            "Drop an image or folder, press Backspace to go up, or Q to close",
+            15, false, 152, 158, 168, false);
+    return rgba;
+}
+
+}  // namespace
 
 void ImageViewController::showEmptyFolderMessage() {
     win_.thumbCache.clearPending();

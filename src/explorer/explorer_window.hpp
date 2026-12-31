@@ -1,7 +1,8 @@
 #pragma once
 
 #include "media/animation_player.hpp"
-#include "explorer/app_types.hpp"
+#include "explorer/explorer_types.hpp"
+#include "explorer/thumb_grid_types.hpp"
 #include "explorer/batch_ops_controller.hpp"
 #include "explorer/command_router.hpp"
 #include "explorer/explorer_context_menu.hpp"
@@ -441,10 +442,3 @@ struct ExplorerWindow : public UiWindow {
 
 // Registers all GLFW input/window callbacks for a ExplorerWindow window slot (src/explorer_input.cpp).
 void attachViewerGlfwCallbacks(GLFWwindow* window);
-
-inline void showUserMessage(const std::string& message, const bool isError) {
-    const bool wroteConsole = platform::writeConsole(message);
-    if (!wroteConsole) {
-        platform::showMessageDialog(nullptr, "epsydo", message, isError);
-    }
-}

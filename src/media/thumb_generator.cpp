@@ -1228,7 +1228,7 @@ std::filesystem::path ThumbGenerator::cachePathFor(const std::filesystem::path& 
     // Avoid expensive Windows weakly_canonical() kernel calls when sourcePath is already absolute.
     const std::filesystem::path full = sourcePath.is_absolute()
             ? sourcePath.lexically_normal()
-            : resolveFullPath(sourcePath);
+            : file_utils::resolveFullPath(sourcePath);
     std::filesystem::path out = platform::epsydoHomeDir() / "thumbs";
 
     const std::filesystem::path parent = full.parent_path();
@@ -1237,7 +1237,7 @@ std::filesystem::path ThumbGenerator::cachePathFor(const std::filesystem::path& 
         if (utf8.empty() || utf8 == "/" || utf8 == "\\" || utf8 == ".") continue;
         std::string clean = sanitizeComponentUtf8(std::move(utf8));
         if (!clean.empty()) {
-            out /= pathFromUtf8(clean);
+            out /= file_utils::pathFromUtf8(clean);
         }
     }
 
@@ -1249,7 +1249,7 @@ std::filesystem::path ThumbGenerator::cachePathFor(const std::filesystem::path& 
     } else if (file_utils::isAudioPath(sourcePath)) {
         suffix = ".sine2sa4.png";
     }
-    out /= pathFromUtf8(filename + suffix);
+    out /= file_utils::pathFromUtf8(filename + suffix);
     return out;
 }
 

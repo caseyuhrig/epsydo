@@ -1,5 +1,7 @@
 # PLAN-GUI-1: Core Vulkan GUI Toolkit & `explorer_ui` Decomposition
 
+> **Status: Completed.** All phases below have been implemented, `src/explorer/explorer_ui.{hpp,cpp}` and `src/explorer/shared_runtime.{hpp,cpp}` have been retired, and `ExplorerWindow` now inherits `UiWindow` with a `DockLayout` control tree and `UiRuntime`.
+
 This plan captures the next architectural phase for `src/ui/` and `src/explorer/` following the initial layer split (`src/{core,media,ui,explorer,platform}/`), `Theme` rename, `IUiWindowHost` decoupling, breadcrumb/tab models, and `LayoutManager` / `ExplicitLayout` introduction.
 
 See also: [`docs/ui.md`](ui.md) for the broader unified Vulkan UI vision and [`docs/architecture.md`](architecture.md) for the current source layout.

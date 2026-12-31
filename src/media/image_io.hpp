@@ -74,12 +74,6 @@ struct LoadedImage {
     void release();
 };
 
-// Path conversion helpers (all but pathFromUtf8 forward to file_utils).
-std::filesystem::path pathFromUtf8(const std::string& utf8);
-std::string utf8FromPath(const std::filesystem::path& path);
-std::filesystem::path resolveFullPath(const std::filesystem::path& filePath);
-std::filesystem::path resolveFullPathKeepLink(const std::filesystem::path& filePath);
-
 // Decodes any supported image file (stb_image formats + WebP, with EXIF auto-orientation)
 // into tightly packed 4-channel RGBA8 pixels. When decodeAnimation is true, also decodes
 // all frames of animated GIF/WebP files into result.animation.
@@ -104,10 +98,6 @@ bool writePngFileAtomic(
 
 // Reads the embedded `epsydo_stamp` PNG tEXt chunk from the header of a cached thumbnail PNG.
 file_utils::FileStamp readPngFileStamp(const std::filesystem::path& pngPath);
-
-// Shared video & audio extension classifiers (forwarding to file_utils).
-bool isSupportedVideoExtension(const std::filesystem::path& filePath);
-bool isSupportedAudioExtension(const std::filesystem::path& filePath);
 
 // Dual 128-bit perceptual difference hash (horizontal + vertical dHash) for visual similarity / near-duplicates.
 struct PerceptualHash {

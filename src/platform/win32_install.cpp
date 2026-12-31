@@ -1,7 +1,6 @@
 #include "core/install.hpp"
 
 #include "core/file_utils.hpp"
-#include "media/image_io.hpp"
 #include "platform/platform.hpp"
 
 #ifdef _WIN32
@@ -22,6 +21,9 @@
 #include <vector>
 
 namespace {
+
+using file_utils::resolveFullPath;
+using file_utils::utf8FromPath;
 
 constexpr wchar_t PROG_ID[] = L"epsydo.Image";
 constexpr wchar_t APP_KEY_NAME[] = L"epsydo";

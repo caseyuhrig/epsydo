@@ -618,7 +618,7 @@ void NavigationController::scheduleMediaArtForCurrentFolder() {
     std::vector<media_art::MediaArtJobItem> items;
     items.reserve(win_.thumbFiles.size());
     for (size_t i = 0; i < win_.thumbFiles.size(); i++) {
-        if (win_.isThumbDirectory(i) || !isSupportedVideoExtension(win_.thumbFiles[i])) continue;
+        if (win_.isThumbDirectory(i) || !file_utils::isVideoPath(win_.thumbFiles[i])) continue;
         // Skip items that already have media art loaded for this folder generation.
         if (const auto it = win_.thumbFileToSlot.find(i); it != win_.thumbFileToSlot.end()) {
             const ThumbGpuSlot& gs = win_.thumbGpuSlots[it->second];
@@ -652,7 +652,7 @@ void NavigationController::setOnlineMediaArt(const bool enabled) {
     }
 
     for (size_t i = 0; i < win_.thumbFiles.size(); i++) {
-        if (win_.isThumbDirectory(i) || !isSupportedVideoExtension(win_.thumbFiles[i])) continue;
+        if (win_.isThumbDirectory(i) || !file_utils::isVideoPath(win_.thumbFiles[i])) continue;
         if (const auto it = win_.thumbFileToSlot.find(i); it != win_.thumbFileToSlot.end()) {
             const uint32_t slotIdx = it->second;
             win_.thumbGpuSlots[slotIdx].occupied = false;
@@ -693,7 +693,7 @@ void NavigationController::setUseMoviePosters(const bool enabled) {
     // Evict video slots so they cleanly switch between widescreen cards and vertical
     // movie posters while keeping folders, images, PDFs, and audio resident in VRAM.
     for (size_t i = 0; i < win_.thumbFiles.size(); i++) {
-        if (win_.isThumbDirectory(i) || !isSupportedVideoExtension(win_.thumbFiles[i])) continue;
+        if (win_.isThumbDirectory(i) || !file_utils::isVideoPath(win_.thumbFiles[i])) continue;
         if (const auto it = win_.thumbFileToSlot.find(i); it != win_.thumbFileToSlot.end()) {
             const uint32_t slotIdx = it->second;
             win_.thumbGpuSlots[slotIdx].occupied = false;

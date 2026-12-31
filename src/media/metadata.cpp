@@ -1002,7 +1002,7 @@ std::string formatImageMetadataReport(
         return "No image selected.";
     }
 
-    const std::filesystem::path full = resolveFullPath(filePath);
+    const std::filesystem::path full = file_utils::resolveFullPath(filePath);
     ParsedMetadata parsed;
 
     int width = knownWidth;
@@ -1037,8 +1037,8 @@ std::string formatImageMetadataReport(
     }
 
     EntryList fileEntries;
-    fileEntries.push_back({"Name", utf8FromPath(full.filename())});
-    fileEntries.push_back({"Path", utf8FromPath(full)});
+    fileEntries.push_back({"Name", file_utils::utf8FromPath(full.filename())});
+    fileEntries.push_back({"Path", file_utils::utf8FromPath(full)});
     if (width > 0 && height > 0) {
         const double mp = (static_cast<double>(width) * static_cast<double>(height)) / 1e6;
         const int g = std::gcd(width, height);
@@ -1064,7 +1064,7 @@ std::string formatImageMetadataReport(
     if (!parsed.formatDetails.empty()) {
         fileEntries.push_back({"Format", parsed.formatDetails});
     } else if (full.has_extension()) {
-        std::string ext = utf8FromPath(full.extension());
+        std::string ext = file_utils::utf8FromPath(full.extension());
         if (!ext.empty() && ext[0] == '.') ext.erase(0, 1);
         for (char& ch : ext) {
             if (ch >= 'a' && ch <= 'z') ch = static_cast<char>(ch - ('a' - 'A'));

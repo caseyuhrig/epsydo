@@ -1,6 +1,5 @@
 #include "platform/platform.hpp"
 #include "core/file_utils.hpp"
-#include "media/image_io.hpp"
 #include "platform/win32_internal.hpp"
 #include "platform/win32_raii.hpp"
 
@@ -157,9 +156,9 @@ struct DeleteBatch {
         if (!callbacks.onItemFinished) return;
         std::string error;
         if (outcome == DeleteOutcome::NoRecycleBin) {
-            error = "Not deleted, because the Recycle Bin is not available for: " + utf8FromPath(resolvedPaths[idx]);
+            error = "Not deleted, because the Recycle Bin is not available for: " + file_utils::utf8FromPath(resolvedPaths[idx]);
         } else if (outcome == DeleteOutcome::Failed) {
-            error = "Could not delete: " + utf8FromPath(resolvedPaths[idx]);
+            error = "Could not delete: " + file_utils::utf8FromPath(resolvedPaths[idx]);
         }
         callbacks.onItemFinished(idx, originalPaths[idx], outcome, error);
     }
@@ -524,7 +523,7 @@ MoveFileOutcome moveFilePreservingTimestamps(
     std::error_code ec;
     const bool exists = std::filesystem::exists(src, ec);
     if (ec) {
-        errorOut = "Could not access " + utf8FromPath(src) + ": " + ec.message();
+        errorOut = "Could not access " + file_utils::utf8FromPath(src) + ": " + ec.message();
         return MoveFileOutcome::Failed;
     }
     if (!exists) {
@@ -570,7 +569,7 @@ MoveFileOutcome moveFilePreservingTimestamps(
              progress->cancelRequested->load(std::memory_order_relaxed))) {
             return MoveFileOutcome::Cancelled;
         }
-        errorOut = "MoveFileWithProgressW failed (" + std::to_string(err) + ") for " + utf8FromPath(src);
+        errorOut = "MoveFileWithProgressW failed (" + std::to_string(err) + ") for " + file_utils::utf8FromPath(src);
         return MoveFileOutcome::Failed;
     }
 
@@ -612,7 +611,7 @@ void deleteFiles(
             batch.report(i, DeleteOutcome::Failed);
             continue;
         }
-        batch.resolvedPaths[i] = resolveFullPathKeepLink(filePaths[i]);
+        batch.resolvedPaths[i] = file_utils::resolveFullPathKeepLink(filePaths[i]);
         if (!file_utils::pathEntryExists(batch.resolvedPaths[i])) {
             batch.report(i, DeleteOutcome::Deleted);
             continue;

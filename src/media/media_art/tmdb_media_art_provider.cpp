@@ -204,7 +204,7 @@ bool TmdbMediaArtProvider::fetchAndCache(
     if (mode == MediaArtMode::LandscapeCard &&
         query.kind == MediaQueryKind::TvEpisode &&
         query.season.has_value() && query.episode.has_value()) {
-        const std::filesystem::path epPath = dir / pathFromUtf8(episodeStillFilename(*query.season, *query.episode));
+        const std::filesystem::path epPath = dir / file_utils::pathFromUtf8(episodeStillFilename(*query.season, *query.episode));
         platform::RgbaBitmap stillBmp;
         if (!tryLoadCachedPng(epPath, stillBmp, ThumbGenerator::MAX_THUMB_DIM)) {
             const std::string epUrl = "/tv/" + mediaId + "/season/" + std::to_string(*query.season) +

@@ -2,7 +2,8 @@
 
 #include "core/folder_index.hpp"
 #include "core/settings.hpp"
-#include "explorer/app_types.hpp"
+#include "explorer/explorer_types.hpp"
+#include "explorer/image_view_controller.hpp"
 #include "explorer/shell_nav_store.hpp"
 #include "media/image_io.hpp"
 #include "media/media_art.hpp"
