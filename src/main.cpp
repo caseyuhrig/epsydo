@@ -377,7 +377,7 @@ std::unique_ptr<ExplorerWindow> createWindowApp(
     app.thumbCache.setOnlineMediaArt(app.onlineMediaArt);
     app.navPaneWidthDip = std::clamp(savedSettings.navPaneWidthDip, 140, 520);
     app.launchedIntoExplorer = launchedIntoExplorer;
-    app.explorerTheme = Theme::fromSystem();
+    app.theme = Theme::fromSystem();
 
     platform::WindowHostCallbacks hostCallbacks;
     hostCallbacks.isMonitorBackdropActive = [&app]() { return app.useMonitorBackdropWindow(); };
@@ -575,7 +575,7 @@ void spawnTornOffWindow(SharedRuntime& shared, PendingTearOff&& req) {
         w.thumbCache.setOnlineMediaArt(w.onlineMediaArt);
         w.folderIndex.setSortOrder(req.sortOrder, std::nullopt, req.sortAscending);
         if (src != nullptr) {
-            w.explorerTheme = src->explorerTheme;
+            w.theme = src->theme;
         }
         int curW = 0, curH = 0;
         w.windowHost.getClientSize(w.activeSlot, curW, curH);
@@ -870,7 +870,7 @@ void spawnExplorerWindow(SharedRuntime& shared, PendingNewExplorerWindow&& req) 
         ExplorerWindow& w = *winPtr;
         w.nav.applyFolderSettings(cleanDir);
         if (src != nullptr) {
-            w.explorerTheme = src->explorerTheme;
+            w.theme = src->theme;
         }
         int curW = 0, curH = 0;
         w.windowHost.getClientSize(w.activeSlot, curW, curH);

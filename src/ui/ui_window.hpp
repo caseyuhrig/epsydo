@@ -1,0 +1,54 @@
+#pragma once
+
+#include "platform/platform.hpp"
+#include "ui/layout_manager.hpp"
+#include "ui/theme.hpp"
+#include "ui/ui_control.hpp"
+#include "ui/ui_input_router.hpp"
+#include "ui/ui_overlay_stack.hpp"
+#include "ui/ui_window_frame.hpp"
+#include "ui/ui_window_host.hpp"
+
+#include <memory>
+
+// Reusable base class for themed, borderless Vulkan application windows.
+// Owns the window's Theme, root UiControl (with pluggable LayoutManager),
+// UiOverlayStack (Toast -> Dropdown -> ContextMenu -> Modal), UiInputRouter,
+// and frameless window border helpers.
+class UiWindow : public IUiWindowHost {
+public:
+    UiWindow();
+    ~UiWindow() override = default;
+    UiWindow(const UiWindow&) = delete;
+    UiWindow& operator=(const UiWindow&) = delete;
+    UiWindow(UiWindow&&) = delete;
+    UiWindow& operator=(UiWindow&&) = delete;
+
+    // Reusable window UI infrastructure
+    Theme theme;
+    UiControl rootControl;
+    UiOverlayStack overlays;
+    UiInputRouter inputRouter;
+    bool uiDirty = true;
+
+    // LayoutManager installed on rootControl
+    void setLayoutManager(std::unique_ptr<LayoutManager> lm);
+    LayoutManager* getLayoutManager() const;
+    void performLayout(int fbWidth, int fbHeight);
+
+    // Frameless window border helpers
+    int computeBorderPx(float dpiScale, bool maximized) const;
+    platform::ChromeHit hitTestWindowChrome(
+            int fbWidth, int fbHeight, float dpiScale, bool maximized,
+            float px, float py, bool isCaptionDrag) const;
+
+    // Default IUiWindowHost implementations
+    const Theme& uiTheme() const override { return theme; }
+    void markUiDirty() override {
+        uiDirty = true;
+        onUiDirty();
+    }
+
+protected:
+    virtual void onUiDirty() {}
+};

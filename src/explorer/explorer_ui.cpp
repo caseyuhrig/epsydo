@@ -139,10 +139,8 @@ void ExplorerLayout::computeExplicit(const LayoutContext& ctx) {
     if (!state.chromeVisible) {
         c.tabBar.setVisible(false);
         c.tabBar.layout(makeSubCtx({}));
-        c.breadcrumbBar.setVisible(false);
-        c.breadcrumbBar.layout(makeSubCtx({}));
-        c.searchBox.setVisible(false);
-        c.searchBox.layout(makeSubCtx({}));
+        c.addressBar.setVisible(false);
+        c.addressBar.layout(makeSubCtx({}));
         c.commandToolbar.setVisible(false);
         c.commandToolbar.layout(makeSubCtx({}));
         c.bodySplit.setVisible(false);
@@ -156,7 +154,7 @@ void ExplorerLayout::computeExplicit(const LayoutContext& ctx) {
     }
 
     c.tabBar.setVisible(true);
-    c.breadcrumbBar.setVisible(true);
+    c.addressBar.setVisible(true);
     c.commandToolbar.setVisible(true);
     c.bodySplit.setVisible(true);
     c.statusBar.setVisible(true);
@@ -167,8 +165,8 @@ void ExplorerLayout::computeExplicit(const LayoutContext& ctx) {
     const float statusH = dip(26.0f, r.dpiScale);
 
     const UiRect titleBarRect{b, b, fw - b, b + titleH};
-    r.addressBar = {b, titleBarRect.y1, fw - b, titleBarRect.y1 + addrH};
-    const UiRect commandBarRect{b, r.addressBar.y1 + 1.0f, fw - b, r.addressBar.y1 + 1.0f + cmdH};
+    const UiRect addressBarRect{b, titleBarRect.y1, fw - b, titleBarRect.y1 + addrH};
+    const UiRect commandBarRect{b, addressBarRect.y1 + 1.0f, fw - b, addressBarRect.y1 + 1.0f + cmdH};
     const UiRect statusBarRect{b, std::max(commandBarRect.y1 + 1.0f, fh - b - statusH), fw - b, fh - b};
 
     const float bodyTop = commandBarRect.y1 + 1.0f;
@@ -179,46 +177,10 @@ void ExplorerLayout::computeExplicit(const LayoutContext& ctx) {
     c.tabBar.model = &state.tabs;
     c.tabBar.layout(makeSubCtx(titleBarRect));
 
-    // Address bar: nav buttons + UiBreadcrumbBar + UiSearchBox.
-    const float navBtnSz = dip(34.0f, r.dpiScale);
-    const float navBtnGap = dip(2.0f, r.dpiScale);
-    const float addrCy = (r.addressBar.y0 + r.addressBar.y1) * 0.5f;
-    float ax = r.addressBar.x0 + dip(8.0f, r.dpiScale);
-    auto nextNavBtn = [&]() -> UiRect {
-        UiRect br{ax, addrCy - navBtnSz * 0.5f, ax + navBtnSz, addrCy + navBtnSz * 0.5f};
-        ax = br.x1 + navBtnGap;
-        return br;
-    };
-    r.btnBack = nextNavBtn();
-    r.btnForward = nextNavBtn();
-    r.btnUp = nextNavBtn();
-    r.btnRefresh = nextNavBtn();
-
-    const float pillH = dip(30.0f, r.dpiScale);
-    const float pillPad = dip(10.0f, r.dpiScale);
-    const bool showSearch = (r.addressBar.width() >= dip(580.0f, r.dpiScale));
-    const float searchW = showSearch
-            ? std::clamp(r.addressBar.width() * 0.22f, dip(170.0f, r.dpiScale), dip(260.0f, r.dpiScale))
-            : 0.0f;
-    c.searchBox.setVisible(showSearch);
-    c.searchBox.view.text = state.searchQuery;
-    if (showSearch) {
-        const UiRect searchRect{
-            r.addressBar.x1 - pillPad - searchW, addrCy - pillH * 0.5f,
-            r.addressBar.x1 - pillPad, addrCy + pillH * 0.5f
-        };
-        c.searchBox.layout(makeSubCtx(searchRect));
-    } else {
-        c.searchBox.layout(makeSubCtx({}));
-    }
-
-    const float addrPillRight = showSearch ? (c.searchBox.bounds().x0 - dip(8.0f, r.dpiScale)) : (r.addressBar.x1 - pillPad);
-    const UiRect crumbRect{
-        ax + dip(6.0f, r.dpiScale), addrCy - pillH * 0.5f,
-        std::max(ax + dip(60.0f, r.dpiScale), addrPillRight), addrCy + pillH * 0.5f
-    };
-    c.breadcrumbBar.model = &state.breadcrumbs;
-    c.breadcrumbBar.layout(makeSubCtx(crumbRect));
+    // Address bar control (Back/Forward/Up/Refresh + UiBreadcrumbBar + UiSearchBox).
+    c.addressBar.breadcrumbBar->model = &state.breadcrumbs;
+    c.addressBar.searchBox->view.text = state.searchQuery;
+    c.addressBar.layout(makeSubCtx(addressBarRect));
 
     // Command bar toolbar (dropdown menus live on UiOverlayStack::dropdown).
     c.commandToolbar.specs = buildCommandToolbarSpecs(state);
@@ -272,16 +234,18 @@ ExplorerHitResult hitTestExplorerUi(
         }
     }
 
-    // Address bar.
-    if (r.btnBack.contains(px, py)) return {ExplorerActionId::NavBack, -1, 0};
-    if (r.btnForward.contains(px, py)) return {ExplorerActionId::NavForward, -1, 0};
-    if (r.btnUp.contains(px, py)) return {ExplorerActionId::NavUp, -1, 0};
-    if (r.btnRefresh.contains(px, py)) return {ExplorerActionId::NavRefresh, -1, 0};
-    if (const int crumbIdx = c->breadcrumbBar.hitTestSegment(px, py); crumbIdx >= 0) {
-        return {ExplorerActionId::BreadcrumbClick, crumbIdx, 0};
-    }
-    if (const UiSearchBoxPart sbPart = c->searchBox.hitTestPart(px, py); sbPart != UiSearchBoxPart::None) {
-        return {sbPart == UiSearchBoxPart::Clear ? ExplorerActionId::SearchClear : ExplorerActionId::SearchBoxClick, -1, 0};
+    // Address bar (nav buttons, breadcrumbs, search box).
+    if (const UiAddressBarHit addrHit = c->addressBar.hitTestPart(px, py); addrHit.part != UiAddressBarPart::None) {
+        switch (addrHit.part) {
+            case UiAddressBarPart::Back: return {ExplorerActionId::NavBack, -1, 0};
+            case UiAddressBarPart::Forward: return {ExplorerActionId::NavForward, -1, 0};
+            case UiAddressBarPart::Up: return {ExplorerActionId::NavUp, -1, 0};
+            case UiAddressBarPart::Refresh: return {ExplorerActionId::NavRefresh, -1, 0};
+            case UiAddressBarPart::Breadcrumb: return {ExplorerActionId::BreadcrumbClick, addrHit.breadcrumbIndex, 0};
+            case UiAddressBarPart::SearchClear: return {ExplorerActionId::SearchClear, -1, 0};
+            case UiAddressBarPart::SearchBox: return {ExplorerActionId::SearchBoxClick, -1, 0};
+            case UiAddressBarPart::None: break;
+        }
     }
 
     // Command bar.
@@ -359,14 +323,15 @@ void buildExplorerUiMesh(
     if (state.chromeVisible) {
         // 1. Background bands & 1px dividers (gridRect stays transparent for the GPU thumbnail grid).
         mb.rect(c->tabBar.bounds(), theme.titleBarBg);
-        mb.rect(r.addressBar, theme.activeTabBg);
+        mb.rect(c->addressBar.bounds(), theme.activeTabBg);
         mb.rect(c->commandToolbar.bounds(), theme.commandBarBg);
         if (c->navTree->bounds().valid()) {
             mb.rect(c->navTree->bounds(), theme.navPaneBg);
         }
         mb.rect(c->statusBar.bounds(), theme.statusBarBg);
 
-        mb.rect(r.addressBar.x0, r.addressBar.y1, r.addressBar.x1, r.addressBar.y1 + 1.0f, theme.separator);
+        mb.rect(c->addressBar.bounds().x0, c->addressBar.bounds().y1,
+                c->addressBar.bounds().x1, c->addressBar.bounds().y1 + 1.0f, theme.separator);
         mb.rect(c->commandToolbar.bounds().x0, c->commandToolbar.bounds().y1,
                 c->commandToolbar.bounds().x1, c->commandToolbar.bounds().y1 + 1.0f, theme.separator);
 
@@ -387,30 +352,30 @@ void buildExplorerUiMesh(
         c->tabBar.visual.draggingTabOffsetX = state.draggingTabOffsetX;
         c->tabBar.render(mb, rctx);
 
-        // 3. Address bar (nav buttons, UiBreadcrumbBar, UiSearchBox).
-        drawUiIconButton(mb, font, theme, s, r.btnBack, state.canGoBack,
-                state.hovered.action == ExplorerActionId::NavBack, UiIcon::ArrowLeft);
-        drawUiIconButton(mb, font, theme, s, r.btnForward, state.canGoForward,
-                state.hovered.action == ExplorerActionId::NavForward, UiIcon::ArrowRight);
-        drawUiIconButton(mb, font, theme, s, r.btnUp, state.canGoUp,
-                state.hovered.action == ExplorerActionId::NavUp, UiIcon::ArrowUp);
-        drawUiIconButton(mb, font, theme, s, r.btnRefresh, true,
-                state.hovered.action == ExplorerActionId::NavRefresh, UiIcon::Refresh);
+        // 3. Address bar (UiAddressBar -> nav buttons + child UiBreadcrumbBar & UiSearchBox).
+        c->addressBar.canGoBack = state.canGoBack;
+        c->addressBar.canGoForward = state.canGoForward;
+        c->addressBar.canGoUp = state.canGoUp;
+        c->addressBar.hoveredButton = UiAddressBarPart::None;
+        if (state.hovered.action == ExplorerActionId::NavBack) c->addressBar.hoveredButton = UiAddressBarPart::Back;
+        else if (state.hovered.action == ExplorerActionId::NavForward) c->addressBar.hoveredButton = UiAddressBarPart::Forward;
+        else if (state.hovered.action == ExplorerActionId::NavUp) c->addressBar.hoveredButton = UiAddressBarPart::Up;
+        else if (state.hovered.action == ExplorerActionId::NavRefresh) c->addressBar.hoveredButton = UiAddressBarPart::Refresh;
 
-        c->breadcrumbBar.model = &state.breadcrumbs;
-        c->breadcrumbBar.hoveredSegmentIndex =
+        c->addressBar.breadcrumbBar->model = &state.breadcrumbs;
+        c->addressBar.breadcrumbBar->hoveredSegmentIndex =
                 (state.hovered.action == ExplorerActionId::BreadcrumbClick) ? state.hovered.index : -1;
-        c->breadcrumbBar.render(mb, rctx);
 
-        c->searchBox.view.text = state.searchQuery;
-        c->searchBox.view.placeholder = "Filter " + (state.activeFolderName.empty() ? "folder" : state.activeFolderName) + " (Ctrl+F)";
-        c->searchBox.view.focusedHint = "Type to filter...";
-        c->searchBox.view.focused = state.searchFocused;
-        c->searchBox.view.caretPos = state.searchCaretPos;
-        c->searchBox.view.selAnchor = state.searchSelAnchor;
-        c->searchBox.view.caretVisible = state.searchCaretVisible;
-        c->searchBox.view.clearHovered = (state.hovered.action == ExplorerActionId::SearchClear);
-        c->searchBox.render(mb, rctx);
+        auto& sbView = c->addressBar.searchBox->view;
+        sbView.text = state.searchQuery;
+        sbView.placeholder = "Filter " + (state.activeFolderName.empty() ? "folder" : state.activeFolderName) + " (Ctrl+F)";
+        sbView.focusedHint = "Type to filter...";
+        sbView.focused = state.searchFocused;
+        sbView.caretPos = state.searchCaretPos;
+        sbView.selAnchor = state.searchSelAnchor;
+        sbView.caretVisible = state.searchCaretVisible;
+        sbView.clearHovered = (state.hovered.action == ExplorerActionId::SearchClear);
+        c->addressBar.render(mb, rctx);
 
         // 4. Command bar (UiToolbar).
         c->commandToolbar.hoveredIndex = -1;

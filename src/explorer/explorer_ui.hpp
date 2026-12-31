@@ -4,6 +4,7 @@
 #include "platform/platform.hpp"
 #include "ui/layout_manager.hpp"
 #include "ui/theme.hpp"
+#include "ui/ui_address_bar.hpp"
 #include "ui/ui_breadcrumb_bar.hpp"
 #include "ui/ui_dropdown_menu.hpp"
 #include "ui/ui_font.hpp"
@@ -151,8 +152,7 @@ struct ExplorerControls {
     ExplorerControls& operator=(const ExplorerControls&) = delete;
 
     UiTabBar tabBar;
-    UiBreadcrumbBar breadcrumbBar;
-    UiSearchBox searchBox;
+    UiAddressBar addressBar;
     UiToolbar commandToolbar;
     UiSplitPane bodySplit{UiAxis::Horizontal};
     UiTreeView* navTree = nullptr;
@@ -167,14 +167,7 @@ struct ExplorerRegions {
     float dpiScale = 1.0f;
     int borderPx = 1;
 
-    UiRect addressBar;
     UiRect gridRect;
-
-    UiRect btnBack;
-    UiRect btnForward;
-    UiRect btnUp;
-    UiRect btnRefresh;
-
     ExplorerControls* controls = nullptr;
 };
 

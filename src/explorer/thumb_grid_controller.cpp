@@ -1032,9 +1032,9 @@ void ThumbGridController::rebuildMesh(const int fbWidth, const int fbHeight) {
     };
 
     // Theme-matched content backdrop across the grid pane.
-    const float bgR = win_.explorerTheme.contentBg.rf();
-    const float bgG = win_.explorerTheme.contentBg.gf();
-    const float bgB = win_.explorerTheme.contentBg.bf();
+    const float bgR = win_.theme.contentBg.rf();
+    const float bgG = win_.theme.contentBg.gf();
+    const float bgB = win_.theme.contentBg.bf();
     appendQuad(0.0f, 0.0f, static_cast<float>(m.fbWidth), static_cast<float>(m.fbHeight),
             bgR, bgG, bgB, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, false);
 
@@ -1071,7 +1071,7 @@ void ThumbGridController::rebuildMesh(const int fbWidth, const int fbHeight) {
                 const bool loaded = (slotIt != win_.thumbFileToSlot.end());
                 const bool useVideoPreview = win_.hoverPreview.hasFrameFor(idx);
                 const bool isNonImage = win_.isThumbDirectory(idx) || !FolderIndex::isSupportedImageExtension(win_.thumbFiles[idx]);
-                bool bottomLight = !win_.explorerTheme.darkMode;
+                bool bottomLight = !win_.theme.darkMode;
 
                 if (!loaded && !useVideoPreview) {
                     const float phLayer = static_cast<float>(failed ? THUMB_FAILED_LAYER : THUMB_LOADING_LAYER);
@@ -1087,7 +1087,7 @@ void ThumbGridController::rebuildMesh(const int fbWidth, const int fbHeight) {
                             1.0f, 1.0f, 1.0f,
                             u0, v0, u1, v1,
                             phLayer, 1.0f);
-                    bottomLight = !win_.explorerTheme.darkMode;
+                    bottomLight = !win_.theme.darkMode;
                 }
 
                 if (loaded || useVideoPreview) {
@@ -1106,7 +1106,7 @@ void ThumbGridController::rebuildMesh(const int fbWidth, const int fbHeight) {
                     const int srcH = useVideoPreview ? win_.hoverPreview.frameHeight() : win_.thumbGpuSlots[slotIdx].height;
                     const bool isSlotFullFrame = useVideoPreview ? !win_.hoverPreview.isAudio() : win_.thumbGpuSlots[slotIdx].isFullFrameThumb;
                     const bool slotBottomIsLight = loaded ? win_.thumbGpuSlots[slotIt->second].bottomIsLight : false;
-                    bottomLight = !win_.explorerTheme.darkMode;
+                    bottomLight = !win_.theme.darkMode;
                     if (srcW > 0 && srcH > 0) {
                         const float texW = isPacked ? (static_cast<float>(srcW) * 0.5f) : static_cast<float>(srcW);
                         const float texH = isPacked ? (static_cast<float>(srcH) * 0.5f) : static_cast<float>(srcH);
@@ -1269,8 +1269,8 @@ void ThumbGridController::rebuildMesh(const int fbWidth, const int fbHeight) {
     if (win_.thumbLayout.thumbBorder > 0) {
         const float b = std::max(static_cast<float>(win_.thumbLayout.thumbBorder),
                 (win_.thumbSelection.size() > 1) ? 3.0f : (win_.explorerChromeVisible ? 2.0f : 1.0f));
-        for (const UiRect& r : selectedRects) appendOutline(r, b, win_.explorerTheme.accent);
-        if (focusRect.valid()) appendOutline(focusRect, 1.0f, win_.explorerTheme.textSecondary);
+        for (const UiRect& r : selectedRects) appendOutline(r, b, win_.theme.accent);
+        if (focusRect.valid()) appendOutline(focusRect, 1.0f, win_.theme.textSecondary);
     }
 
     // Main grid scrollbar is rendered in buildExplorerUiMesh() with slim Win11 Fluent styling & arrows.

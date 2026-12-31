@@ -54,19 +54,19 @@ void WindowRenderer::applyBackgroundClearColors() {
         auto srgbToLinearExact = [](const float s) -> float {
             return (s <= 0.04045f) ? (s / 12.92f) : std::pow((s + 0.055f) / 1.055f, 2.4f);
         };
-        const float cr = srgbToLinearExact(win_.explorerTheme.contentBg.rf());
-        const float cg = srgbToLinearExact(win_.explorerTheme.contentBg.gf());
-        const float cb = srgbToLinearExact(win_.explorerTheme.contentBg.bf());
+        const float cr = srgbToLinearExact(win_.theme.contentBg.rf());
+        const float cg = srgbToLinearExact(win_.theme.contentBg.gf());
+        const float cb = srgbToLinearExact(win_.theme.contentBg.bf());
         win_.thumbMaterialInstance->setParameter("background", float3{cr, cg, cb});
     }
-    win_.thumbCache.setBackdropRgb(win_.explorerTheme.contentBg.r, win_.explorerTheme.contentBg.g, win_.explorerTheme.contentBg.b);
+    win_.thumbCache.setBackdropRgb(win_.theme.contentBg.r, win_.theme.contentBg.g, win_.theme.contentBg.b);
 
     filament::Renderer::ClearOptions clear;
     if (win_.thumbnailMode) {
         clear.clearColor = {
-            win_.explorerTheme.contentBg.rf(),
-            win_.explorerTheme.contentBg.gf(),
-            win_.explorerTheme.contentBg.bf(),
+            win_.theme.contentBg.rf(),
+            win_.theme.contentBg.gf(),
+            win_.theme.contentBg.bf(),
             1.0f
         };
     } else {
@@ -408,7 +408,7 @@ void WindowRenderer::ensureUiResourcesInitialized() {
     const float dpi = win_.currentDpiScale();
     win_.shared->ensureUiSharedInitialized(dpi);
     if (win_.uiMaterialInstance == nullptr) {
-        win_.explorerTheme = Theme::fromSystem();
+        win_.theme = Theme::fromSystem();
         win_.uiMaterialInstance = win_.shared->uiMaterial->createInstance();
         filament::TextureSampler sampler(
                 filament::TextureSampler::MinFilter::LINEAR,
@@ -458,7 +458,7 @@ void WindowRenderer::rebuildExplorerUiMesh(const int fbWidth, const int fbHeight
             win_.explorerState.visibleCaptions = win_.currentVisibleCaptions;
             win_.explorerState.visibleTvOverlays = win_.currentVisibleTvOverlays;
             win_.explorerState.visibleSelectedTiles = win_.currentSelectedTiles;
-            buildExplorerUiMesh(win_.explorerRegions, win_.explorerTheme, win_.explorerState, uiFont, vertices, indices);
+            buildExplorerUiMesh(win_.explorerRegions, win_.theme, win_.explorerState, uiFont, vertices, indices);
         }
         win_.overlays.appendMeshes(win_, uiOffX, uiOffY, uiW, uiH, dpi, uiFont, vertices, indices);
         if (uiFont.atlasGeneration() == genBefore) {

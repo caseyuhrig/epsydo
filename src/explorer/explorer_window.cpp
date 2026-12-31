@@ -102,7 +102,7 @@ void ExplorerWindow::updateWindowTitle(const std::filesystem::path& filePath) {
 }
 
 void ExplorerWindow::refreshSystemTheme() {
-    explorerTheme = Theme::fromSystem();
+    theme = Theme::fromSystem();
     renderer.applyBackgroundClearColors();
     thumbGridDirty = true;
     uiDirty = true;

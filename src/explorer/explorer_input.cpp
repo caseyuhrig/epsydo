@@ -20,7 +20,7 @@ namespace {
 
 size_t searchByteIndexForX(ExplorerWindow& app, const float clientX) {
     const float s = std::max(1.0f, app.explorerRegions.dpiScale);
-    const UiRect& pill = app.controls.searchBox.bounds();
+    const UiRect& pill = app.controls.addressBar.searchBox->bounds();
     if (!pill.valid()) return app.filters.searchInput.text.size();
     const float textX = pill.x0 + dip(EXPLORER_SEARCH_PAD_LEFT_DIP, s);
     const float textRight = pill.x1 - dip(EXPLORER_SEARCH_PAD_RIGHT_DIP, s);

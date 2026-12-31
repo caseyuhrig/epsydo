@@ -1,0 +1,43 @@
+#include "ui/ui_window.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <utility>
+
+UiWindow::UiWindow() {
+    inputRouter.setRoot(&rootControl);
+    inputRouter.setOverlays(&overlays);
+}
+
+void UiWindow::setLayoutManager(std::unique_ptr<LayoutManager> lm) {
+    rootControl.setLayoutManager(std::move(lm));
+}
+
+LayoutManager* UiWindow::getLayoutManager() const {
+    return rootControl.getLayoutManager();
+}
+
+void UiWindow::performLayout(const int fbWidth, const int fbHeight) {
+    LayoutContext ctx;
+    ctx.bounds = {0.0f, 0.0f, static_cast<float>(fbWidth), static_cast<float>(fbHeight)};
+    ctx.dpiScale = uiDpiScale();
+    ctx.theme = &theme;
+    ctx.font = &uiFontAtlas();
+    rootControl.layout(ctx);
+}
+
+int UiWindow::computeBorderPx(const float dpiScale, const bool maximized) const {
+    if (maximized) return 0;
+    return std::max(1, static_cast<int>(std::lround(theme.borderThicknessDip * dpiScale)));
+}
+
+platform::ChromeHit UiWindow::hitTestWindowChrome(
+        const int fbWidth, const int fbHeight, const float dpiScale, const bool maximized,
+        const float px, const float py, const bool isCaptionDrag) const {
+    const platform::ChromeHit edgeHit = hitTestUiWindowResizeBorder(
+            fbWidth, fbHeight, dpiScale, maximized, px, py);
+    if (edgeHit != platform::ChromeHit::Client) {
+        return edgeHit;
+    }
+    return isCaptionDrag ? platform::ChromeHit::Caption : platform::ChromeHit::Client;
+}

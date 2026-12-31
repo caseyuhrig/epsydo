@@ -35,6 +35,7 @@
 #include "ui/ui_menu.hpp"
 #include "ui/ui_overlay_stack.hpp"
 #include "ui/ui_text_input.hpp"
+#include "ui/ui_window.hpp"
 #include "explorer/view_mode/view_mode.hpp"
 #include "explorer/window_renderer.hpp"
 
@@ -60,13 +61,11 @@
 #include <unordered_set>
 #include <vector>
 
-struct ExplorerWindow : public IUiWindowHost {
-    ExplorerWindow() { inputRouter.setOverlays(&overlays); }
+struct ExplorerWindow : public UiWindow {
+    ExplorerWindow() {
+        setLayoutManager(std::make_unique<ExplorerLayout>(explorerRegions, explorerState, controls));
+    }
     ~ExplorerWindow() override { destroy(); }
-    ExplorerWindow(const ExplorerWindow&) = delete;
-    ExplorerWindow& operator=(const ExplorerWindow&) = delete;
-    ExplorerWindow(ExplorerWindow&&) = delete;
-    ExplorerWindow& operator=(ExplorerWindow&&) = delete;
 
     // -------------------------------------------------------------------------
     // Core window, Filament scene, and rendering state
@@ -110,9 +109,7 @@ struct ExplorerWindow : public IUiWindowHost {
     // HUD pinned status overlay controller.
     HudOverlay hudOverlay;
 
-    // Non-blocking popup overlay stack (Toast -> Dropdown -> ContextMenu -> Modal), input router & controllers.
-    UiOverlayStack overlays;
-    UiInputRouter inputRouter;
+    // Subsystem controllers (overlays, inputRouter, theme, uiDirty, and layoutManager live on UiWindow).
     ModalController modals{*this};
     FileOpsController fileOps{*this};
     BatchOpsController batchOps{*this};
@@ -139,14 +136,12 @@ struct ExplorerWindow : public IUiWindowHost {
     AnimationPlayer animPlayer;
     SlideshowController slideshow;
 
-    // Explorer UI overlay rendering resources.
-    Theme explorerTheme;
+    // Explorer UI overlay rendering resources (Theme & uiDirty inherited from UiWindow).
     filament::MaterialInstance* uiMaterialInstance = nullptr;
     int boundUiFontDpiKey = 0;
     filament::Texture* boundUiFontTexture = nullptr;
     uint64_t boundUiFontGen = 0;
     DynamicRenderableMesh<UiVertex, uint32_t> uiMesh;
-    bool uiDirty = true;
 
     // Explorer View state (tabs, shell namespace tree, filters, search, modals).
     bool launchedIntoExplorer = false;
@@ -205,8 +200,6 @@ struct ExplorerWindow : public IUiWindowHost {
     ExplorerControls controls;
     ExplorerRegions explorerRegions;
     ExplorerUiState explorerState;
-    std::unique_ptr<LayoutManager> layoutManager =
-            std::make_unique<ExplorerLayout>(explorerRegions, explorerState, controls);
     std::vector<ExplorerTileCaption> currentVisibleCaptions;
     std::vector<ExplorerTileTvOverlay> currentVisibleTvOverlays;
     std::vector<UiRect> currentSelectedTiles;
@@ -347,25 +340,6 @@ struct ExplorerWindow : public IUiWindowHost {
         return windowHost.windowDpiScale(activeSlot);
     }
 
-    void setLayoutManager(std::unique_ptr<LayoutManager> lm) {
-        layoutManager = std::move(lm);
-        if (layoutManager != nullptr) layoutManager->invalidate();
-    }
-
-    LayoutManager* getLayoutManager() const {
-        return layoutManager.get();
-    }
-
-    void performLayout(const int fbWidth, const int fbHeight) {
-        if (layoutManager == nullptr) return;
-        LayoutContext ctx;
-        ctx.bounds = {0.0f, 0.0f, static_cast<float>(fbWidth), static_cast<float>(fbHeight)};
-        ctx.dpiScale = currentDpiScale();
-        ctx.theme = &explorerTheme;
-        ctx.font = &uiFontForWindow();
-        layoutManager->layout(ctx);
-    }
-
     UiFontAtlas& uiFontForWindow() {
         return shared->getOrCreateUiFont(currentDpiScale()).atlas;
     }
@@ -383,13 +357,12 @@ struct ExplorerWindow : public IUiWindowHost {
     }
 
     // -------------------------------------------------------------------------
-    // IUiWindowHost implementation (decouples src/ui/ overlays from ExplorerWindow)
+    // UiWindow / IUiWindowHost hooks
     // -------------------------------------------------------------------------
-    const Theme& uiTheme() const override { return explorerTheme; }
     float uiDpiScale() const override { return currentDpiScale(); }
     UiFontAtlas& uiFontAtlas() override { return uiFontForWindow(); }
     GLFWwindow* uiNativeWindow() const override { return activeWindow(); }
-    void markUiDirty() override { uiDirty = true; needsRender = true; }
+    void onUiDirty() override { needsRender = true; }
     void setUiCursorShape(const platform::CursorShape shape) override {
         windowHost.setCursorShape(activeSlot, shape);
     }

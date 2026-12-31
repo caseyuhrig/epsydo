@@ -631,9 +631,9 @@ void NavigationController::scheduleMediaArtForCurrentFolder() {
             win_.windowId,
             win_.thumbFolderGen,
             mode,
-            win_.explorerTheme.contentBg.r,
-            win_.explorerTheme.contentBg.g,
-            win_.explorerTheme.contentBg.b,
+            win_.theme.contentBg.r,
+            win_.theme.contentBg.g,
+            win_.theme.contentBg.b,
             std::move(items));
 }
 
