@@ -421,16 +421,23 @@ struct WindowHost::Impl {
             if (msg == WM_NCRBUTTONDOWN) {
                 return 0;
             }
-            if ((msg == WM_NCRBUTTONUP || msg == WM_RBUTTONUP) && transferActive) {
-                return 0;
-            }
-            if (msg == WM_NCRBUTTONUP || msg == WM_RBUTTONUP) {
-                if (host != nullptr && host->cb.onContextMenuRequested) {
+            if (msg == WM_NCRBUTTONUP) {
+                if (!transferActive && host != nullptr && host->cb.onContextMenuRequested) {
                     POINT pt{};
                     GetCursorPos(&pt);
                     host->cb.onContextMenuRequested(pt.x, pt.y);
                 }
                 return 0;
+            }
+            if (msg == WM_RBUTTONUP) {
+                if (!transferActive && host != nullptr && host->cb.onContextMenuRequested) {
+                    POINT pt{};
+                    GetCursorPos(&pt);
+                    host->cb.onContextMenuRequested(pt.x, pt.y);
+                }
+                // Always fall through to GLFW's original WndProc so it clears GLFW_MOUSE_BUTTON_RIGHT
+                // and releases the Win32 mouse capture acquired on WM_RBUTTONDOWN; otherwise SetCapture
+                // stays stuck on the HWND and blocks subsequent HTCAPTION window drags / edge resizes.
             }
             if (msg == WM_ENTERSIZEMOVE && host != nullptr) {
                 SetTimer(hwnd, 0x51A3, 12, nullptr);

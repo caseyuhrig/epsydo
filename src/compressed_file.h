@@ -21,10 +21,16 @@ struct ArchiveProgressCallbacks {
     }
 };
 
+struct ArchiveSourceEntry {
+    std::filesystem::path diskPath;
+    std::string archiveName;  // Forward-slash relative path inside the archive
+    bool isDirectory = false;
+};
+
 // Base class representing a compressed archive file on disk.
-// Concrete subclasses implement format-specific libraries directly:
-//   - ZipFile        (libzip: .zip creation and extraction)
-//   - LibArchiveFile (libarchive: .7z, .rar/.rar5, .tar.*, .gz, .bz2, .xz, .zst, .iso, .cab, ...)
+// Concrete subclasses live in their own files:
+//   - ZipFile        (zip_file.h/.cpp: libzip)
+//   - LibArchiveFile (libarchive_file.h/.cpp: libarchive)
 class CompressedFile {
 public:
     explicit CompressedFile(std::filesystem::path archivePath)
@@ -72,44 +78,10 @@ public:
             std::string& errorOut) = 0;
 
 protected:
+    static void collectSourceEntries(
+            const std::vector<std::filesystem::path>& sources,
+            const ArchiveProgressCallbacks& cb,
+            std::vector<ArchiveSourceEntry>& out);
+
     std::filesystem::path path_;
-};
-
-// .zip archive implementation powered directly by libzip.
-class ZipFile final : public CompressedFile {
-public:
-    explicit ZipFile(std::filesystem::path archivePath)
-            : CompressedFile(std::move(archivePath)) {}
-
-    const char* backendName() const override { return "libzip"; }
-
-    bool extractTo(
-            const std::filesystem::path& destDir,
-            const ArchiveProgressCallbacks& cb,
-            std::string& errorOut) override;
-
-    bool compress(
-            const std::vector<std::filesystem::path>& sources,
-            const ArchiveProgressCallbacks& cb,
-            std::string& errorOut) override;
-};
-
-// Multi-format archive implementation powered directly by libarchive
-// (.7z, .rar, .tar, .tar.gz/.tgz, .tar.bz2/.tbz2, .tar.xz/.txz, .tar.zst, .iso, .cab, .cpio, ...).
-class LibArchiveFile final : public CompressedFile {
-public:
-    explicit LibArchiveFile(std::filesystem::path archivePath)
-            : CompressedFile(std::move(archivePath)) {}
-
-    const char* backendName() const override { return "libarchive"; }
-
-    bool extractTo(
-            const std::filesystem::path& destDir,
-            const ArchiveProgressCallbacks& cb,
-            std::string& errorOut) override;
-
-    bool compress(
-            const std::vector<std::filesystem::path>& sources,
-            const ArchiveProgressCallbacks& cb,
-            std::string& errorOut) override;
 };

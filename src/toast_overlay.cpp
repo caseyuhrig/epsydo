@@ -1,4 +1,7 @@
 #include "toast_overlay.h"
+#include "explorer_window.h"
+
+#include <GLFW/glfw3.h>
 
 #include <algorithm>
 #include <cmath>
@@ -219,4 +222,186 @@ void appendToastNotificationMesh(
 
     // 6. Crisp 1px outer rounded border around the toast card.
     mb.rect(l.card, cardBorder, rad, std::max(1.0f, dip(1.0f, s)));
+}
+
+// =============================================================================
+// ToastOverlay
+// =============================================================================
+
+void ToastOverlay::show(
+        const std::string& title,
+        const std::string& message,
+        const ModalTone tone,
+        const int holdMs,
+        const bool playChime) {
+    if (title.empty() && message.empty()) return;
+    const bool updateInPlace = active_ && !playChime && title_ == title;
+    title_ = title;
+    message_ = message;
+    tone_ = tone;
+    active_ = true;
+    elapsedMs_ = updateInPlace ? std::min(elapsedMs_, FADE_IN_MS) : 0;
+    holdMs_ = std::max(500, holdMs);
+    lastTick_ = std::chrono::steady_clock::now();
+    hovered_ = false;
+    closeHovered_ = false;
+}
+
+void ToastOverlay::dismiss() {
+    if (!active_ && title_.empty() && message_.empty()) return;
+    active_ = false;
+    title_.clear();
+    message_.clear();
+    elapsedMs_ = 0;
+    layout_ = {};
+    hovered_ = false;
+    closeHovered_ = false;
+}
+
+bool ToastOverlay::isAnimating(const bool modalBlocking) const {
+    if (!isActive() || modalBlocking) return false;
+    if (elapsedMs_ < FADE_IN_MS) return true;
+    if (!hovered_ && elapsedMs_ >= FADE_IN_MS + holdMs_) return true;
+    return false;
+}
+
+void ToastOverlay::currentAnim(const float dpi, float& outOpacity, float& outYOffsetPx) const {
+    outOpacity = 0.0f;
+    outYOffsetPx = 0.0f;
+    if (!isActive()) return;
+
+    if (elapsedMs_ < FADE_IN_MS) {
+        const float t = std::clamp(
+                static_cast<float>(elapsedMs_) / static_cast<float>(FADE_IN_MS), 0.0f, 1.0f);
+        const float inv = 1.0f - t;
+        const float eased = 1.0f - inv * inv * inv;
+        outOpacity = std::max(0.02f, eased);
+        outYOffsetPx = (1.0f - eased) * 24.0f * dpi;
+        return;
+    }
+
+    const int64_t fadeOutStart = FADE_IN_MS + holdMs_;
+    if (elapsedMs_ < fadeOutStart) {
+        outOpacity = 1.0f;
+        outYOffsetPx = 0.0f;
+        return;
+    }
+
+    const float t = std::clamp(
+            static_cast<float>(elapsedMs_ - fadeOutStart) / static_cast<float>(FADE_OUT_MS),
+            0.0f, 1.0f);
+    const float easeIn = t * t;
+    outOpacity = std::clamp(1.0f - easeIn, 0.0f, 1.0f);
+    outYOffsetPx = easeIn * 20.0f * dpi;
+}
+
+bool ToastOverlay::tick(const bool modalBlocking) {
+    if (!isActive()) return false;
+    const auto now = std::chrono::steady_clock::now();
+    const int64_t dtMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - lastTick_).count();
+    lastTick_ = now;
+    if (modalBlocking || dtMs <= 0) return false;
+
+    const int64_t fadeOutStart = FADE_IN_MS + holdMs_;
+    const int64_t totalMs = fadeOutStart + FADE_OUT_MS;
+    const int64_t prevElapsed = elapsedMs_;
+
+    if (hovered_) {
+        if (elapsedMs_ < FADE_IN_MS) {
+            elapsedMs_ = std::min(FADE_IN_MS, elapsedMs_ + dtMs);
+            return true;
+        }
+        if (elapsedMs_ >= fadeOutStart) {
+            elapsedMs_ = std::max<int64_t>(FADE_IN_MS, fadeOutStart - 1);
+            return true;
+        }
+        return false;
+    }
+
+    elapsedMs_ += dtMs;
+    if (elapsedMs_ >= totalMs) {
+        dismiss();
+        return true;
+    }
+    const bool wasAnimating = (prevElapsed < FADE_IN_MS) || (prevElapsed >= fadeOutStart);
+    const bool nowAnimating = (elapsedMs_ < FADE_IN_MS) || (elapsedMs_ >= fadeOutStart);
+    return wasAnimating || nowAnimating;
+}
+
+bool ToastOverlay::isVisible(const ExplorerWindow& app) const {
+    return isActive() && !app.modalActive;
+}
+
+bool ToastOverlay::onMouseButton(
+        ExplorerWindow& app, const int button, const int action, const int, const double cx, const double cy) {
+    if (!isVisible(app) || !layout_.card.valid()) return false;
+    if (button == GLFW_MOUSE_BUTTON_LEFT && action == GLFW_PRESS &&
+        layout_.card.contains(static_cast<float>(cx), static_cast<float>(cy))) {
+        app.dismissToast();
+        return true;
+    }
+    return false;
+}
+
+bool ToastOverlay::onCursorPos(ExplorerWindow& app, const double cx, const double cy) {
+    if (isVisible(app) && layout_.card.valid()) {
+        const float mx = static_cast<float>(cx);
+        const float my = static_cast<float>(cy);
+        const bool overCard = layout_.card.contains(mx, my);
+        const bool overClose = layout_.closeBtn.contains(mx, my);
+        if (overCard != hovered_ || overClose != closeHovered_) {
+            hovered_ = overCard;
+            closeHovered_ = overClose;
+            app.uiDirty = true;
+            app.needsRender = true;
+        }
+        if (overCard) {
+            app.windowHost.setCursorShape(app.activeSlot, platform::CursorShape::Hand);
+            return true;
+        }
+    } else if (hovered_ || closeHovered_) {
+        hovered_ = false;
+        closeHovered_ = false;
+    }
+    return false;
+}
+
+void ToastOverlay::appendMesh(
+        ExplorerWindow& app,
+        const int uiOffX, const int uiOffY, const int uiW, const int uiH,
+        const float dpi,
+        UiFontAtlas& font,
+        std::vector<UiVertex>& vertices,
+        std::vector<uint32_t>& indices) {
+    if (!isVisible(app)) {
+        layout_ = {};
+        return;
+    }
+    ToastNotification tn;
+    tn.tone = tone_;
+    tn.title = title_;
+    tn.message = message_;
+    currentAnim(dpi, tn.opacity, tn.yOffsetPx);
+    tn.closeHovered = closeHovered_;
+    const float toastAreaLeft = (app.thumbnailMode && app.explorerChromeVisible && app.explorerRegions.gridRect.valid())
+            ? app.explorerRegions.gridRect.x0
+            : 0.0f;
+    const float toastAreaRight = (app.thumbnailMode && app.explorerChromeVisible && app.explorerRegions.gridRect.valid())
+            ? app.explorerRegions.gridRect.x1
+            : static_cast<float>(uiW);
+    const float bottomMarginPx = (app.thumbnailMode && app.explorerChromeVisible && app.explorerRegions.statusBar.valid())
+            ? (app.explorerRegions.statusBar.height() + 18.0f * dpi)
+            : (22.0f * dpi);
+    const ToastLayout localLayout = computeToastLayout(
+            uiW, uiH, dpi, toastAreaLeft, toastAreaRight, bottomMarginPx, tn, font);
+    appendToastNotificationMesh(uiW, uiH, dpi, localLayout, tn, font, vertices, indices);
+    layout_ = localLayout;
+    layout_.card.x0 += static_cast<float>(uiOffX);
+    layout_.card.y0 += static_cast<float>(uiOffY);
+    layout_.card.x1 += static_cast<float>(uiOffX);
+    layout_.card.y1 += static_cast<float>(uiOffY);
+    layout_.closeBtn.x0 += static_cast<float>(uiOffX);
+    layout_.closeBtn.y0 += static_cast<float>(uiOffY);
+    layout_.closeBtn.x1 += static_cast<float>(uiOffX);
+    layout_.closeBtn.y1 += static_cast<float>(uiOffY);
 }

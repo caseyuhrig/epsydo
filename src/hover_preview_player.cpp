@@ -1,4 +1,4 @@
-#include "hover_preview.h"
+#include "hover_preview_player.h"
 #include "explorer_window.h"
 
 #include <GLFW/glfw3.h>

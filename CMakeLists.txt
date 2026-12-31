@@ -170,8 +170,10 @@ add_executable(epsydo
     src/explorer_grid.cpp
     src/explorer_batch.cpp
     src/explorer_input.cpp
+    src/animation_player.cpp
     src/audio_waveform.cpp
     src/compressed_file.cpp
+    src/context_menu_overlay.cpp
     src/delete_plan.cpp
     src/explorer_context_menu.cpp
     src/explorer_theme.cpp
@@ -180,28 +182,36 @@ add_executable(epsydo
     src/file_utils.cpp
     src/folder_index.cpp
     src/folder_watcher.cpp
-    src/hover_preview.cpp
+    src/hover_preview_player.cpp
+    src/hud_overlay.cpp
     src/image_io.cpp
     src/image_prefetcher.cpp
-    src/image_view_helpers.cpp
     src/install.cpp
     src/item_selection.cpp
+    src/libarchive_file.cpp
     src/logging.cpp
     src/media_art.cpp
     src/media_art_compositor.cpp
-    src/media_art_providers.cpp
+    src/media_art/itunes_media_art_provider.cpp
+    src/media_art/media_art_provider.cpp
+    src/media_art/tmdb_media_art_provider.cpp
+    src/media_art/tvmaze_media_art_provider.cpp
+    src/media_art/wikipedia_media_art_provider.cpp
     src/media_decode.cpp
     src/metadata.cpp
     src/modal_dialog.cpp
+    src/modal_overlay.cpp
     src/settings.cpp
     src/similar_images.cpp
+    src/slideshow_controller.cpp
     src/thumb_cache.cpp
     src/thumb_generator.cpp
     src/toast_overlay.cpp
     src/ui_font.cpp
     src/ui_menu.cpp
-    src/ui_overlay.cpp
+    src/ui_overlay_stack.cpp
     src/ui_text_input.cpp
+    src/zip_file.cpp
     ${EPSYDO_PLATFORM_SOURCES}
     ${MATERIAL_INCLUDES}
 )
@@ -274,12 +284,18 @@ add_executable(epsydo_tests EXCLUDE_FROM_ALL
     src/folder_index.cpp
     src/image_io.cpp
     src/item_selection.cpp
+    src/libarchive_file.cpp
     src/logging.cpp
     src/media_art.cpp
     src/media_art_compositor.cpp
-    src/media_art_providers.cpp
+    src/media_art/itunes_media_art_provider.cpp
+    src/media_art/media_art_provider.cpp
+    src/media_art/tmdb_media_art_provider.cpp
+    src/media_art/tvmaze_media_art_provider.cpp
+    src/media_art/wikipedia_media_art_provider.cpp
     src/settings.cpp
     src/similar_images.cpp
+    src/zip_file.cpp
     src/platform/win32_crash.cpp
     src/platform/win32_file_ops.cpp
     src/platform/win32_http.cpp

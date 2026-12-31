@@ -1,6 +1,6 @@
 #include "media_art.h"
 #include "media_art_internal.h"
-#include "media_art_providers.h"
+#include "media_art/media_art_provider.h"
 
 #include "file_utils.h"
 #include "image_io.h"

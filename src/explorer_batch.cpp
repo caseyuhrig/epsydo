@@ -1,6 +1,7 @@
 #include "explorer_window.h"
 #include "compressed_file.h"
 #include "delete_plan.h"
+#include "zip_file.h"
 #include "file_utils.h"
 #include "metadata.h"
 #include "progress_task.h"

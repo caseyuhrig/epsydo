@@ -1,8 +1,10 @@
 #pragma once
 
 #include "ui_font.h"
+#include "ui_overlay.h"
 #include "ui_primitives.h"
 
+#include <chrono>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -38,3 +40,48 @@ void appendToastNotificationMesh(
         UiFontAtlas& font,
         std::vector<UiVertex>& outVertices,
         std::vector<uint32_t>& outIndices);
+
+// Non-blocking animated toast notification overlay.
+class ToastOverlay final : public UiOverlay {
+public:
+    static constexpr int64_t FADE_IN_MS = 220;
+    static constexpr int64_t FADE_OUT_MS = 260;
+
+    bool isActive() const { return active_ && (!title_.empty() || !message_.empty()); }
+    bool isHovered() const { return hovered_; }
+
+    void show(const std::string& title, const std::string& message, ModalTone tone, int holdMs, bool playChime);
+    void dismiss();
+    bool isAnimating(bool modalBlocking) const;
+    void currentAnim(float dpi, float& outOpacity, float& outYOffsetPx) const;
+    // Returns true if the toast visual state changed and needs a redraw.
+    bool tick(bool modalBlocking);
+
+    bool isVisible(const ExplorerWindow& app) const override;
+    bool blocksCursorAutoHide(const ExplorerWindow&) const override { return hovered_; }
+    bool wantsClientHitTest(const ExplorerWindow&) const override { return false; }
+    bool blocksHoverPreview(const ExplorerWindow&) const override { return false; }
+
+    bool onMouseButton(ExplorerWindow& app, int button, int action, int mods, double cx, double cy) override;
+    bool onCursorPos(ExplorerWindow& app, double cx, double cy) override;
+    void clearLayout() override { layout_ = {}; }
+    void appendMesh(
+            ExplorerWindow& app,
+            int uiOffX, int uiOffY, int uiW, int uiH,
+            float dpi,
+            UiFontAtlas& font,
+            std::vector<UiVertex>& vertices,
+            std::vector<uint32_t>& indices) override;
+
+private:
+    std::string title_;
+    std::string message_;
+    ModalTone tone_ = ModalTone::Info;
+    bool active_ = false;
+    int64_t elapsedMs_ = 0;
+    int64_t holdMs_ = 2000;
+    std::chrono::steady_clock::time_point lastTick_{};
+    ToastLayout layout_{};
+    bool hovered_ = false;
+    bool closeHovered_ = false;
+};
