@@ -191,6 +191,57 @@ void SharedRuntime::ensureTemplateNavTreeLoaded() {
     log("Loaded Windows Shell Namespace tree: roots=" + std::to_string(templateNavRoots.size()));
 }
 
+namespace {
+
+bool erasePinnedNavItem(std::vector<NavTreeItem>& items, const platform::NavNode& target) {
+    bool removedAny = false;
+    for (auto it = items.begin(); it != items.end(); ) {
+        const bool sameNode = it->node.isPinned && (
+                (target.id != 0 && it->node.id == target.id) ||
+                (!target.opaqueId.empty() && it->node.opaqueId == target.opaqueId) ||
+                (!target.fsPath.empty() && !it->node.fsPath.empty() && pathsEqual(it->node.fsPath, target.fsPath)));
+        if (sameNode) {
+            it = items.erase(it);
+            removedAny = true;
+            continue;
+        }
+        if (erasePinnedNavItem(it->children, target)) {
+            removedAny = true;
+            if (it->children.empty() && it->childrenLoaded && !it->node.isHomeRoot) {
+                it->node.hasChildren = false;
+                it->expanded = false;
+            }
+        }
+        ++it;
+    }
+    return removedAny;
+}
+
+}  // namespace
+
+void SharedRuntime::removePinnedNavNode(const platform::NavNode& target) {
+    erasePinnedNavItem(templateNavRoots, target);
+    auto updateWindow = [&](ExplorerWindow* w) {
+        if (w == nullptr) return;
+        if (erasePinnedNavItem(w->navRoots, target)) {
+            if (w->explorerState.hovered.nodeId == target.id) {
+                w->explorerState.hovered = {};
+            }
+            if (w->explorerPressedHit.nodeId == target.id) {
+                w->explorerPressedHit = {};
+                w->explorerState.pressed = {};
+            }
+            w->navRowsCacheDirty = true;
+            w->uiDirty = true;
+            w->needsRender = true;
+        }
+    };
+    for (auto& w : windows) {
+        updateWindow(w.get());
+    }
+    updateWindow(spareWindow.get());
+}
+
 void SharedRuntime::ensureUiSharedInitialized(const float dpi) {
     if (engine == nullptr) return;
     if (uiIconArrayTexture == nullptr) {

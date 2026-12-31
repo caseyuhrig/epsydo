@@ -1,8 +1,10 @@
+#include "../logging.h"
 #include "../platform.h"
 #include "win32_internal.h"
 #include "win32_raii.h"
 
 #include <windows.h>
+#include <propkey.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shlwapi.h>
@@ -10,9 +12,12 @@
 #include <wrl/client.h>
 
 #include <atomic>
+#include <cctype>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <iomanip>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -25,6 +30,47 @@ using Microsoft::WRL::ComPtr;
 using win32_internal::ScopedComSta;
 using win32_internal::UniqueBitmap;
 using win32_internal::UniqueCoTaskMem;
+using win32_internal::UniqueMenu;
+
+bool looksLikeFilesystemPath(const std::string& s) {
+    if (s.size() >= 3 &&
+        std::isalpha(static_cast<unsigned char>(s[0])) != 0 &&
+        s[1] == ':' &&
+        (s[2] == '\\' || s[2] == '/')) {
+        return true;
+    }
+    return s.size() >= 2 && s[0] == '\\' && s[1] == '\\';
+}
+
+std::string asciiLower(std::string s) {
+    for (char& ch : s) {
+        if (ch >= 'A' && ch <= 'Z') {
+            ch = static_cast<char>(ch + ('a' - 'A'));
+        }
+    }
+    return s;
+}
+
+std::string formatHresult(const HRESULT hr) {
+    std::ostringstream oss;
+    oss << "0x" << std::hex << std::uppercase << std::setw(8) << std::setfill('0')
+        << static_cast<uint32_t>(hr);
+    return oss.str();
+}
+
+std::wstring normalizePathForCompare(const std::filesystem::path& p) {
+    std::wstring w = p.lexically_normal().wstring();
+    while (w.size() > 3 && (w.back() == L'\\' || w.back() == L'/')) {
+        w.pop_back();
+    }
+    return w;
+}
+
+bool pathsMatchCaseInsensitive(const std::filesystem::path& a, const std::filesystem::path& b) {
+    const std::wstring wa = normalizePathForCompare(a);
+    const std::wstring wb = normalizePathForCompare(b);
+    return !wa.empty() && _wcsicmp(wa.c_str(), wb.c_str()) == 0;
+}
 
 std::vector<uint8_t> serializePidl(PCIDLIST_ABSOLUTE pidl) {
     if (pidl == nullptr) return {};
@@ -76,21 +122,53 @@ NavNode makeNavNodeFromPidl(
     ComPtr<IShellItem> item;
     if (SUCCEEDED(SHCreateItemFromIDList(absPidl, IID_PPV_ARGS(&item))) && item) {
         node.label = shellItemDisplayName(item.Get(), SIGDN_NORMALDISPLAY);
-        const std::string fsStr = shellItemDisplayName(item.Get(), SIGDN_FILESYSPATH);
+        std::string fsStr = shellItemDisplayName(item.Get(), SIGDN_FILESYSPATH);
+        std::string parseStr;
+        if (fsStr.empty()) {
+            parseStr = shellItemDisplayName(item.Get(), SIGDN_DESKTOPABSOLUTEPARSING);
+            if (looksLikeFilesystemPath(parseStr)) {
+                fsStr = parseStr;
+            }
+        }
+        if (fsStr.empty() && markPinned) {
+            ComPtr<IShellItem2> item2;
+            if (SUCCEEDED(item.As(&item2)) && item2) {
+                auto tryPropertyPath = [&](const PROPERTYKEY& key) -> std::string {
+                    UniqueCoTaskMem<PWSTR> val;
+                    if (SUCCEEDED(item2->GetString(key, val.put())) && val) {
+                        std::string utf8 = win32_internal::wideToUtf8(std::wstring(val.get()));
+                        if (looksLikeFilesystemPath(utf8)) return utf8;
+                    }
+                    return {};
+                };
+                fsStr = tryPropertyPath(PKEY_Link_TargetParsingPath);
+                if (fsStr.empty()) fsStr = tryPropertyPath(PKEY_ItemPathDisplay);
+            }
+        }
+        if (fsStr.empty() && markPinned) {
+            wchar_t pathBuf[MAX_PATH * 4]{};
+            if (SHGetPathFromIDListEx(absPidl, pathBuf, ARRAYSIZE(pathBuf), GPFIDL_DEFAULT) && pathBuf[0] != L'\0') {
+                std::string utf8 = win32_internal::wideToUtf8(std::wstring(pathBuf));
+                if (looksLikeFilesystemPath(utf8)) fsStr = std::move(utf8);
+            }
+        }
+
         if (!fsStr.empty()) {
             node.fsPath = std::filesystem::path(win32_internal::utf8ToWide(fsStr));
             node.iconKey = "fs:" + fsStr;
         } else {
-            const std::string parseStr = shellItemDisplayName(item.Get(), SIGDN_DESKTOPABSOLUTEPARSING);
+            if (parseStr.empty()) {
+                parseStr = shellItemDisplayName(item.Get(), SIGDN_DESKTOPABSOLUTEPARSING);
+            }
             node.iconKey = !parseStr.empty() ? ("shell:" + parseStr) : ("pidl:" + std::to_string(node.id));
         }
 
+        node.isVirtualLink = node.fsPath.empty();
         SFGAOF attrs = 0;
         if (SUCCEEDED(item->GetAttributes(
                 SFGAO_FOLDER | SFGAO_HASSUBFOLDER | SFGAO_FILESYSTEM | SFGAO_STREAM, &attrs))) {
             node.hasChildren = ((attrs & SFGAO_HASSUBFOLDER) != 0) && ((attrs & SFGAO_STREAM) == 0);
             if (isHomeRoot) node.hasChildren = true;
-            node.isVirtualLink = node.fsPath.empty();
         }
     }
     return node;
@@ -281,6 +359,260 @@ bool activateVirtualNavNode(const NavNode& node) {
     if (!node.fsPath.empty()) {
         return openFileWithDefaultApp(node.fsPath);
     }
+    return false;
+}
+
+namespace {
+
+bool navNodeMatches(const NavNode& candidate, const NavNode& target) {
+    if (!target.opaqueId.empty() && candidate.opaqueId == target.opaqueId) {
+        return true;
+    }
+    if (!target.fsPath.empty() && !candidate.fsPath.empty() &&
+        pathsMatchCaseInsensitive(candidate.fsPath, target.fsPath)) {
+        return true;
+    }
+    if (target.fsPath.empty() && !target.label.empty() && !candidate.label.empty()) {
+        const std::wstring wa = win32_internal::utf8ToWide(candidate.label);
+        const std::wstring wb = win32_internal::utf8ToWide(target.label);
+        if (_wcsicmp(wa.c_str(), wb.c_str()) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool invokeContextMenuUnpin(IShellFolder* parentFolder, PCUITEMID_CHILD childPidl, std::string& diag) {
+    if (parentFolder == nullptr || childPidl == nullptr) {
+        diag = "null parentFolder or childPidl";
+        return false;
+    }
+
+    ComPtr<IContextMenu> ctxMenu;
+    HRESULT hr = parentFolder->GetUIObjectOf(
+            nullptr, 1, &childPidl, IID_IContextMenu, nullptr,
+            reinterpret_cast<void**>(ctxMenu.GetAddressOf()));
+    if (FAILED(hr) || !ctxMenu) {
+        diag = "GetUIObjectOf(IContextMenu) failed (" + formatHresult(hr) + ")";
+        return false;
+    }
+
+    UniqueMenu menu(CreatePopupMenu());
+    if (!menu) {
+        diag = "CreatePopupMenu failed";
+        return false;
+    }
+
+    constexpr UINT idFirst = 1;
+    constexpr UINT idLast = 0x7FFF;
+    hr = ctxMenu->QueryContextMenu(menu.get(), 0, idFirst, idLast, CMF_NORMAL);
+    if (FAILED(hr)) {
+        diag = "QueryContextMenu failed (" + formatHresult(hr) + ")";
+        return false;
+    }
+
+    int bestPriority = 0;  // 2 = unpinfromhome, 1 = removefromhome
+    UINT_PTR matchedOffset = 0;
+    std::string matchedVerb;
+    std::string seenVerbs;
+
+    const int itemCount = GetMenuItemCount(menu.get());
+    for (int i = 0; i < itemCount; ++i) {
+        MENUITEMINFOW mii{};
+        mii.cbSize = sizeof(mii);
+        mii.fMask = MIIM_ID | MIIM_FTYPE;
+        if (!GetMenuItemInfoW(menu.get(), static_cast<UINT>(i), TRUE, &mii)) continue;
+        if ((mii.fType & MFT_SEPARATOR) != 0 || mii.wID < idFirst || mii.wID > idLast) continue;
+
+        const UINT_PTR offset = static_cast<UINT_PTR>(mii.wID - idFirst);
+        std::string verb;
+        wchar_t verbW[128]{};
+        if (SUCCEEDED(ctxMenu->GetCommandString(
+                offset, GCS_VERBW, nullptr, reinterpret_cast<char*>(verbW), ARRAYSIZE(verbW))) &&
+            verbW[0] != L'\0') {
+            verb = asciiLower(win32_internal::wideToUtf8(std::wstring(verbW)));
+        } else {
+            char verbA[128]{};
+            if (SUCCEEDED(ctxMenu->GetCommandString(offset, GCS_VERBA, nullptr, verbA, ARRAYSIZE(verbA))) &&
+                verbA[0] != '\0') {
+                verb = asciiLower(std::string(verbA));
+            }
+        }
+        if (verb.empty()) continue;
+
+        if (!seenVerbs.empty()) seenVerbs += ", ";
+        seenVerbs += verb;
+
+        if (verb == "unpinfromhome" && bestPriority < 2) {
+            bestPriority = 2;
+            matchedOffset = offset;
+            matchedVerb = verb;
+        } else if (verb == "removefromhome" && bestPriority < 1) {
+            bestPriority = 1;
+            matchedOffset = offset;
+            matchedVerb = verb;
+        }
+    }
+
+    if (bestPriority > 0) {
+        CMINVOKECOMMANDINFOEX ici{};
+        ici.cbSize = sizeof(ici);
+        ici.fMask = CMIC_MASK_FLAG_NO_UI;
+        ici.lpVerb = MAKEINTRESOURCEA(matchedOffset);
+        ici.nShow = SW_HIDE;
+        hr = ctxMenu->InvokeCommand(reinterpret_cast<LPCMINVOKECOMMANDINFO>(&ici));
+        if (SUCCEEDED(hr)) {
+            diag = "invoked '" + matchedVerb + "'";
+            return true;
+        }
+        diag = "InvokeCommand('" + matchedVerb + "') failed (" + formatHresult(hr) + ")";
+    }
+
+    // Fallback: invoke canonical verb directly even if it was omitted from GetCommandString.
+    CMINVOKECOMMANDINFOEX iciDirect{};
+    iciDirect.cbSize = sizeof(iciDirect);
+    iciDirect.fMask = CMIC_MASK_UNICODE | CMIC_MASK_FLAG_NO_UI;
+    iciDirect.lpVerb = "unpinfromhome";
+    iciDirect.lpVerbW = L"unpinfromhome";
+    iciDirect.nShow = SW_HIDE;
+    hr = ctxMenu->InvokeCommand(reinterpret_cast<LPCMINVOKECOMMANDINFO>(&iciDirect));
+    if (SUCCEEDED(hr)) {
+        diag = "invoked direct 'unpinfromhome'";
+        return true;
+    }
+
+    if (!diag.empty()) diag += "; ";
+    diag += "direct InvokeCommand('unpinfromhome') failed (" + formatHresult(hr) + ")";
+    if (!seenVerbs.empty()) {
+        diag += "; verbs=[" + seenVerbs + "]";
+    }
+    return false;
+}
+
+bool visitShellContainerForNode(
+        const wchar_t* containerParsingName,
+        const NavNode& target,
+        const bool invokeUnpin,
+        bool& foundOut,
+        std::string& diag) {
+    foundOut = false;
+    UniqueCoTaskMem<PIDLIST_ABSOLUTE> containerPidl;
+    HRESULT hr = SHParseDisplayName(containerParsingName, nullptr, containerPidl.put(), 0, nullptr);
+    if (FAILED(hr) || !containerPidl) {
+        diag = "SHParseDisplayName failed (" + formatHresult(hr) + ")";
+        return false;
+    }
+
+    ComPtr<IShellFolder> desktopFolder;
+    ComPtr<IShellFolder> containerFolder;
+    hr = SHGetDesktopFolder(&desktopFolder);
+    if (FAILED(hr) || !desktopFolder) {
+        diag = "SHGetDesktopFolder failed (" + formatHresult(hr) + ")";
+        return false;
+    }
+    hr = desktopFolder->BindToObject(containerPidl.get(), nullptr, IID_PPV_ARGS(&containerFolder));
+    if (FAILED(hr) || !containerFolder) {
+        diag = "BindToObject(container) failed (" + formatHresult(hr) + ")";
+        return false;
+    }
+
+    ComPtr<IEnumIDList> enumerator;
+    hr = containerFolder->EnumObjects(nullptr, SHCONTF_FOLDERS, &enumerator);
+    if (FAILED(hr) || !enumerator) {
+        diag = "EnumObjects failed (" + formatHresult(hr) + ")";
+        return false;
+    }
+
+    UniqueCoTaskMem<PITEMID_CHILD> child;
+    ULONG fetched = 0;
+    while (enumerator->Next(1, child.put(), &fetched) == S_OK && fetched == 1 && child) {
+        PCUITEMID_CHILD childPtr = child.get();
+        UniqueCoTaskMem<PIDLIST_ABSOLUTE> fullChild(ILCombine(containerPidl.get(), childPtr));
+        if (!fullChild) continue;
+        const NavNode candidate = makeNavNodeFromPidl(fullChild.get(), /*markPinned=*/true, /*isHomeRoot=*/false);
+        if (!navNodeMatches(candidate, target)) continue;
+
+        foundOut = true;
+        if (!invokeUnpin) return true;
+        return invokeContextMenuUnpin(containerFolder.Get(), childPtr, diag);
+    }
+
+    diag = "item not found in shell container";
+    return false;
+}
+
+bool isStillInQuickAccess(const NavNode& node) {
+    bool foundQa = false;
+    std::string ignored;
+    visitShellContainerForNode(
+            L"shell:::{679f85cb-0220-4080-b29b-5540cc05aab6}", node, /*invokeUnpin=*/false, foundQa, ignored);
+    if (foundQa) return true;
+
+    bool foundHome = false;
+    visitShellContainerForNode(
+            L"shell:::{f874310e-b6b7-47dc-bc84-b9e6b38f5903}", node, /*invokeUnpin=*/false, foundHome, ignored);
+    return foundHome;
+}
+
+}  // namespace
+
+bool unpinNavNode(const NavNode& node, std::string& errorOut) {
+    errorOut.clear();
+    ScopedComSta com;
+    if (!com.ok()) {
+        errorOut = "Could not initialize Windows Shell COM to unpin \"" + node.label + "\".";
+        app_log::logError("unpinNavNode failed for \"" + node.label + "\": COM initialization failed");
+        return false;
+    }
+
+    std::string diagPidl;
+    if (!node.opaqueId.empty()) {
+        if (auto absPidl = deserializePidl(node.opaqueId)) {
+            ComPtr<IShellFolder> parentFolder;
+            PCUITEMID_CHILD childPidl = nullptr;
+            const HRESULT hr = SHBindToParent(absPidl.get(), IID_PPV_ARGS(&parentFolder), &childPidl);
+            if (SUCCEEDED(hr) && parentFolder && childPidl != nullptr) {
+                if (invokeContextMenuUnpin(parentFolder.Get(), childPidl, diagPidl) &&
+                    !isStillInQuickAccess(node)) {
+                    app_log::logInfo("Unpinned nav link \"" + node.label + "\" via PIDL (" + diagPidl + ")");
+                    return true;
+                }
+            } else {
+                diagPidl = "SHBindToParent failed (" + formatHresult(hr) + ")";
+            }
+        } else {
+            diagPidl = "PIDL deserialization failed";
+        }
+    }
+
+    bool foundQa = false;
+    std::string diagQa;
+    if (visitShellContainerForNode(
+            L"shell:::{679f85cb-0220-4080-b29b-5540cc05aab6}", node, /*invokeUnpin=*/true, foundQa, diagQa) &&
+        !isStillInQuickAccess(node)) {
+        app_log::logInfo("Unpinned nav link \"" + node.label + "\" via Quick Access container (" + diagQa + ")");
+        return true;
+    }
+
+    bool foundHome = false;
+    std::string diagHome;
+    if (visitShellContainerForNode(
+            L"shell:::{f874310e-b6b7-47dc-bc84-b9e6b38f5903}", node, /*invokeUnpin=*/true, foundHome, diagHome) &&
+        !isStillInQuickAccess(node)) {
+        app_log::logInfo("Unpinned nav link \"" + node.label + "\" via Home container (" + diagHome + ")");
+        return true;
+    }
+
+    if (!foundQa && !foundHome) {
+        app_log::logInfo("Pinned nav link \"" + node.label + "\" is already absent from Quick Access; removing from sidebar");
+        return true;
+    }
+
+    app_log::logError("Failed to unpin nav link \"" + node.label + "\" (path=\"" +
+            win32_internal::wideToUtf8(node.fsPath.wstring()) + "\"): pidl=[" + diagPidl +
+            "] qa=[" + diagQa + "] home=[" + diagHome + "]");
+    errorOut = "Windows could not unpin \"" + node.label +
+            "\" from Quick Access. The pinned shortcut entry may be locked or corrupted in Windows Quick Access.";
     return false;
 }
 

@@ -169,6 +169,7 @@ struct SharedRuntime {
     int getOrLoadNavIconLayer(const platform::NavNode& node);
     int getOrLoadFolderIconLayer(const std::filesystem::path& dir);
     void ensureTemplateNavTreeLoaded();
+    void removePinnedNavNode(const platform::NavNode& target);
     void ensureUiSharedInitialized(float dpi);
     DpiFontEntry& getOrCreateUiFont(float dpi);
     void syncUiFontEntryTexture(DpiFontEntry& entry);

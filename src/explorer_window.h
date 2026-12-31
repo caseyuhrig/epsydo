@@ -536,7 +536,9 @@ struct ExplorerWindow {
             const std::string& message,
             const std::string& confirmLabel,
             const std::string& cancelLabel = "Cancel",
-            std::function<void(bool accepted)> onComplete = nullptr);
+            std::function<void(bool accepted)> onComplete = nullptr,
+            ModalDefaultButton defaultButton = ModalDefaultButton::Confirm);
+    void promptRemoveMissingPinnedNavLink(const platform::NavNode& node);
     void openInputModal(
             ModalTone tone,
             const std::string& title,

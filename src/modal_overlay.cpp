@@ -56,13 +56,50 @@ bool ModalOverlay::onKey(
             return true;
         }
         if (key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER) {
-            app.tryConfirmActiveModal();
+            if (!app.modalState.config.isProgress && !app.modalState.config.hasInput &&
+                app.modalState.focusedButton == ModalHitId::CancelButton) {
+                app.modalState.accepted = false;
+                app.modalState.finished = true;
+            } else {
+                app.tryConfirmActiveModal();
+            }
             return true;
         }
-        if (key == GLFW_KEY_SPACE && app.modalState.hasCheckbox() && !app.modalState.config.hasInput) {
-            app.modalState.toggleCheckbox();
-            app.uiDirty = true;
-            app.needsRender = true;
+        if (app.modalState.hasBothButtons() && !app.modalState.config.hasInput) {
+            if (key == GLFW_KEY_TAB) {
+                app.modalState.focusedButton = (app.modalState.focusedButton == ModalHitId::CancelButton)
+                        ? ModalHitId::ConfirmButton
+                        : ModalHitId::CancelButton;
+                app.uiDirty = true;
+                app.needsRender = true;
+                return true;
+            }
+            if (key == GLFW_KEY_LEFT && app.modalState.focusedButton != ModalHitId::CancelButton) {
+                app.modalState.focusedButton = ModalHitId::CancelButton;
+                app.uiDirty = true;
+                app.needsRender = true;
+                return true;
+            }
+            if (key == GLFW_KEY_RIGHT && app.modalState.focusedButton != ModalHitId::ConfirmButton) {
+                app.modalState.focusedButton = ModalHitId::ConfirmButton;
+                app.uiDirty = true;
+                app.needsRender = true;
+                return true;
+            }
+        }
+        if (key == GLFW_KEY_SPACE && !app.modalState.config.hasInput) {
+            if (app.modalState.hasCheckbox()) {
+                app.modalState.toggleCheckbox();
+                app.uiDirty = true;
+                app.needsRender = true;
+            } else if (!app.modalState.config.isProgress) {
+                if (app.modalState.focusedButton == ModalHitId::CancelButton) {
+                    app.modalState.accepted = false;
+                    app.modalState.finished = true;
+                } else {
+                    app.tryConfirmActiveModal();
+                }
+            }
             return true;
         }
     }

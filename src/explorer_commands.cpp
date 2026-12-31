@@ -310,6 +310,24 @@ void ExplorerWindow::handleExplorerAction(const ExplorerHitResult& hit, const bo
         case ExplorerActionId::NavTreeActivate: {
             NavTreeItem* item = findNavTreeItem(navRoots, hit.nodeId);
             if (item == nullptr) break;
+            if (item->node.isPinned && !item->node.fsPath.empty()) {
+                const std::filesystem::path cleanDir = resolveFullPath(stripTrailingSeparators(item->node.fsPath));
+                std::error_code statusEc;
+                const std::filesystem::file_status st = std::filesystem::status(cleanDir, statusEc);
+                if (statusEc == std::errc::permission_denied) {
+                    app_log::logWarn("Cannot access pinned folder \"" + item->node.label + "\": " +
+                            utf8FromPath(cleanDir) + " (" + statusEc.message() + ")");
+                    showToast("Folder Unavailable",
+                            "Access denied for \"" + item->node.label + "\".",
+                            ModalTone::Danger, 3000);
+                    break;
+                }
+                const bool targetExists = !statusEc && std::filesystem::exists(st);
+                if (!targetExists) {
+                    promptRemoveMissingPinnedNavLink(item->node);
+                    break;
+                }
+            }
             const bool wantToggle = (hit.action == ExplorerActionId::NavTreeToggleExpand) ||
                     (item->node.isVirtualLink && item->node.hasChildren);
             if (wantToggle) {

@@ -53,6 +53,13 @@ void ModalDialogState::init(ModalDialogConfig cfg) {
     progressCanceling = false;
     hovered = ModalHitId::None;
     pressed = ModalHitId::None;
+    if (config.isProgress) {
+        focusedButton = ModalHitId::CancelButton;
+    } else if (config.defaultButton == ModalDefaultButton::Cancel && !config.cancelLabel.empty()) {
+        focusedButton = ModalHitId::CancelButton;
+    } else {
+        focusedButton = ModalHitId::ConfirmButton;
+    }
     draggingSelection = false;
     finished = false;
     accepted = false;
@@ -467,16 +474,26 @@ void appendModalDialogMesh(
     }
 
     // 8. Footer Buttons (optional Cancel + optional Confirm).
+    const bool showCancelFocus = state.hasBothButtons() && !state.config.hasInput &&
+            state.focusedButton == ModalHitId::CancelButton;
+    const bool showConfirmFocus = state.hasBothButtons() && !state.config.hasInput &&
+            state.config.defaultButton == ModalDefaultButton::Cancel &&
+            state.focusedButton == ModalHitId::ConfirmButton;
     if (l.cancelBtn.valid()) {
         const bool disabled = state.config.isProgress && state.progressCanceling;
         const bool hov = !disabled && (state.hovered == ModalHitId::CancelButton);
         const bool prs = !disabled && (state.pressed == ModalHitId::CancelButton && hov);
         const ThemeColor bg = dark
                 ? (prs ? ThemeColor{28, 28, 31, 255}
-                       : (hov ? ThemeColor{42, 42, 46, 255} : ThemeColor{31, 31, 34, 255}))
-                : (prs ? ThemeColor{236, 236, 240, 255}
-                       : (hov ? ThemeColor{246, 246, 249, 255} : ThemeColor{255, 255, 255, 255}));
-        const ThemeColor bd = dark ? ThemeColor{56, 56, 62, 255} : ThemeColor{208, 210, 216, 255};
+                       : (hov ? ThemeColor{52, 52, 58, 255}
+                              : (showCancelFocus ? ThemeColor{44, 44, 50, 255} : ThemeColor{31, 31, 34, 255})))
+                : (prs ? ThemeColor{228, 230, 236, 255}
+                       : (hov ? ThemeColor{242, 244, 248, 255}
+                              : (showCancelFocus ? ThemeColor{238, 240, 246, 255} : ThemeColor{255, 255, 255, 255})));
+        const ThemeColor bd = showCancelFocus
+                ? (dark ? ThemeColor{196, 200, 212, 255} : ThemeColor{60, 64, 74, 255})
+                : (dark ? ThemeColor{56, 56, 62, 255} : ThemeColor{208, 210, 216, 255});
+        const float bdStroke = showCancelFocus ? std::max(1.5f, dip(1.8f, s)) : 1.0f;
         const ThemeColor fg = disabled
                 ? (dark ? ThemeColor{140, 142, 148, 255} : ThemeColor{132, 134, 140, 255})
                 : (dark ? ThemeColor{242, 242, 245, 255} : ThemeColor{26, 26, 28, 255});
@@ -484,7 +501,7 @@ void appendModalDialogMesh(
                 ? std::string("Canceling...")
                 : (state.config.cancelLabel.empty() ? std::string("Cancel") : state.config.cancelLabel);
         mb.rect(l.cancelBtn, bg, btnRad);
-        mb.rect(l.cancelBtn, bd, btnRad, 1.0f);
+        mb.rect(l.cancelBtn, bd, btnRad, bdStroke);
         const float tw = font.measureText(cancelText, UiFontSize::Regular).width;
         mb.text(font, cancelText, UiFontSize::Regular,
                 l.cancelBtn.x0 + (l.cancelBtn.width() - tw) * 0.5f,
@@ -498,10 +515,13 @@ void appendModalDialogMesh(
                 ? (prs ? ThemeColor{152, 28, 18, 255}
                        : (hov ? ThemeColor{178, 36, 22, 255} : ThemeColor{196, 43, 28, 255}))
                 : (prs ? pal.btnPressed : (hov ? pal.btnHover : pal.btnBg));
-        const ThemeColor bd = lightDanger ? ThemeColor{172, 34, 22, 255} : pal.btnBorder;
+        const ThemeColor bd = showConfirmFocus
+                ? (lightDanger ? ThemeColor{255, 206, 206, 255} : pal.accent)
+                : (lightDanger ? ThemeColor{172, 34, 22, 255} : pal.btnBorder);
+        const float bdStroke = showConfirmFocus ? std::max(1.5f, dip(1.8f, s)) : 1.0f;
         const ThemeColor fg = lightDanger ? ThemeColor{255, 255, 255, 255} : pal.btnText;
         mb.rect(l.confirmBtn, bg, btnRad);
-        mb.rect(l.confirmBtn, bd, btnRad, 1.0f);
+        mb.rect(l.confirmBtn, bd, btnRad, bdStroke);
         const float tw = font.measureText(state.config.confirmLabel, UiFontSize::Regular).width;
         mb.text(font, state.config.confirmLabel, UiFontSize::Regular,
                 l.confirmBtn.x0 + (l.confirmBtn.width() - tw) * 0.5f,

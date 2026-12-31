@@ -22,12 +22,18 @@ enum class ModalHitId {
     ConfirmButton,
 };
 
+enum class ModalDefaultButton {
+    Confirm,
+    Cancel,
+};
+
 struct ModalDialogConfig {
     ModalTone tone = ModalTone::Positive;
     std::string title;
     std::string message;
     std::string confirmLabel = "OK";
     std::string cancelLabel = "Cancel";
+    ModalDefaultButton defaultButton = ModalDefaultButton::Confirm;
     bool hasInput = false;
     bool isProgress = false;
     std::string initialInput;
@@ -65,6 +71,7 @@ struct ModalDialogState {
 
     ModalHitId hovered = ModalHitId::None;
     ModalHitId pressed = ModalHitId::None;
+    ModalHitId focusedButton = ModalHitId::ConfirmButton;
     bool draggingSelection = false;
     std::chrono::steady_clock::time_point caretBlinkEpoch{};
 
@@ -80,6 +87,7 @@ struct ModalDialogState {
           progressCanceling(o.progressCanceling),
           hovered(o.hovered),
           pressed(o.pressed),
+          focusedButton(o.focusedButton),
           draggingSelection(o.draggingSelection),
           caretBlinkEpoch(o.caretBlinkEpoch),
           finished(o.finished),
@@ -93,6 +101,7 @@ struct ModalDialogState {
             progressCanceling = o.progressCanceling;
             hovered = o.hovered;
             pressed = o.pressed;
+            focusedButton = o.focusedButton;
             draggingSelection = o.draggingSelection;
             caretBlinkEpoch = o.caretBlinkEpoch;
             finished = o.finished;
@@ -108,6 +117,7 @@ struct ModalDialogState {
           progressCanceling(o.progressCanceling),
           hovered(o.hovered),
           pressed(o.pressed),
+          focusedButton(o.focusedButton),
           draggingSelection(o.draggingSelection),
           caretBlinkEpoch(o.caretBlinkEpoch),
           finished(o.finished),
@@ -121,6 +131,7 @@ struct ModalDialogState {
             progressCanceling = o.progressCanceling;
             hovered = o.hovered;
             pressed = o.pressed;
+            focusedButton = o.focusedButton;
             draggingSelection = o.draggingSelection;
             caretBlinkEpoch = o.caretBlinkEpoch;
             finished = o.finished;
@@ -130,6 +141,10 @@ struct ModalDialogState {
     }
 
     void init(ModalDialogConfig cfg);
+
+    bool hasBothButtons() const {
+        return !config.isProgress && !config.cancelLabel.empty() && !config.confirmLabel.empty();
+    }
 
     bool hasCheckbox() const { return !config.checkboxLabel.empty(); }
     void toggleCheckbox() { config.checkboxChecked = !config.checkboxChecked; }

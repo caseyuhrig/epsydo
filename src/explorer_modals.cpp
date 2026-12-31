@@ -104,18 +104,66 @@ void ExplorerWindow::openConfirmModal(
         const std::string& message,
         const std::string& confirmLabel,
         const std::string& cancelLabel,
-        std::function<void(bool accepted)> onComplete) {
+        std::function<void(bool accepted)> onComplete,
+        const ModalDefaultButton defaultButton) {
     ModalDialogConfig cfg;
     cfg.tone = tone;
     cfg.title = title;
     cfg.message = message;
     cfg.confirmLabel = confirmLabel;
     cfg.cancelLabel = cancelLabel;
+    cfg.defaultButton = defaultButton;
     cfg.hasInput = false;
     openModalDialog(std::move(cfg), nullptr,
             [cb = std::move(onComplete)](const bool accepted, std::string, bool) {
                 if (cb) cb(accepted);
             });
+}
+
+void ExplorerWindow::promptRemoveMissingPinnedNavLink(const platform::NavNode& node) {
+    const std::string displayName = node.label.empty()
+            ? utf8FromPath(node.fsPath.filename())
+            : node.label;
+    const std::string targetStr = utf8FromPath(node.fsPath);
+    app_log::logWarn("Pinned nav link target does not exist: \"" + displayName + "\" -> \"" + targetStr + "\"");
+
+    std::string message = "\"" + displayName + "\" points to a folder that no longer exists";
+    if (!targetStr.empty()) {
+        message += ":\n" + targetStr;
+    } else {
+        message += ".";
+    }
+    message += "\n\nDo you want to delete this pinned link?";
+
+    openConfirmModal(
+            ModalTone::Danger,
+            "Delete Broken Link?",
+            message,
+            "Delete",
+            "Cancel",
+            [this, node, displayName](const bool accepted) {
+                if (!accepted) return;
+                std::string err;
+                if (platform::unpinNavNode(node, err)) {
+                    if (shared != nullptr) {
+                        shared->removePinnedNavNode(node);
+                    }
+                    showToast("Link Deleted",
+                            "Removed \"" + displayName + "\" from Quick Access.",
+                            ModalTone::Positive, 2400);
+                } else {
+                    const std::string detail = err.empty()
+                            ? ("Could not remove \"" + displayName + "\" from Quick Access.")
+                            : err;
+                    openConfirmModal(
+                            ModalTone::Danger,
+                            "Could Not Delete Link",
+                            detail,
+                            "OK",
+                            "");
+                }
+            },
+            ModalDefaultButton::Cancel);
 }
 
 void ExplorerWindow::openInputModal(

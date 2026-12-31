@@ -357,7 +357,11 @@ void ExplorerWindow::navigateThumbnailDirectory(
     if (activeWindow() == nullptr) return;
     const std::filesystem::path cleanDir = resolveFullPath(stripTrailingSeparators(dirPath));
     std::error_code ec;
-    if (!std::filesystem::is_directory(cleanDir, ec) || ec) return;
+    if (!std::filesystem::is_directory(cleanDir, ec) || ec) {
+        app_log::logWarn("Cannot navigate to missing or invalid directory: " + utf8FromPath(cleanDir) +
+                (ec ? (" (" + ec.message() + ")") : ""));
+        return;
+    }
 
     const std::filesystem::path prevDir = activeFolderPath();
     if (recordHistory && !prevDir.empty() && !pathsEqual(prevDir, cleanDir) && !explorerTabs.empty()) {

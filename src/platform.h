@@ -238,6 +238,7 @@ RgbaBitmap renderPdfFirstPageRgba(
 std::vector<NavNode> loadRootNavNodes();
 std::vector<NavNode> loadChildNavNodes(const NavNode& parent);
 bool activateVirtualNavNode(const NavNode& node);
+bool unpinNavNode(const NavNode& node, std::string& errorOut);
 RgbaBitmap extractNavNodeIconRgba(const NavNode& node, int iconPx);
 std::optional<std::filesystem::path> pickFolderDialog(
         GLFWwindow* ownerWindow, const std::string& title, const std::string& okButtonLabel);
