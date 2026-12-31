@@ -200,10 +200,12 @@ struct ExplorerWindow : public IUiWindowHost {
     std::vector<ExplorerTab> explorerTabs;
     size_t activeTabIndex = 0;
     std::vector<NavTreeItem> navRoots;
+    UiScrollbar navScrollbar;
+    UiScrollbar gridScrollbar;
     ExplorerRegions explorerRegions;
     ExplorerUiState explorerState;
     std::unique_ptr<LayoutManager> layoutManager =
-            std::make_unique<ExplorerLayout>(explorerRegions, explorerState);
+            std::make_unique<ExplorerLayout>(explorerRegions, explorerState, navScrollbar, gridScrollbar);
     std::vector<ExplorerTileCaption> currentVisibleCaptions;
     std::vector<ExplorerTileTvOverlay> currentVisibleTvOverlays;
     std::vector<UiRect> currentSelectedTiles;

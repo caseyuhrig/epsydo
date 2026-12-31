@@ -308,15 +308,17 @@ void NavigationController::prepareExplorerStateAndRegions(const int fbWidth, con
     win_.explorerState.gridMaxScrollY = gm.maxScrollY;
     win_.explorerState.gridViewportH = static_cast<double>(gm.gridH);
     win_.explorerState.gridScrollY = std::clamp(win_.thumbScrollY, 0.0, gm.maxScrollY);
-    updateExplorerGridScrollbar(win_.explorerRegions, win_.explorerState);
+    win_.gridScrollbar.compute(
+            win_.explorerRegions.gridRect, win_.explorerRegions.dpiScale,
+            win_.explorerState.gridScrollY, win_.explorerState.gridMaxScrollY, win_.explorerState.gridViewportH);
     win_.navScrollY = std::clamp(win_.navScrollY, 0.0f, win_.explorerRegions.navMaxScrollY);
     win_.explorerState.navScrollY = win_.navScrollY;
 }
 
 void NavigationController::scrollNavToThumbTop(const float desiredThumbY0) {
-    if (!win_.explorerRegions.navScrollbar.valid() || win_.explorerRegions.navMaxScrollY <= 0.0f) return;
+    if (!win_.navScrollbar.valid() || win_.explorerRegions.navMaxScrollY <= 0.0f) return;
     const float next = static_cast<float>(
-            win_.explorerRegions.navScrollbar.scrollForThumbTop(desiredThumbY0, win_.explorerRegions.navMaxScrollY));
+            win_.navScrollbar.scrollForThumbTop(desiredThumbY0, win_.explorerRegions.navMaxScrollY));
     if (std::abs(next - win_.navScrollY) > 0.1f) {
         win_.navScrollY = next;
         win_.uiDirty = true;

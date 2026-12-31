@@ -223,7 +223,7 @@ void onMouseButton(GLFWwindow* window, const int button, const int action, const
         } else {
             app->navScrollbarDragging = true;
             double jumpScrollY = 0.0;
-            if (app->explorerRegions.navScrollbar.beginDrag(
+            if (app->navScrollbar.beginDrag(
                         static_cast<float>(cy), app->explorerRegions.navMaxScrollY,
                         app->navScrollbarDragOffsetY, jumpScrollY)) {
                 app->navScrollY = static_cast<float>(jumpScrollY);
@@ -243,7 +243,7 @@ void onMouseButton(GLFWwindow* window, const int button, const int action, const
         } else {
             app->gridScrollbarDragging = true;
             double jumpScrollY = 0.0;
-            if (app->explorerRegions.gridScrollbar.beginDrag(
+            if (app->gridScrollbar.beginDrag(
                         static_cast<float>(cy), app->explorerState.gridMaxScrollY,
                         app->gridScrollbarDragOffsetY, jumpScrollY)) {
                 app->thumbScrollY = jumpScrollY;

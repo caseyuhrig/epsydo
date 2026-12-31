@@ -104,55 +104,14 @@ std::vector<UiDropdownItem> buildDropdownItems(const ExplorerUiState& state) {
 
 }  // namespace
 
-void ExplorerRegions::clear() {
-    fbWidth = 0;
-    fbHeight = 0;
-    dpiScale = 1.0f;
-    borderPx = 1;
-
-    titleBar = {};
-    addressBar = {};
-    commandBar = {};
-    navPane = {};
-    navSplitter = {};
-    gridRect = {};
-    statusBar = {};
-
-    tabRects.clear();
-    tabCloseRects.clear();
-    newTabRect = {};
-    btnMinimize = {};
-    btnMaximize = {};
-    btnClose = {};
-
-    btnBack = {};
-    btnForward = {};
-    btnUp = {};
-    btnRefresh = {};
-    addressPill = {};
-    breadcrumbRects.clear();
-    searchPill = {};
-    searchClearRect = {};
-
-    commandToolbar.buttons.clear();
-    commandToolbar.separatorsX.clear();
-    dropdown.rect = {};
-    dropdown.items.clear();
-    dropdown.colorSwatchRects.clear();
-
-    navRowHeight = 28.0f;
-    navMaxScrollY = 0.0f;
-    navScrollbar.clear();
-    gridScrollbar.clear();
-
-    statusThumbMinus = {};
-    statusThumbPlus = {};
-}
-
 void ExplorerLayout::computeExplicit(const LayoutContext& ctx) {
     ExplorerRegions& r = regions_;
     const ExplorerUiState& state = state_;
-    r.clear();
+    r = {};
+    r.navScrollbar = &navScrollbar_;
+    r.gridScrollbar = &gridScrollbar_;
+    navScrollbar_.clear();
+    gridScrollbar_.clear();
     if (ctx.theme == nullptr || ctx.font == nullptr) return;
     const Theme& theme = *ctx.theme;
     UiFontAtlas& font = *ctx.font;
@@ -170,7 +129,7 @@ void ExplorerLayout::computeExplicit(const LayoutContext& ctx) {
 
     if (!state.chromeVisible) {
         r.gridRect = {b, b, std::max(b, fw - b), std::max(b, fh - b)};
-        updateExplorerGridScrollbar(r, state);
+        gridScrollbar_.compute(r.gridRect, r.dpiScale, state.gridScrollY, state.gridMaxScrollY, state.gridViewportH);
         return;
     }
 
@@ -272,11 +231,11 @@ void ExplorerLayout::computeExplicit(const LayoutContext& ctx) {
     if (r.navPane.valid()) {
         const float contentH = static_cast<float>(state.navRows.size()) * r.navRowHeight + dip(12.0f, r.dpiScale);
         r.navMaxScrollY = std::max(0.0f, contentH - r.navPane.height());
-        r.navScrollbar.compute(r.navPane, r.dpiScale, state.navScrollY, r.navMaxScrollY, r.navPane.height());
+        navScrollbar_.compute(r.navPane, r.dpiScale, state.navScrollY, r.navMaxScrollY, r.navPane.height());
     }
 
     // Main thumbnail grid scrollbar metrics.
-    updateExplorerGridScrollbar(r, state);
+    gridScrollbar_.compute(r.gridRect, r.dpiScale, state.gridScrollY, state.gridMaxScrollY, state.gridViewportH);
 
     // Status bar trailing zoom controls.
     const UiStatusBarLayout sbLayout = computeUiStatusBarLayout(r.statusBar, r.dpiScale);
@@ -284,17 +243,15 @@ void ExplorerLayout::computeExplicit(const LayoutContext& ctx) {
     r.statusThumbPlus = sbLayout.plusBtn;
 }
 
-void updateExplorerGridScrollbar(ExplorerRegions& r, const ExplorerUiState& state) {
-    r.gridScrollbar.compute(r.gridRect, r.dpiScale, state.gridScrollY, state.gridMaxScrollY, state.gridViewportH);
-}
-
 ExplorerHitResult hitTestExplorerUi(
         const ExplorerRegions& r,
         const ExplorerUiState& state,
         const float px, const float py) {
     if (!state.chromeVisible) {
-        if (const UiScrollbarPart part = r.gridScrollbar.hitTest(px, py); part != UiScrollbarPart::None) {
-            return {ExplorerActionId::GridScrollbar, -1, 0, part};
+        if (r.gridScrollbar != nullptr) {
+            if (const UiScrollbarPart part = r.gridScrollbar->hitTest(px, py); part != UiScrollbarPart::None) {
+                return {ExplorerActionId::GridScrollbar, -1, 0, part};
+            }
         }
         if (r.gridRect.contains(px, py)) {
             return {ExplorerActionId::GridArea, -1, 0};
@@ -365,11 +322,15 @@ ExplorerHitResult hitTestExplorerUi(
     if (r.navSplitter.valid() && r.navSplitter.contains(px, py)) {
         return {ExplorerActionId::NavSplitter, -1, 0};
     }
-    if (const UiScrollbarPart part = r.navScrollbar.hitTest(px, py); part != UiScrollbarPart::None) {
-        return {ExplorerActionId::NavScrollbar, -1, 0, part};
+    if (r.navScrollbar != nullptr) {
+        if (const UiScrollbarPart part = r.navScrollbar->hitTest(px, py); part != UiScrollbarPart::None) {
+            return {ExplorerActionId::NavScrollbar, -1, 0, part};
+        }
     }
-    if (const UiScrollbarPart part = r.gridScrollbar.hitTest(px, py); part != UiScrollbarPart::None) {
-        return {ExplorerActionId::GridScrollbar, -1, 0, part};
+    if (r.gridScrollbar != nullptr) {
+        if (const UiScrollbarPart part = r.gridScrollbar->hitTest(px, py); part != UiScrollbarPart::None) {
+            return {ExplorerActionId::GridScrollbar, -1, 0, part};
+        }
     }
 
     // Navigation tree rows.
@@ -508,7 +469,7 @@ void buildExplorerUiMesh(
         drawUiToolbar(mb, font, theme, s, r.commandBar, r.commandToolbar, hoveredCmdIdx);
 
         // 5. Left navigation tree.
-        if (r.navPane.valid()) {
+        if (r.navPane.valid() && r.navScrollbar != nullptr) {
             const int hoveredNavRow =
                     (state.hovered.action == ExplorerActionId::NavTreeActivate ||
                      state.hovered.action == ExplorerActionId::NavTreeToggleExpand)
@@ -517,7 +478,7 @@ void buildExplorerUiMesh(
                     mb, font, theme, s,
                     r.navPane, r.navRowHeight, state.navScrollY,
                     state.navRows, hoveredNavRow,
-                    r.navScrollbar, state.navScrollbarDragging,
+                    *r.navScrollbar, state.navScrollbarDragging,
                     state.hovered.action == ExplorerActionId::NavScrollbar
                             ? state.hovered.scrollbarPart : UiScrollbarPart::None);
         }
@@ -533,9 +494,11 @@ void buildExplorerUiMesh(
     }
 
     // 7. Grid scrollbar & thumbnail tile overlays (drawn in both Explorer and Minimal modes).
-    r.gridScrollbar.draw(mb, font, theme, s, state.gridScrollbarDragging,
-            state.hovered.action == ExplorerActionId::GridScrollbar
-                    ? state.hovered.scrollbarPart : UiScrollbarPart::None);
+    if (r.gridScrollbar != nullptr) {
+        r.gridScrollbar->draw(mb, font, theme, s, state.gridScrollbarDragging,
+                state.hovered.action == ExplorerActionId::GridScrollbar
+                        ? state.hovered.scrollbarPart : UiScrollbarPart::None);
+    }
 
     drawExplorerTileOverlays(
             mb, font, theme, s, r.gridRect, state.thumbCellSize,

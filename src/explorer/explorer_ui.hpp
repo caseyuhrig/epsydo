@@ -180,13 +180,11 @@ struct ExplorerRegions {
 
     float navRowHeight = 28.0f;
     float navMaxScrollY = 0.0f;
-    UiScrollbar navScrollbar;
-    UiScrollbar gridScrollbar;
+    const UiScrollbar* navScrollbar = nullptr;
+    const UiScrollbar* gridScrollbar = nullptr;
 
     UiRect statusThumbMinus;
     UiRect statusThumbPlus;
-
-    void clear();
 };
 
 constexpr float EXPLORER_SEARCH_PAD_LEFT_DIP = UI_SEARCH_PAD_LEFT_DIP;
@@ -259,11 +257,18 @@ struct ExplorerUiState {
 };
 
 // Explicit layout manager for an Explorer window (arranges title bar, address bar,
-// command bar, nav sidebar, thumbnail grid, status bar, and active dropdown).
+// command bar, nav sidebar, thumbnail grid, status bar, scrollbars, and active dropdown).
 class ExplorerLayout final : public ExplicitLayout {
 public:
-    ExplorerLayout(ExplorerRegions& regions, const ExplorerUiState& state)
-            : regions_(regions), state_(state) {}
+    ExplorerLayout(
+            ExplorerRegions& regions,
+            const ExplorerUiState& state,
+            UiScrollbar& navScrollbar,
+            UiScrollbar& gridScrollbar)
+            : regions_(regions)
+            , state_(state)
+            , navScrollbar_(navScrollbar)
+            , gridScrollbar_(gridScrollbar) {}
 
 protected:
     void computeExplicit(const LayoutContext& ctx) override;
@@ -271,11 +276,9 @@ protected:
 private:
     ExplorerRegions& regions_;
     const ExplorerUiState& state_;
+    UiScrollbar& navScrollbar_;
+    UiScrollbar& gridScrollbar_;
 };
-
-// Updates only the grid scrollbar layout after thumbnail grid scroll metrics are known,
-// avoiding a full second ExplorerLayout pass.
-void updateExplorerGridScrollbar(ExplorerRegions& regions, const ExplorerUiState& state);
 
 // Hit-tests client pixel coordinates against computed Explorer regions.
 ExplorerHitResult hitTestExplorerUi(
