@@ -106,15 +106,15 @@ void ThumbGridController::populateAspectRatios(const bool probeUncachedImages) {
                 const float ar = std::clamp(
                         static_cast<float>(slot.width) / static_cast<float>(slot.height), 0.45f, 2.8f);
                 win_.thumbAspectRatios[i] = ar;
-                if (win_.shared != nullptr && !slot.pathKey.empty()) {
-                    win_.shared->cacheAspectRatio(slot.pathKey, ar);
+                if (win_.runtime != nullptr && !slot.pathKey.empty()) {
+                    win_.runtime->mediaCache.setAspectRatio(slot.pathKey, ar);
                 }
                 continue;
             }
         }
         const std::string key = utf8FromPath(win_.thumbFiles[i]);
-        if (win_.shared != nullptr) {
-            if (const auto it = win_.shared->aspectRatioCache.find(key); it != win_.shared->aspectRatioCache.end()) {
+        if (win_.runtime != nullptr) {
+            if (const auto it = win_.runtime->mediaCache.aspectRatios.find(key); it != win_.runtime->mediaCache.aspectRatios.end()) {
                 win_.thumbAspectRatios[i] = it->second;
                 continue;
             }
@@ -125,8 +125,8 @@ void ThumbGridController::populateAspectRatios(const bool probeUncachedImages) {
                 const float ar = std::clamp(
                         static_cast<float>(w) / static_cast<float>(h), 0.45f, 2.8f);
                 win_.thumbAspectRatios[i] = ar;
-                if (win_.shared != nullptr) {
-                    win_.shared->cacheAspectRatio(key, ar);
+                if (win_.runtime != nullptr) {
+                    win_.runtime->mediaCache.setAspectRatio(key, ar);
                 }
             }
             probedCount++;
@@ -416,7 +416,7 @@ void ThumbGridController::ensureResourcesInitialized() {
     uploadPlaceholderLayer(THUMB_FAILED_LAYER, kFailedPlaceholder);
 
     if (win_.thumbMaterialInstance == nullptr) {
-        win_.thumbMaterialInstance = win_.shared->thumbMaterial->createInstance();
+        win_.thumbMaterialInstance = win_.runtime->thumbMaterial->createInstance();
         win_.thumbMaterialInstance->setParameter("background", float3{CLEAR_LINEAR, CLEAR_LINEAR, CLEAR_LINEAR});
     }
     win_.thumbMaterialInstance->setParameter("thumbs", win_.thumbArrayTexture, thumbArraySampler());
@@ -621,8 +621,8 @@ void ThumbGridController::invalidateFolderThumbForDir(const std::filesystem::pat
         ThumbGenerator::invalidateFolderThumbCache(cur);
 
         const std::string targetKey = utf8FromPath(cur);
-        if (win_.shared != nullptr && !targetKey.empty()) {
-            for (const auto& win : win_.shared->windows) {
+        if (win_.runtime != nullptr && !targetKey.empty()) {
+            for (const auto& win : win_.runtime->windows) {
                 if (!win) continue;
                 bool evictedActive = false;
                 for (uint32_t i = 0; i < THUMB_DYNAMIC_SLOTS; i++) {
@@ -656,12 +656,12 @@ bool ThumbGridController::pollAndUploadCompleted() {
     win_.thumbCache.pollCompleted(ready, 16);
 
     std::vector<CompletedThumb> readyMedia;
-    if (win_.shared != nullptr) {
+    if (win_.runtime != nullptr) {
         const MediaArtMode artMode = win_.useMoviePosters
                 ? MediaArtMode::MoviePoster
                 : MediaArtMode::LandscapeCard;
         readyMedia.reserve(8);
-        win_.shared->mediaArt.pollCompleted(win_.windowId, win_.thumbFolderGen, artMode, readyMedia, 8);
+        win_.runtime->mediaArt.pollCompleted(win_.windowId, win_.thumbFolderGen, artMode, readyMedia, 8);
     }
     if (ready.empty() && readyMedia.empty()) return false;
 
@@ -701,8 +701,8 @@ bool ThumbGridController::pollAndUploadCompleted() {
                     }
                 }
                 if (!cacheKey.empty()) {
-                    if (win_.shared != nullptr) {
-                        win_.shared->cacheMediaTitle(cacheKey, cleanTitle);
+                    if (win_.runtime != nullptr) {
+                        win_.runtime->mediaCache.setMediaTitle(cacheKey, cleanTitle);
                     }
                     for (auto& ov : win_.thumbMediaOverlays) {
                         if (ov.has_value() && ov->cacheKey == cacheKey && ov->title != cleanTitle) {
@@ -902,14 +902,14 @@ bool ThumbGridController::pollAndUploadCompleted() {
         win_.thumbFileToSlot[done.fileIndex] = slotIdx;
         win_.thumbFailedIndices.erase(done.fileIndex);
 
-        if (done.colorMask != 0 && win_.shared != nullptr && !gpuSlot.pathKey.empty()) {
-            win_.shared->cacheColorMask(gpuSlot.pathKey, done.colorMask);
+        if (done.colorMask != 0 && win_.runtime != nullptr && !gpuSlot.pathKey.empty()) {
+            win_.runtime->mediaCache.setColorMask(gpuSlot.pathKey, done.colorMask);
         }
         if (done.isFullFrameThumb && done.width > 0 && done.height > 0) {
             const float ar = std::clamp(
                     static_cast<float>(done.width) / static_cast<float>(done.height), 0.45f, 2.8f);
-            if (win_.shared != nullptr && !gpuSlot.pathKey.empty()) {
-                win_.shared->cacheAspectRatio(gpuSlot.pathKey, ar);
+            if (win_.runtime != nullptr && !gpuSlot.pathKey.empty()) {
+                win_.runtime->mediaCache.setAspectRatio(gpuSlot.pathKey, ar);
             }
             if (done.fileIndex < win_.thumbAspectRatios.size() &&
                 std::abs(win_.thumbAspectRatios[done.fileIndex] - ar) > 0.02f) {
@@ -953,8 +953,8 @@ bool ThumbGridController::pollAndUploadCompleted() {
 }
 
 void ThumbGridController::stopVideoPreview() {
-    if (win_.shared != nullptr) {
-        win_.shared->flushAudioHoverVolumeIfDue(/*force=*/true);
+    if (win_.runtime != nullptr) {
+        win_.runtime->flushAudioHoverVolumeIfDue(/*force=*/true);
     }
     if (win_.hoverPreview.stop()) {
         win_.thumbGridDirty = true;

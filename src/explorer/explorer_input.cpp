@@ -360,7 +360,7 @@ void onCursorPos(GLFWwindow* window, const double xpos, const double ypos) {
                             std::max(12, app->active().viewportWidth - 12));
                     const int grabY = std::clamp(static_cast<int>(std::lround(app->tabDragStartY)), 8, 44);
                     app->nav.cancelTabDrag();
-                    if (app->shared != nullptr && app->shared->windows.size() > 1) {
+                    if (app->runtime != nullptr && app->runtime->windows.size() > 1) {
                         app->tearOffDragActive = true;
                         app->tearOffDragGrabX = grabX;
                         app->tearOffDragGrabY = grabY;

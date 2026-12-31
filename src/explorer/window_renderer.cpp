@@ -286,12 +286,12 @@ bool WindowRenderer::renderSlot(WindowSlot& slot, const bool waitForPresent, con
         slot.swapChainHeight = fbHeight;
     }
 
-    if (win_.uiMesh.visibleInScene && win_.shared != nullptr) {
-        const int curDpiKey = SharedRuntime::quantizeUiDpi(win_.currentDpiScale());
+    if (win_.uiMesh.visibleInScene && win_.runtime != nullptr) {
+        const int curDpiKey = UiRuntime::quantizeDpi(win_.currentDpiScale());
         if (curDpiKey != win_.boundUiFontDpiKey) {
             win_.uiDirty = true;
-        } else if (const auto it = win_.shared->uiFontsByDpi.find(curDpiKey); it != win_.shared->uiFontsByDpi.end()) {
-            if (it->second.texture != win_.boundUiFontTexture || it->second.uploadedGen != win_.boundUiFontGen) {
+        } else if (const UiRuntime::DpiFontEntry* fontEntry = win_.runtime->ui.findFont(curDpiKey); fontEntry != nullptr) {
+            if (fontEntry->texture != win_.boundUiFontTexture || fontEntry->uploadedGen != win_.boundUiFontGen) {
                 win_.uiDirty = true;
             }
         }
@@ -386,10 +386,10 @@ bool WindowRenderer::swapToStandby(const WindowRect& targetRect, const std::opti
 }
 
 void WindowRenderer::syncUiFontTextureIfNeeded() {
-    if (win_.shared == nullptr) return;
+    if (win_.runtime == nullptr) return;
     const float dpi = win_.currentDpiScale();
-    const int dpiKey = SharedRuntime::quantizeUiDpi(dpi);
-    SharedRuntime::DpiFontEntry& entry = win_.shared->getOrCreateUiFont(dpi);
+    const int dpiKey = UiRuntime::quantizeDpi(dpi);
+    UiRuntime::DpiFontEntry& entry = win_.runtime->ui.getOrCreateFont(dpi);
     if (win_.uiMaterialInstance != nullptr && entry.texture != nullptr &&
         (win_.boundUiFontDpiKey != dpiKey || win_.boundUiFontTexture != entry.texture)) {
         filament::TextureSampler sampler(
@@ -404,17 +404,17 @@ void WindowRenderer::syncUiFontTextureIfNeeded() {
 }
 
 void WindowRenderer::ensureUiResourcesInitialized() {
-    if (win_.engine == nullptr || win_.shared == nullptr) return;
+    if (win_.engine == nullptr || win_.runtime == nullptr) return;
     const float dpi = win_.currentDpiScale();
-    win_.shared->ensureUiSharedInitialized(dpi);
+    win_.runtime->ensureUiSharedInitialized(dpi);
     if (win_.uiMaterialInstance == nullptr) {
         win_.theme = Theme::fromSystem();
-        win_.uiMaterialInstance = win_.shared->uiMaterial->createInstance();
+        win_.uiMaterialInstance = win_.runtime->ui.uiMaterial->createInstance();
         filament::TextureSampler sampler(
                 filament::TextureSampler::MinFilter::LINEAR,
                 filament::TextureSampler::MagFilter::LINEAR,
                 filament::TextureSampler::WrapMode::CLAMP_TO_EDGE);
-        win_.uiMaterialInstance->setParameter("iconAtlas", win_.shared->uiIconArrayTexture, sampler);
+        win_.uiMaterialInstance->setParameter("iconAtlas", win_.runtime->ui.iconArrayTexture, sampler);
         win_.boundUiFontDpiKey = 0;
         win_.boundUiFontTexture = nullptr;
         win_.boundUiFontGen = 0;

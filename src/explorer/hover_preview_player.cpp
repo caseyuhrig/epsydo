@@ -85,8 +85,8 @@ void HoverPreviewPlayer::updateTarget(ExplorerWindow& app, const int hitIndex) {
 }
 
 void HoverPreviewPlayer::tick(ExplorerWindow& app) {
-    if (app.shared != nullptr) {
-        app.shared->flushAudioHoverVolumeIfDue(/*force=*/false);
+    if (app.runtime != nullptr) {
+        app.runtime->flushAudioHoverVolumeIfDue(/*force=*/false);
     }
     if (!app.thumbnailMode ||
         app.overlays.blocksHoverPreview(app) ||
@@ -120,8 +120,8 @@ void HoverPreviewPlayer::tick(ExplorerWindow& app) {
         bool started = false;
         if (isAudio_) {
             auto stream = std::make_unique<media::AudioPreviewStream>();
-            const float vol01 = (app.shared != nullptr)
-                    ? (static_cast<float>(app.shared->audioHoverVolume) / 100.0f)
+            const float vol01 = (app.runtime != nullptr)
+                    ? (static_cast<float>(app.runtime->audioHoverVolume) / 100.0f)
                     : (static_cast<float>(SettingsConfig::kDefaultAudioHoverVolume) / 100.0f);
             if (stream->start(path_, /*frameDim=*/384, /*fps=*/30, vol01)) {
                 stream_ = std::move(stream);

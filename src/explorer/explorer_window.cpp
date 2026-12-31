@@ -360,7 +360,7 @@ void ExplorerWindow::destroy() {
     folderIndex.requestStop();
     prefetcher.requestStop();
     thumbCache.requestStop();
-    if (shared != nullptr) shared->mediaArt.cancelWindow(windowId);
+    if (runtime != nullptr) runtime->mediaArt.cancelWindow(windowId);
     folderWatcher.stop();
     folderIndex.stop();
     prefetcher.stop();

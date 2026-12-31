@@ -83,7 +83,7 @@ void ImageViewController::toggleSlideshow() {
             }
             if (!foundImg) {
                 const auto allImgs = win_.folderIndex.allFiles();
-                if (!allImgs.empty() && win_.shared != nullptr) {
+                if (!allImgs.empty() && win_.runtime != nullptr) {
                     PendingOpenImage req;
                     req.sourceId = win_.windowId;
                     req.imagePath = allImgs.front();
@@ -97,7 +97,7 @@ void ImageViewController::toggleSlideshow() {
                     req.galleryMode = win_.thumbGalleryMode;
                     req.useMoviePosters = win_.useMoviePosters;
                     req.startSlideshow = true;
-                    win_.shared->pendingOpenImage = std::move(req);
+                    win_.runtime->pendingOpenImage = std::move(req);
                 }
                 return;
             }
@@ -624,8 +624,8 @@ void ImageViewController::uploadDecodedImage(LoadedImage& decoded, const std::st
 bool ImageViewController::loadImage(const std::filesystem::path& filePath, const bool resizeWindow, const bool updateFolderIndex) {
     if (win_.thumbnailMode) {
         win_.thumbCache.clearPending();
-        if (win_.shared != nullptr) {
-            win_.shared->mediaArt.cancelWindow(win_.windowId);
+        if (win_.runtime != nullptr) {
+            win_.runtime->mediaArt.cancelWindow(win_.windowId);
         }
     }
     const file_utils::FileStamp loadedStamp = file_utils::readFileStamp(filePath);

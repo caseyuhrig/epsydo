@@ -168,9 +168,10 @@ endif()
 
 add_executable(epsydo
     src/main.cpp
-    src/explorer/shared_runtime.cpp
+    src/explorer/explorer_app.cpp
     src/explorer/explorer_context_menu.cpp
     src/explorer/explorer_input.cpp
+    src/explorer/shell_nav_store.cpp
     src/ui/theme.cpp
     src/explorer/explorer_window.cpp
     src/media/animation_player.cpp
@@ -228,6 +229,7 @@ add_executable(epsydo
     src/ui/ui_input_router.cpp
     src/ui/ui_menu.cpp
     src/ui/ui_overlay_stack.cpp
+    src/ui/ui_runtime.cpp
     src/ui/ui_scrollbar.cpp
     src/ui/ui_search_box.cpp
     src/ui/ui_split_pane.cpp

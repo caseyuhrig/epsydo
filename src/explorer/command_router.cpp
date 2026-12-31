@@ -211,7 +211,7 @@ std::vector<UiDropdownItem> CommandRouter::buildDropdownItems() const {
         pushItem(ExplorerMenuAction::SortDescending, "Descending", "", !asc, true);
     } else if (openDrop == ExplorerDropdownKind::View) {
         const int cellSize = win_.thumbLayout.cellSize;
-        const bool hasTmdbKey = (win_.shared != nullptr) && win_.shared->mediaArt.hasTmdbApiKey();
+        const bool hasTmdbKey = (win_.runtime != nullptr) && win_.runtime->mediaArt.hasTmdbApiKey();
         pushItem(ExplorerMenuAction::ViewGridUniform, "Uniform grid", "G", !win_.thumbGalleryMode, true);
         pushItem(ExplorerMenuAction::ViewGalleryJustified, "Justified gallery", "G", win_.thumbGalleryMode, true);
         pushSep();

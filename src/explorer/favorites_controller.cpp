@@ -28,8 +28,8 @@ size_t FavoritesController::renameDirectory(const std::filesystem::path& oldDir,
 }
 
 void FavoritesController::syncToSiblingWindows() {
-    if (win_.shared == nullptr) return;
-    for (const auto& win : win_.shared->windows) {
+    if (win_.runtime == nullptr) return;
+    for (const auto& win : win_.runtime->windows) {
         if (!win || win.get() == &win_ || win->destroyed || win->closeRequested) continue;
         win->favorites.syncFrom(*this);
         if (win->thumbnailMode && win->filters.favoritesOnly) {

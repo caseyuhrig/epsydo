@@ -69,9 +69,9 @@ WindowRect NavigationController::defaultExplorerWindowRect(const MonitorBounds& 
 }
 
 void NavigationController::ensureNavTreeLoaded() {
-    if (win_.navInitialized || win_.shared == nullptr) return;
-    win_.shared->ensureTemplateNavTreeLoaded();
-    win_.navRoots = win_.shared->templateNavRoots;
+    if (win_.navInitialized || win_.runtime == nullptr) return;
+    win_.runtime->navStore.ensureLoaded(win_.runtime->ui);
+    win_.navRoots = win_.runtime->navStore.templateRoots;
     win_.navInitialized = true;
     win_.navRowsCacheDirty = true;
 }
@@ -97,11 +97,9 @@ void NavigationController::flattenNavTree(
         row.expanded = item.expanded;
         row.isPinned = item.node.isPinned;
         row.selected = !activeDir.empty() && !item.node.fsPath.empty() && pathsEqual(item.node.fsPath, activeDir);
-        if (win_.shared != nullptr) {
-            if (const auto it = win_.shared->navIconKeyToLayer.find(
-                    !item.node.iconKey.empty() ? item.node.iconKey : ("node:" + std::to_string(item.node.id)));
-                it != win_.shared->navIconKeyToLayer.end()) {
-                row.iconLayer = it->second;
+        if (win_.runtime != nullptr) {
+            if (const int layer = win_.runtime->navStore.findNavIconLayer(win_.runtime->ui, item.node); layer >= 0) {
+                row.iconLayer = layer;
             }
         }
         out.push_back(std::move(row));
@@ -177,8 +175,8 @@ void NavigationController::prepareExplorerStateAndRegions(const int fbWidth, con
     bool tabsNeedRebuild = tabViews.size() != win_.explorerTabs.size();
     if (!tabsNeedRebuild) {
         for (size_t i = 0; i < win_.explorerTabs.size(); i++) {
-            const int tabIconLayer = (win_.shared != nullptr)
-                    ? win_.shared->getOrLoadFolderIconLayer(win_.explorerTabs[i].directory)
+            const int tabIconLayer = (win_.runtime != nullptr)
+                    ? win_.runtime->navStore.getOrLoadFolderIconLayer(win_.runtime->ui, win_.explorerTabs[i].directory)
                     : -1;
             if (tabViews[i].active != (i == win_.activeTabIndex) ||
                 tabViews[i].iconLayer != tabIconLayer ||
@@ -196,8 +194,8 @@ void NavigationController::prepareExplorerStateAndRegions(const int fbWidth, con
             tv.title = folderDisplayName(win_.explorerTabs[i].directory);
             tv.directory = win_.explorerTabs[i].directory;
             tv.active = (i == win_.activeTabIndex);
-            tv.iconLayer = (win_.shared != nullptr)
-                    ? win_.shared->getOrLoadFolderIconLayer(win_.explorerTabs[i].directory)
+            tv.iconLayer = (win_.runtime != nullptr)
+                    ? win_.runtime->navStore.getOrLoadFolderIconLayer(win_.runtime->ui, win_.explorerTabs[i].directory)
                     : -1;
             tabViews.push_back(std::move(tv));
         }
@@ -460,7 +458,7 @@ void NavigationController::openNewTab(const std::filesystem::path& dirPath) {
 }
 
 void NavigationController::openFolderInNewWindow(const std::filesystem::path& dirPath) {
-    if (win_.shared == nullptr) return;
+    if (win_.runtime == nullptr) return;
     std::filesystem::path target = dirPath.empty() ? win_.activeFolderPath() : dirPath;
     if (target.empty()) target = platform::userHomeDir();
     target = resolveFullPath(stripTrailingSeparators(target));
@@ -471,7 +469,7 @@ void NavigationController::openFolderInNewWindow(const std::filesystem::path& di
     req.sourceId = win_.windowId;
     req.directory = std::move(target);
     req.monitor = (win_.activeWindow() != nullptr) ? monitorForWindow(win_.activeWindow()) : win_.fullscreenMonitor;
-    win_.shared->pendingNewExplorer = std::move(req);
+    win_.runtime->pendingNewExplorer = std::move(req);
 }
 
 void NavigationController::switchTab(const size_t idx) {
@@ -520,7 +518,7 @@ void NavigationController::cancelTabDrag() {
 }
 
 void NavigationController::detachTabToNewWindow(const size_t idx, const float clientDropX, const float clientDropY) {
-    if (!win_.thumbnailMode || win_.shared == nullptr || idx >= win_.explorerTabs.size() || win_.explorerTabs.size() <= 1) return;
+    if (!win_.thumbnailMode || win_.runtime == nullptr || idx >= win_.explorerTabs.size() || win_.explorerTabs.size() <= 1) return;
     syncActiveTabState(win_.activeFolderPath());
     const ExplorerTab& tab = win_.explorerTabs[idx];
     if (tab.directory.empty()) return;
@@ -561,7 +559,7 @@ void NavigationController::detachTabToNewWindow(const size_t idx, const float cl
     req.onlineMediaArt = win_.onlineMediaArt;
     req.sortOrder = win_.folderIndex.sortOrder();
     req.sortAscending = win_.folderIndex.sortAscending();
-    win_.shared->pendingTearOff = std::move(req);
+    win_.runtime->pendingTearOff = std::move(req);
 }
 
 void NavigationController::toggleChrome() {
@@ -612,9 +610,9 @@ void NavigationController::setThumbGalleryMode(const bool enabled) {
 }
 
 void NavigationController::scheduleMediaArtForCurrentFolder() {
-    if (win_.shared == nullptr || !win_.thumbnailMode) return;
+    if (win_.runtime == nullptr || !win_.thumbnailMode) return;
     if (!win_.onlineMediaArt) {
-        win_.shared->mediaArt.cancelWindow(win_.windowId);
+        win_.runtime->mediaArt.cancelWindow(win_.windowId);
         return;
     }
     std::vector<media_art::MediaArtJobItem> items;
@@ -633,7 +631,7 @@ void NavigationController::scheduleMediaArtForCurrentFolder() {
     const MediaArtMode mode = win_.useMoviePosters
             ? MediaArtMode::MoviePoster
             : MediaArtMode::LandscapeCard;
-    win_.shared->mediaArt.enqueueFolderItems(
+    win_.runtime->mediaArt.enqueueFolderItems(
             win_.windowId,
             win_.thumbFolderGen,
             mode,
@@ -649,8 +647,8 @@ void NavigationController::setOnlineMediaArt(const bool enabled) {
     win_.onlineMediaArt = enabled;
     win_.thumbCache.setOnlineMediaArt(enabled);
     updateFolderSettings([enabled](AppSettings& s) { s.onlineMediaArt = enabled; });
-    if (!enabled && win_.shared != nullptr) {
-        win_.shared->mediaArt.cancelWindow(win_.windowId);
+    if (!enabled && win_.runtime != nullptr) {
+        win_.runtime->mediaArt.cancelWindow(win_.windowId);
     }
 
     for (size_t i = 0; i < win_.thumbFiles.size(); i++) {
@@ -665,8 +663,8 @@ void NavigationController::setOnlineMediaArt(const bool enabled) {
             win_.thumbFileToSlot.erase(it);
         }
         win_.thumbFailedIndices.erase(i);
-        if (win_.shared != nullptr) {
-            win_.shared->aspectRatioCache.erase(utf8FromPath(win_.thumbFiles[i]));
+        if (win_.runtime != nullptr) {
+            win_.runtime->mediaCache.aspectRatios.erase(utf8FromPath(win_.thumbFiles[i]));
         }
     }
 
@@ -706,8 +704,8 @@ void NavigationController::setUseMoviePosters(const bool enabled) {
             win_.thumbFileToSlot.erase(it);
         }
         win_.thumbFailedIndices.erase(i);
-        if (win_.shared != nullptr) {
-            win_.shared->aspectRatioCache.erase(utf8FromPath(win_.thumbFiles[i]));
+        if (win_.runtime != nullptr) {
+            win_.runtime->mediaCache.aspectRatios.erase(utf8FromPath(win_.thumbFiles[i]));
         }
         // Keep each video's current aspect ratio until its decoded thumbnail/poster supplies the true dimensions.
     }
@@ -728,7 +726,7 @@ void NavigationController::setUseMoviePosters(const bool enabled) {
 }
 
 void NavigationController::promptTmdbApiKey() {
-    if (win_.shared == nullptr) return;
+    if (win_.runtime == nullptr) return;
     ModalDialogConfig cfg;
     cfg.tone = ModalTone::Info;
     cfg.title = "TMDB API Key";
@@ -738,12 +736,12 @@ void NavigationController::promptTmdbApiKey() {
     cfg.confirmLabel = "Save";
     cfg.cancelLabel = "Cancel";
     cfg.hasInput = true;
-    cfg.initialInput = win_.shared->mediaArt.tmdbApiKey();
+    cfg.initialInput = win_.runtime->mediaArt.tmdbApiKey();
     cfg.selectStemOnly = false;
 
     win_.modals.openModalDialog(std::move(cfg), nullptr,
             [this](const bool accepted, std::string key, bool) {
-                if (!accepted || win_.shared == nullptr) return;
+                if (!accepted || win_.runtime == nullptr) return;
                 while (!key.empty() && std::isspace(static_cast<unsigned char>(key.front()))) key.erase(key.begin());
                 while (!key.empty() && std::isspace(static_cast<unsigned char>(key.back()))) key.pop_back();
 
@@ -751,8 +749,8 @@ void NavigationController::promptTmdbApiKey() {
                     win_.modals.showToast("Save Failed", "Could not save TMDB API key to settings.ini", ModalTone::Danger, 3200);
                     return;
                 }
-                win_.shared->mediaArt.setTmdbApiKey(key);
-                for (auto& w : win_.shared->windows) {
+                win_.runtime->mediaArt.setTmdbApiKey(key);
+                for (auto& w : win_.runtime->windows) {
                     if (w && w->thumbnailMode) {
                         w->nav.scheduleMediaArtForCurrentFolder();
                         w->uiDirty = true;
@@ -917,7 +915,7 @@ void NavigationController::exitThumbnailModeAndOpenSelected(
             win_.hasExplorerSavedRect = (win_.explorerSavedRect.width >= 200 && win_.explorerSavedRect.height >= 200);
         }
         win_.thumbCache.clearPending();
-        if (win_.shared != nullptr) win_.shared->mediaArt.cancelWindow(win_.windowId);
+        if (win_.runtime != nullptr) win_.runtime->mediaArt.cancelWindow(win_.windowId);
         win_.thumbnailMode = false;
         win_.renderer.setSceneMode(false);
         win_.renderer.applyBackgroundClearColors();
@@ -983,7 +981,7 @@ void NavigationController::exitThumbnailModeAndOpenSelected(
     }
     // Double-clicking (or pressing Enter on) an image opens it in its own borderless Image View
     // window while keeping the Explorer folder view open underneath!
-    if (!toggledByKey && win_.shared != nullptr && !imageToOpen.empty()) {
+    if (!toggledByKey && win_.runtime != nullptr && !imageToOpen.empty()) {
         PendingOpenImage req;
         req.sourceId = win_.windowId;
         req.imagePath = imageToOpen;
@@ -999,7 +997,7 @@ void NavigationController::exitThumbnailModeAndOpenSelected(
         req.onlineMediaArt = win_.onlineMediaArt;
         req.initialViewSizeMode = initialViewSizeMode;
         req.startSlideshow = startSlideshow;
-        win_.shared->pendingOpenImage = std::move(req);
+        win_.runtime->pendingOpenImage = std::move(req);
         return;
     }
     if (!win_.explorerMaximized) {
@@ -1018,7 +1016,7 @@ void NavigationController::exitThumbnailModeAndOpenSelected(
     // Fallback if no images exist in folder or selected failed to decode.
     if (!win_.hasLoadedImage) return;
     win_.thumbCache.clearPending();
-    if (win_.shared != nullptr) win_.shared->mediaArt.cancelWindow(win_.windowId);
+    if (win_.runtime != nullptr) win_.runtime->mediaArt.cancelWindow(win_.windowId);
     win_.thumbnailMode = false;
     win_.renderer.setSceneMode(false);
     win_.renderer.applyBackgroundClearColors();

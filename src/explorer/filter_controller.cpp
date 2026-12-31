@@ -107,7 +107,7 @@ void FilterController::cancelAsyncJob() {
 }
 
 void FilterController::pollAsyncJob() {
-    if (asyncJob == nullptr || win_.shared == nullptr) return;
+    if (asyncJob == nullptr || win_.runtime == nullptr) return;
     std::vector<std::pair<std::string, uint16_t>> colors;
     std::vector<std::pair<std::string, float>> aspects;
     {
@@ -118,11 +118,11 @@ void FilterController::pollAsyncJob() {
 
     bool anyNew = false;
     for (const auto& [key, mask] : colors) {
-        win_.shared->cacheColorMask(key, mask);
+        win_.runtime->mediaCache.setColorMask(key, mask);
         anyNew = true;
     }
     for (const auto& [key, ar] : aspects) {
-        win_.shared->cacheAspectRatio(key, ar);
+        win_.runtime->mediaCache.setAspectRatio(key, ar);
         anyNew = true;
     }
     if (anyNew) {
@@ -146,14 +146,14 @@ void FilterController::pollAsyncJob() {
 }
 
 void FilterController::ensureOrientationsCachedForFolder() {
-    if (win_.shared == nullptr) return;
+    if (win_.runtime == nullptr) return;
     cancelAsyncJob();
     const std::vector<std::filesystem::path> imgs = win_.folderIndex.allFiles();
     std::vector<std::filesystem::path> missing;
     missing.reserve(imgs.size());
     for (const auto& p : imgs) {
         const std::string key = utf8FromPath(p);
-        if (win_.shared->aspectRatioCache.find(key) == win_.shared->aspectRatioCache.end()) {
+        if (win_.runtime->mediaCache.aspectRatios.find(key) == win_.runtime->mediaCache.aspectRatios.end()) {
             missing.push_back(p);
         }
     }
@@ -180,14 +180,14 @@ void FilterController::ensureOrientationsCachedForFolder() {
 }
 
 void FilterController::ensureColorMasksCachedForFolder() {
-    if (win_.shared == nullptr) return;
+    if (win_.runtime == nullptr) return;
     cancelAsyncJob();
     const std::vector<std::filesystem::path> imgs = win_.folderIndex.allFiles();
     std::vector<std::filesystem::path> missing;
     missing.reserve(imgs.size());
     for (const auto& p : imgs) {
         const std::string key = utf8FromPath(p);
-        if (win_.shared->colorMaskCache.find(key) == win_.shared->colorMaskCache.end()) {
+        if (win_.runtime->mediaCache.colorMasks.find(key) == win_.runtime->mediaCache.colorMasks.end()) {
             missing.push_back(p);
         }
     }
@@ -269,16 +269,16 @@ void FilterController::populateThumbMediaOverlays() {
             continue;
         }
         std::optional<std::string> officialTitle;
-        if (win_.shared != nullptr) {
-            if (const auto tit = win_.shared->mediaTitleCache.find(q.cacheKey);
-                tit != win_.shared->mediaTitleCache.end() && !tit->second.empty()) {
+        if (win_.runtime != nullptr) {
+            if (const auto tit = win_.runtime->mediaCache.mediaTitles.find(q.cacheKey);
+                tit != win_.runtime->mediaCache.mediaTitles.end() && !tit->second.empty()) {
                 officialTitle = tit->second;
             } else {
                 auto [it, inserted] = folderTitleDiskChecks.emplace(q.cacheKey, std::nullopt);
                 if (inserted) {
                     it->second = media_art::tryReadCachedMediaTitle(q.cacheKey);
                     if (it->second.has_value() && !it->second->empty()) {
-                        win_.shared->cacheMediaTitle(q.cacheKey, *it->second);
+                        win_.runtime->mediaCache.setMediaTitle(q.cacheKey, *it->second);
                     }
                 }
                 officialTitle = it->second;
@@ -361,13 +361,13 @@ void FilterController::syncThumbFilesFromFolderIndex(
             files.clear();
         }
 
-        if (filterOrient != ExplorerOrientationFilter::Any && win_.shared != nullptr) {
+        if (filterOrient != ExplorerOrientationFilter::Any && win_.runtime != nullptr) {
             dirs.clear();
             std::vector<std::filesystem::path> shaped;
             for (auto& f : files) {
                 if (!FolderIndex::isSupportedImageExtension(f)) continue;
-                const auto it = win_.shared->aspectRatioCache.find(utf8FromPath(f));
-                if (it == win_.shared->aspectRatioCache.end()) continue;
+                const auto it = win_.runtime->mediaCache.aspectRatios.find(utf8FromPath(f));
+                if (it == win_.runtime->mediaCache.aspectRatios.end()) continue;
                 const float ar = it->second;
                 const bool match =
                         (filterOrient == ExplorerOrientationFilter::Landscape && ar > 1.08f) ||
@@ -378,13 +378,13 @@ void FilterController::syncThumbFilesFromFolderIndex(
             files = std::move(shaped);
         }
 
-        if (filterColor >= 1 && filterColor <= 9 && win_.shared != nullptr) {
+        if (filterColor >= 1 && filterColor <= 9 && win_.runtime != nullptr) {
             dirs.clear();
             const uint16_t wantBit = static_cast<uint16_t>(1u << (filterColor - 1));
             std::vector<std::filesystem::path> colored;
             for (auto& f : files) {
-                const auto it = win_.shared->colorMaskCache.find(utf8FromPath(f));
-                if (it != win_.shared->colorMaskCache.end() && (it->second & wantBit) != 0) {
+                const auto it = win_.runtime->mediaCache.colorMasks.find(utf8FromPath(f));
+                if (it != win_.runtime->mediaCache.colorMasks.end() && (it->second & wantBit) != 0) {
                     colored.push_back(std::move(f));
                 }
             }
@@ -451,9 +451,8 @@ void FilterController::syncThumbFilesFromFolderIndex(
                     }
                 }
                 if (stale) {
-                    if (win_.shared != nullptr && !gs.pathKey.empty()) {
-                        win_.shared->aspectRatioCache.erase(gs.pathKey);
-                        win_.shared->colorMaskCache.erase(gs.pathKey);
+                    if (win_.runtime != nullptr && !gs.pathKey.empty()) {
+                        win_.runtime->mediaCache.erasePath(gs.pathKey);
                     }
                     gs.occupied = false;
                     gs.packedQuadrant = false;

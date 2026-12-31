@@ -142,8 +142,8 @@ void ModalController::promptRemoveMissingPinnedNavLink(const platform::NavNode& 
                 if (!accepted) return;
                 std::string err;
                 if (platform::unpinNavNode(node, err)) {
-                    if (win_.shared != nullptr) {
-                        win_.shared->removePinnedNavNode(node);
+                    if (win_.runtime != nullptr) {
+                        win_.runtime->removePinnedNavNode(node);
                     }
                     showToast("Link Removed",
                             "Removed \"" + displayName + "\" from Quick Access.",

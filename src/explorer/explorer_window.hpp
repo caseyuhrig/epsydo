@@ -24,7 +24,7 @@
 #include "explorer/navigation_controller.hpp"
 #include "platform/platform.hpp"
 #include "core/progress_task.hpp"
-#include "explorer/shared_runtime.hpp"
+#include "explorer/explorer_app.hpp"
 #include "media/slideshow_controller.hpp"
 #include "media/thumb_cache.hpp"
 #include "explorer/thumb_grid_controller.hpp"
@@ -68,7 +68,7 @@ struct ExplorerWindow : public UiWindow {
     // Core window, Filament scene, and rendering state
     // -------------------------------------------------------------------------
     WindowId windowId = INVALID_WINDOW_ID;
-    SharedRuntime* shared = nullptr;
+    ExplorerApp* runtime = nullptr;
     WindowId parentWindowId = INVALID_WINDOW_ID;  // Explorer window that opened this Image View
     bool destroyed = false;
     platform::WindowHost windowHost;
@@ -78,7 +78,7 @@ struct ExplorerWindow : public UiWindow {
     WindowSlot slots[2];
     int activeSlot = 0;
 
-    filament::Engine* engine = nullptr;  // Non-owning pointer to shared->engine
+    filament::Engine* engine = nullptr;  // Non-owning pointer to runtime->ui.engine
     filament::Scene* scene = nullptr;
     filament::Camera* camera = nullptr;
     utils::Entity cameraEntity;
@@ -343,11 +343,11 @@ struct ExplorerWindow : public UiWindow {
     }
 
     UiFontAtlas& uiFontForWindow() {
-        return shared->getOrCreateUiFont(currentDpiScale()).atlas;
+        return runtime->ui.getOrCreateFont(currentDpiScale()).atlas;
     }
 
     int getOrLoadNavIconLayer(const platform::NavNode& node) {
-        return shared != nullptr ? shared->getOrLoadNavIconLayer(node) : -1;
+        return runtime != nullptr ? runtime->navStore.getOrLoadNavIconLayer(runtime->ui, node) : -1;
     }
 
     const UiRect& gridRect() const {

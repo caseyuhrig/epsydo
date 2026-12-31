@@ -71,9 +71,8 @@ void ExplorerViewMode::onExternalFolderChange(ExplorerWindow& app) {
         if (fileIdx < app.thumbFiles.size() && !app.isThumbDirectory(fileIdx) && gs.fileStamp.valid) {
             const file_utils::FileStamp curStamp = file_utils::readFileStamp(app.thumbFiles[fileIdx]);
             if (!curStamp.valid || curStamp != gs.fileStamp) {
-                if (app.shared != nullptr && !gs.pathKey.empty()) {
-                    app.shared->aspectRatioCache.erase(gs.pathKey);
-                    app.shared->colorMaskCache.erase(gs.pathKey);
+                if (app.runtime != nullptr && !gs.pathKey.empty()) {
+                    app.runtime->mediaCache.erasePath(gs.pathKey);
                 }
                 gs.occupied = false;
                 gs.packedQuadrant = false;
@@ -160,10 +159,10 @@ void ExplorerViewMode::onScroll(ExplorerWindow& app, double, const double yoffse
                 WindowCommandKind::AdjustThumbSize, (yoffset > 0.0) ? 24 : -24));
         return;
     }
-    if (app.hoverPreview.isActive() && app.hoverPreview.isAudio() && app.shared != nullptr) {
+    if (app.hoverPreview.isActive() && app.hoverPreview.isAudio() && app.runtime != nullptr) {
         const int step = (yoffset > 0.0) ? 5 : -5;
-        const int nextVol = std::clamp(app.shared->audioHoverVolume + step, 0, 100);
-        app.shared->setAudioHoverVolume(nextVol);
+        const int nextVol = std::clamp(app.runtime->audioHoverVolume + step, 0, 100);
+        app.runtime->setAudioHoverVolume(nextVol);
         app.hoverPreview.adjustAudioVolume(static_cast<float>(nextVol) / 100.0f);
         const std::string volMsg = (nextVol == 0)
                 ? "Muted (0%)"
