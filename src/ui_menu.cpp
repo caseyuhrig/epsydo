@@ -94,7 +94,7 @@ void VulkanUiMenuRenderer::drawPanel(
             mb_.iconGlyph(font_, it.iconGlyph, dip(13.0f, s), markCx, cy, iconCol, &clip);
         }
 
-        const float textX = ir.x0 + dip(30.0f, s);
+        const float textX = ir.x0 + dip(panel.hasLeftColumn ? 30.0f : 11.0f, s);
         const UiFontSize fontSz = it.bold ? UiFontSize::RegularBold : UiFontSize::Regular;
         mb_.text(font_, it.label, fontSz, textX, ir.y0, ir.height(), true, fg, &clip);
 
@@ -102,7 +102,7 @@ void VulkanUiMenuRenderer::drawPanel(
             const float chevCx = ir.x1 - dip(13.0f, s);
             drawSubmenuChevron(mb_, font_, chevCx, cy, s, secFg, clip);
         } else if (!it.shortcut.empty()) {
-            const float sw = font_.measureWidth(it.shortcut, UiFontSize::Small);
+            const float sw = font_.measureText(it.shortcut, UiFontSize::Small).width;
             mb_.text(font_, it.shortcut, UiFontSize::Small,
                     ir.x1 - dip(11.0f, s) - sw, ir.y0, ir.height(), true, secFg, &clip);
         }
@@ -112,12 +112,12 @@ void VulkanUiMenuRenderer::drawPanel(
         const float sepY = std::round(panel.footerRect.y0);
         mb_.rect(panel.rect.x0 + dip(1.0f, s), sepY, panel.rect.x1 - dip(1.0f, s), sepY + 1.0f, sepColor);
         const ThemeColor tagColor = theme.darkMode ? ThemeColor{148, 152, 162, 190} : ThemeColor{110, 114, 124, 200};
-        const float tw = font_.measureWidth(footerTag, UiFontSize::Small);
+        const float tw = font_.measureText(footerTag, UiFontSize::Small).width;
         const float tx = panel.footerRect.x1 - dip(11.0f, s) - tw;
         mb_.text(font_, footerTag, UiFontSize::Small,
                 std::max(panel.footerRect.x0 + dip(10.0f, s), tx),
-                panel.footerRect.y0 + dip(2.0f, s),
-                std::max(1.0f, panel.footerRect.height() - dip(2.0f, s)),
+                panel.footerRect.y0 + 1.0f,
+                std::max(1.0f, panel.footerRect.height() - 1.0f),
                 true, tagColor, &panel.rect);
     }
 
@@ -167,15 +167,20 @@ void UiMenu::layoutPanelAt(
         const float s,
         UiFontAtlas& font) {
     const float padOuter = dip(5.0f, s);
-    const float itemH = dip(29.0f, s);
+    const float itemH = std::max(dip(29.0f, s), font.textHeight(UiFontSize::Regular) + dip(14.0f, s));
     const float sepH = dip(9.0f, s);
-    const float footerH = footerTag.empty() ? 0.0f : dip(22.0f, s);
-    const float leftMarkW = dip(30.0f, s);
-    const float rightPad = dip(14.0f, s);
-    const float shortcutGap = dip(26.0f, s);
-    const float submenuArrowW = dip(22.0f, s);
+    const float footerH = footerTag.empty()
+            ? 0.0f
+            : std::max(dip(22.0f, s), font.textHeight(UiFontSize::Small) + dip(10.0f, s));
+    const bool hasLeftColumn = std::any_of(items.begin(), items.end(), [](const UiMenuItem& it) {
+        return !it.isSeparator && (it.checked || it.radio || it.iconGlyph != 0);
+    });
+    const float leftPad = dip(hasLeftColumn ? 30.0f : 11.0f, s);
+    const float rightPad = dip(12.0f, s);
+    const float shortcutGap = dip(20.0f, s);
+    const float submenuRightW = dip(26.0f, s);
 
-    float menuW = dip(196.0f, s);
+    float menuW = 0.0f;
     float totalH = padOuter * 2.0f + footerH;
     for (const UiMenuItem& it : items) {
         if (it.isSeparator) {
@@ -184,22 +189,22 @@ void UiMenu::layoutPanelAt(
         }
         totalH += itemH;
         const UiFontSize fsz = it.bold ? UiFontSize::RegularBold : UiFontSize::Regular;
-        const float lw = font.measureWidth(it.label, fsz);
-        float rw = 0.0f;
+        const float lw = font.measureText(it.label, fsz).width;
+        float rw = rightPad;
         if (it.hasSubmenu()) {
-            rw = submenuArrowW;
+            rw = submenuRightW;
         } else if (!it.shortcut.empty()) {
-            rw = shortcutGap + font.measureWidth(it.shortcut, UiFontSize::Small);
+            rw = shortcutGap + font.measureText(it.shortcut, UiFontSize::Small).width + rightPad;
         }
-        menuW = std::max(menuW, padOuter * 2.0f + leftMarkW + lw + rw + rightPad);
+        menuW = std::max(menuW, padOuter * 2.0f + leftPad + lw + rw);
     }
     if (!footerTag.empty()) {
-        menuW = std::max(menuW, font.measureWidth(footerTag, UiFontSize::Small) + dip(24.0f, s));
+        menuW = std::max(menuW, font.measureText(footerTag, UiFontSize::Small).width + dip(22.0f, s));
     }
 
     const float margin = dip(6.0f, s);
-    const float maxW = std::max(dip(140.0f, s), static_cast<float>(fbWidth) - margin * 2.0f);
-    menuW = std::min(menuW, maxW);
+    const float maxW = std::max(dip(72.0f, s), static_cast<float>(fbWidth) - margin * 2.0f);
+    menuW = std::ceil(std::clamp(menuW, std::min(dip(72.0f, s), maxW), maxW));
 
     float x = preferredX;
     float y = preferredY;
@@ -238,6 +243,7 @@ void UiMenu::layoutPanelAt(
     }
     UiMenuPanelLayout& panel = panels_[level];
     panel.rect = {x, y, x + menuW, y + totalH};
+    panel.hasLeftColumn = hasLeftColumn;
     panel.itemRects.resize(items.size());
 
     float curY = y + padOuter;
@@ -247,7 +253,7 @@ void UiMenu::layoutPanelAt(
         curY += h;
     }
     if (!footerTag.empty()) {
-        panel.footerRect = {x, curY, x + menuW, y + totalH - dip(2.0f, s)};
+        panel.footerRect = {x, curY, x + menuW, y + totalH};
     } else {
         panel.footerRect = {};
     }

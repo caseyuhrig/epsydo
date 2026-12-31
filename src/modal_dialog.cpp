@@ -162,23 +162,22 @@ ModalDialogLayout computeModalDialogLayout(
     const float contentPadBot = dip(18.0f, s);
     const float contentW = std::max(dip(160.0f, s), cardW - bannerW - contentPadX * 2.0f);
 
-    // Estimate wrapped message height accurately via Cobbletext layoutParagraph.
+    // Estimate wrapped message height accurately via UiFontAtlas::measureParagraph.
     // Progress modals keep a stable single-line status height so the card never jumps as filenames change.
     float msgH = 0.0f;
     if (state.config.isProgress) {
-        msgH = font.lineHeight(UiFontSize::Regular);
+        msgH = font.textHeight(UiFontSize::Regular);
     } else if (!state.config.message.empty()) {
-        std::vector<UiGlyphQuad> dummy;
-        msgH = font.layoutParagraph(state.config.message, UiFontSize::Regular, 0.0f, 0.0f, contentW, dummy);
+        msgH = font.measureParagraph(state.config.message, UiFontSize::Regular, contentW).height;
     }
 
-    const float titleH = font.lineHeight(UiFontSize::Medium);
+    const float titleH = font.textHeight(UiFontSize::Medium);
     const float inputH = state.config.hasInput ? dip(34.0f, s) : 0.0f;
     const float inputGap = state.config.hasInput ? dip(12.0f, s) : 0.0f;
     const float progressH = state.config.isProgress ? dip(10.0f, s) : 0.0f;
     const float progressGap = state.config.isProgress ? dip(14.0f, s) : 0.0f;
-    const float errH = (!state.errorText.empty()) ? (font.lineHeight(UiFontSize::Small) + dip(6.0f, s)) : 0.0f;
-    const float msgGap = msgH > 0.0f ? dip(8.0f, s) : 0.0f;
+    const float errH = (!state.errorText.empty()) ? (font.textHeight(UiFontSize::Small) + dip(6.0f, s)) : 0.0f;
+    const float msgGap = msgH > 0.0f ? dip(10.0f, s) : 0.0f;
     const float checkH = state.hasCheckbox() ? dip(28.0f, s) : 0.0f;
     const float checkGap = state.hasCheckbox() ? dip(12.0f, s) : 0.0f;
 
@@ -230,7 +229,7 @@ ModalDialogLayout computeModalDialogLayout(
                 ? "Canceling..."
                 : (state.config.cancelLabel.empty() ? std::string("Cancel") : state.config.cancelLabel);
         const float cancelW = std::max(dip(96.0f, s),
-                font.measureWidth(cancelText, UiFontSize::Regular) + dip(36.0f, s));
+                font.measureText(cancelText, UiFontSize::Regular).width + dip(36.0f, s));
         l.confirmBtn = {};
         l.cancelBtn = {
             l.footer.x1 - btnPadRight - cancelW, btnCy - btnH * 0.5f,
@@ -238,9 +237,9 @@ ModalDialogLayout computeModalDialogLayout(
         };
     } else {
         const float confirmW = std::max(dip(96.0f, s),
-                font.measureWidth(state.config.confirmLabel, UiFontSize::Regular) + dip(36.0f, s));
+                font.measureText(state.config.confirmLabel, UiFontSize::Regular).width + dip(36.0f, s));
         const float cancelW = std::max(dip(84.0f, s),
-                font.measureWidth(state.config.cancelLabel, UiFontSize::Regular) + dip(32.0f, s));
+                font.measureText(state.config.cancelLabel, UiFontSize::Regular).width + dip(32.0f, s));
 
         l.confirmBtn = {
             l.footer.x1 - btnPadRight - confirmW, btnCy - btnH * 0.5f,
@@ -344,7 +343,7 @@ void appendModalDialogMesh(
     mb.rect(l.footer.x0 + 1.0f, l.footer.y0, l.footer.x1 - 1.0f, l.footer.y0 + 1.0f, dividerCol);
 
     // 5. Title & message / progress status in the right content area.
-    const float titleH = font.lineHeight(UiFontSize::Medium);
+    const float titleH = font.textHeight(UiFontSize::Medium);
     mb.text(font, state.config.title, UiFontSize::Medium,
             l.contentArea.x0, l.contentArea.y0, titleH, false,
             titleCol, &l.contentArea);
@@ -353,9 +352,9 @@ void appendModalDialogMesh(
         const float pct = std::clamp(state.progressFraction, 0.0f, 1.0f);
         const int pctInt = static_cast<int>(std::lround(pct * 100.0f));
         const std::string pctStr = std::to_string(pctInt) + "%";
-        const float pctW = font.measureWidth(pctStr, UiFontSize::Regular);
-        const float msgTop = l.contentArea.y0 + titleH + dip(8.0f, s);
-        const float msgH = font.lineHeight(UiFontSize::Regular);
+        const float pctW = font.measureText(pctStr, UiFontSize::Regular).width;
+        const float msgTop = l.contentArea.y0 + titleH + dip(10.0f, s);
+        const float msgH = font.textHeight(UiFontSize::Regular);
         const float statusMaxW = std::max(0.0f, l.contentArea.width() - pctW - dip(12.0f, s));
         const std::string statusLine = font.truncateToWidth(
                 state.progressCanceling ? std::string("Canceling...") : state.config.message,
@@ -385,7 +384,7 @@ void appendModalDialogMesh(
             mb.rect(l.progressTrack, trackBd, trackRad, 1.0f);
         }
     } else if (!state.config.message.empty()) {
-        const float msgTop = l.contentArea.y0 + titleH + dip(8.0f, s);
+        const float msgTop = l.contentArea.y0 + titleH + dip(10.0f, s);
         float msgBottom = l.contentArea.y1;
         if (state.config.hasInput && l.inputBox.valid()) msgBottom = std::min(msgBottom, l.inputBox.y0 - dip(6.0f, s));
         if (state.hasCheckbox()) msgBottom = std::min(msgBottom, l.checkboxRow.y0 - dip(6.0f, s));
@@ -443,7 +442,7 @@ void appendModalDialogMesh(
             const UiRect errClip{l.contentArea.x0, l.inputBox.y1, l.contentArea.x1, l.footer.y0 - dip(2.0f, s)};
             if (errClip.valid()) {
                 mb.text(font, state.errorText, UiFontSize::Small,
-                        l.inputBox.x0, l.inputBox.y1 + dip(5.0f, s), font.lineHeight(UiFontSize::Small), false,
+                        l.inputBox.x0, l.inputBox.y1 + dip(5.0f, s), font.textHeight(UiFontSize::Small), false,
                         errCol, &errClip);
             }
         }
@@ -486,7 +485,7 @@ void appendModalDialogMesh(
                 : (state.config.cancelLabel.empty() ? std::string("Cancel") : state.config.cancelLabel);
         mb.rect(l.cancelBtn, bg, btnRad);
         mb.rect(l.cancelBtn, bd, btnRad, 1.0f);
-        const float tw = font.measureWidth(cancelText, UiFontSize::Regular);
+        const float tw = font.measureText(cancelText, UiFontSize::Regular).width;
         mb.text(font, cancelText, UiFontSize::Regular,
                 l.cancelBtn.x0 + (l.cancelBtn.width() - tw) * 0.5f,
                 l.cancelBtn.y0, l.cancelBtn.height(), true, fg, &l.cancelBtn);
@@ -503,7 +502,7 @@ void appendModalDialogMesh(
         const ThemeColor fg = lightDanger ? ThemeColor{255, 255, 255, 255} : pal.btnText;
         mb.rect(l.confirmBtn, bg, btnRad);
         mb.rect(l.confirmBtn, bd, btnRad, 1.0f);
-        const float tw = font.measureWidth(state.config.confirmLabel, UiFontSize::Regular);
+        const float tw = font.measureText(state.config.confirmLabel, UiFontSize::Regular).width;
         mb.text(font, state.config.confirmLabel, UiFontSize::Regular,
                 l.confirmBtn.x0 + (l.confirmBtn.width() - tw) * 0.5f,
                 l.confirmBtn.y0, l.confirmBtn.height(), true, fg, &l.confirmBtn);

@@ -35,11 +35,20 @@ struct UiFontAtlas::Impl {
 
     struct ShapedRun {
         float width = 0.0f;
+        float inkRight = 0.0f;
         float height = 0.0f;
         std::string cleaned;
         std::vector<ShapedGlyph> glyphs;
         std::vector<PrefixBreak> prefixBreaks;
         bool monotonicLtr = true;
+    };
+
+    struct FontMetrics {
+        float capTop = 3.0f;      // Top of uppercase ink ("H") relative to Cobbletext run origin
+        float baseline = 13.0f;   // Bottom of uppercase ink ("H") relative to Cobbletext run origin
+        float capHeight = 10.0f;  // baseline - capTop
+        float descender = 3.0f;   // Tail distance below baseline (bottom of "gpyq" - baseline)
+        float lineHeight = 18.0f; // Full typographic line step
     };
 
     bool valid = false;
@@ -94,7 +103,70 @@ struct UiFontAtlas::Impl {
     }
 
     float pixelSizes[static_cast<int>(UiFontSize::Count)] = {12.0f, 13.5f, 15.5f, 13.5f, 16.0f};
-    float lineHeights[static_cast<int>(UiFontSize::Count)] = {16.0f, 18.0f, 21.0f, 18.0f, 21.0f};
+    FontMetrics metrics[static_cast<int>(UiFontSize::Count)];
+
+    float visualSingleLineHeight(const FontMetrics& fm) const {
+        return std::ceil(fm.capHeight + fm.descender * UI_TEXT_DESCENDER_WEIGHT);
+    }
+
+    void measureInkVerticalSpan(
+            const ShapedRun& run,
+            bool& outFound,
+            float& outMinY,
+            float& outMaxY) const {
+        outFound = false;
+        outMinY = 0.0f;
+        outMaxY = 0.0f;
+        for (const ShapedGlyph& sg : run.glyphs) {
+            const auto it = atlasTable.find(sg.glyphId);
+            if (it == atlasTable.end()) continue;
+            const AtlasEntry& e = it->second;
+            if (e.w == 0 || e.h == 0) continue;
+            const float y0 = sg.relY + static_cast<float>(e.offsetY);
+            const float y1 = y0 + static_cast<float>(e.h);
+            if (!outFound) {
+                outMinY = y0;
+                outMaxY = y1;
+                outFound = true;
+            } else {
+                outMinY = std::min(outMinY, y0);
+                outMaxY = std::max(outMaxY, y1);
+            }
+        }
+    }
+
+    void measureFontMetricsForSize(const UiFontSize size) {
+        const int idx = std::clamp(static_cast<int>(size), 0, static_cast<int>(UiFontSize::Count) - 1);
+        FontMetrics fm;
+        fm.lineHeight = std::round(pixelSizes[idx] * 1.35f);
+        fm.capHeight = std::round(pixelSizes[idx] * 0.72f);
+        fm.descender = std::round(pixelSizes[idx] * 0.24f);
+        fm.capTop = std::max(0.0f, std::round((fm.lineHeight - fm.capHeight - fm.descender) * 0.5f));
+        fm.baseline = fm.capTop + fm.capHeight;
+
+        const ShapedRun& agRun = getCachedSingleLine("Ag", size);
+        if (agRun.height > 4.0f) {
+            fm.lineHeight = agRun.height;
+        }
+        const ShapedRun& capRun = getCachedSingleLine("H", size);
+        const ShapedRun& descRun = getCachedSingleLine("gpyq", size);
+        bool hasCap = false, hasDesc = false;
+        float capMinY = 0.0f, capMaxY = 0.0f;
+        float descMinY = 0.0f, descMaxY = 0.0f;
+        measureInkVerticalSpan(capRun, hasCap, capMinY, capMaxY);
+        measureInkVerticalSpan(descRun, hasDesc, descMinY, descMaxY);
+        if (hasCap && capMaxY > capMinY + 2.0f) {
+            fm.capTop = capMinY;
+            fm.baseline = capMaxY;
+            fm.capHeight = capMaxY - capMinY;
+            if (hasDesc && descMaxY > capMaxY) {
+                fm.descender = descMaxY - capMaxY;
+            } else {
+                fm.descender = std::max(0.0f, fm.lineHeight - capMaxY);
+            }
+        }
+        metrics[idx] = fm;
+    }
 
     struct ParagraphCacheKey {
         int sizeIdx = 0;
@@ -225,6 +297,10 @@ struct UiFontAtlas::Impl {
                 }
                 if (primaryFont != 0) {
                     library->setFontAlternative(boldFont, primaryFont);
+                }
+                if (valid) {
+                    measureFontMetricsForSize(UiFontSize::RegularBold);
+                    measureFontMetricsForSize(UiFontSize::MediumBold);
                 }
             }
         }
@@ -488,6 +564,10 @@ struct UiFontAtlas::Impl {
                 sg.glyphId = adv.glyphID;
                 sg.relX = penX + static_cast<float>(adv.glyphOffsetX);
                 sg.relY = penY + static_cast<float>(adv.glyphOffsetY);
+                if (const auto it = atlasTable.find(sg.glyphId); it != atlasTable.end() && it->second.w > 0) {
+                    const float rightEdge = sg.relX + static_cast<float>(it->second.offsetX) + static_cast<float>(it->second.w);
+                    run.inkRight = std::max(run.inkRight, rightEdge);
+                }
                 run.glyphs.push_back(sg);
             }
             penX += static_cast<float>(adv.advanceX);
@@ -612,7 +692,6 @@ bool UiFontAtlas::build(
         const float baseDip[static_cast<int>(UiFontSize::Count)] = {11.5f, 13.0f, 15.0f, 13.0f, 15.5f};
         for (int i = 0; i < static_cast<int>(UiFontSize::Count); i++) {
             impl_->pixelSizes[i] = std::round(baseDip[i] * impl_->dpiScale);
-            impl_->lineHeights[i] = std::round(impl_->pixelSizes[i] * 1.35f);
         }
 
         // Pre-warm ASCII glyphs for the 3 core UI sizes (bold & CJK/symbol fallback fonts load lazily on demand).
@@ -622,17 +701,14 @@ bool UiFontAtlas::build(
                     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 ._-/\\()[]|:+...",
                     static_cast<UiFontSize>(i), 0);
         }
-        // Measure true line heights from Cobbletext layout.
+        // Measure true ink cap-height, baseline, descender ("tail"), and line-height from Cobbletext/FreeType.
         for (int i = 0; i < 3; i++) {
-            const auto& r = impl_->getCachedSingleLine("Ag", static_cast<UiFontSize>(i));
-            if (r.height > 4.0f) {
-                impl_->lineHeights[i] = r.height;
-            }
+            impl_->measureFontMetricsForSize(static_cast<UiFontSize>(i));
         }
-        impl_->lineHeights[static_cast<int>(UiFontSize::RegularBold)] =
-                impl_->lineHeights[static_cast<int>(UiFontSize::Regular)];
-        impl_->lineHeights[static_cast<int>(UiFontSize::MediumBold)] =
-                impl_->lineHeights[static_cast<int>(UiFontSize::Medium)];
+        impl_->metrics[static_cast<int>(UiFontSize::RegularBold)] =
+                impl_->metrics[static_cast<int>(UiFontSize::Regular)];
+        impl_->metrics[static_cast<int>(UiFontSize::MediumBold)] =
+                impl_->metrics[static_cast<int>(UiFontSize::Medium)];
         return true;
     } catch (...) {
         impl_->valid = false;
@@ -649,12 +725,56 @@ const std::vector<uint8_t>& UiFontAtlas::atlasR8() const { return impl_->atlasPi
 
 float UiFontAtlas::lineHeight(const UiFontSize size) const {
     const int idx = std::clamp(static_cast<int>(size), 0, static_cast<int>(UiFontSize::Count) - 1);
-    return impl_->lineHeights[idx];
+    return impl_->metrics[idx].lineHeight;
+}
+
+float UiFontAtlas::textHeight(const UiFontSize size) const {
+    const int idx = std::clamp(static_cast<int>(size), 0, static_cast<int>(UiFontSize::Count) - 1);
+    return impl_->visualSingleLineHeight(impl_->metrics[idx]);
 }
 
 float UiFontAtlas::measureWidth(const std::string& utf8, const UiFontSize size) {
     if (!impl_->valid || utf8.empty()) return 0.0f;
     return impl_->getCachedSingleLine(utf8, size).width;
+}
+
+UiTextBounds UiFontAtlas::measureText(const std::string& utf8, const UiFontSize size) {
+    const int idx = std::clamp(static_cast<int>(size), 0, static_cast<int>(UiFontSize::Count) - 1);
+    UiTextBounds b;
+    if (!impl_->valid) return b;
+    if (size == UiFontSize::RegularBold || size == UiFontSize::MediumBold) {
+        impl_->ensureBoldFontLoaded();
+    }
+    const Impl::FontMetrics& fm = impl_->metrics[idx];
+    b.lineHeight = fm.lineHeight;
+    b.capHeight = fm.capHeight;
+    b.descender = fm.descender;
+    b.height = impl_->visualSingleLineHeight(fm);
+    if (!utf8.empty()) {
+        const Impl::ShapedRun& run = impl_->getCachedSingleLine(utf8, size);
+        b.width = std::ceil(std::max(run.width, run.inkRight));
+    }
+    return b;
+}
+
+UiTextBounds UiFontAtlas::measureParagraph(
+        const std::string& utf8, const UiFontSize size, const float maxWidthPx) {
+    const int idx = std::clamp(static_cast<int>(size), 0, static_cast<int>(UiFontSize::Count) - 1);
+    UiTextBounds b;
+    if (!impl_->valid || utf8.empty()) return b;
+    if (size == UiFontSize::RegularBold || size == UiFontSize::MediumBold) {
+        impl_->ensureBoldFontLoaded();
+    }
+    const Impl::FontMetrics& fm = impl_->metrics[idx];
+    const uint32_t lineLen = static_cast<uint32_t>(std::max(1.0f, std::floor(maxWidthPx)));
+    const Impl::ShapedRun& run = impl_->getCachedParagraph(utf8, size, lineLen);
+    b.width = std::ceil(std::max(run.width, run.inkRight));
+    b.lineHeight = fm.lineHeight;
+    b.capHeight = fm.capHeight;
+    b.descender = fm.descender;
+    const float extraLinesH = std::max(0.0f, run.height - fm.lineHeight);
+    b.height = std::ceil(extraLinesH + fm.capHeight + fm.descender * UI_TEXT_DESCENDER_WEIGHT);
+    return b;
 }
 
 std::string UiFontAtlas::truncateToWidth(const std::string& utf8, const UiFontSize size, const float maxWidthPx) {
@@ -721,10 +841,12 @@ void UiFontAtlas::layoutText(
         std::vector<UiGlyphQuad>& outQuads) {
     if (!impl_->valid || utf8.empty()) return;
     const Impl::ShapedRun& run = impl_->getCachedSingleLine(utf8, size);
-    const float h = run.height > 1.0f ? run.height : lineHeight(size);
+    const int idx = std::clamp(static_cast<int>(size), 0, static_cast<int>(UiFontSize::Count) - 1);
+    const Impl::FontMetrics& fm = impl_->metrics[idx];
+    const float visualH = fm.capHeight + fm.descender * UI_TEXT_DESCENDER_WEIGHT;
     const float originY = verticallyCentered
-            ? std::round(topY + (boxHeight - h) * 0.5f)
-            : std::round(topY);
+            ? std::round(topY + (boxHeight - visualH) * 0.5f - fm.capTop)
+            : std::round(topY - fm.capTop);
     impl_->emitRunQuads(run, std::round(startX), originY, outQuads);
 }
 
@@ -769,6 +891,9 @@ float UiFontAtlas::layoutParagraph(
     if (!impl_->valid || utf8.empty()) return 0.0f;
     const uint32_t lineLen = static_cast<uint32_t>(std::max(1.0f, std::floor(maxWidthPx)));
     const Impl::ShapedRun& run = impl_->getCachedParagraph(utf8, size, lineLen);
-    impl_->emitRunQuads(run, std::round(startX), std::round(startY), outQuads);
-    return run.height;
+    const int idx = std::clamp(static_cast<int>(size), 0, static_cast<int>(UiFontSize::Count) - 1);
+    const Impl::FontMetrics& fm = impl_->metrics[idx];
+    impl_->emitRunQuads(run, std::round(startX), std::round(startY - fm.capTop), outQuads);
+    const float extraLinesH = std::max(0.0f, run.height - fm.lineHeight);
+    return std::ceil(extraLinesH + fm.capHeight + fm.descender * UI_TEXT_DESCENDER_WEIGHT);
 }

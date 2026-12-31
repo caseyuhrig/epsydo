@@ -13,7 +13,7 @@ constexpr float TOAST_CLOSE_MARGIN_DIP = 8.0f;
 constexpr float TOAST_CLOSE_SIZE_DIP = 22.0f;
 constexpr float TOAST_TEXT_CLOSE_GAP_DIP = 6.0f;
 constexpr float TOAST_PAD_Y_DIP = 13.0f;
-constexpr float TOAST_GAP_Y_DIP = 3.0f;
+constexpr float TOAST_GAP_Y_DIP = 6.0f;
 constexpr float TOAST_MIN_TEXT_W_DIP = 60.0f;
 
 void drawToastToneIcon(UiMeshBuilder& mb, const ModalTone tone, const float cx, const float cy,
@@ -102,20 +102,15 @@ ToastLayout computeToastLayout(
     const float rightColW = closeMargin + closeSz + textCloseGap;
 
     const bool hasSub = !toast.message.empty();
-    const float titleW = toast.title.empty() ? 0.0f
-            : font.measureWidth(toast.title, hasSub ? UiFontSize::Medium : UiFontSize::Regular);
-    const float msgW = hasSub ? font.measureWidth(toast.message, UiFontSize::Regular) : 0.0f;
-    const float desiredW = leftColW + std::max(titleW, msgW) + rightColW + dip(8.0f, s);
+    const UiFontSize titleSize = hasSub ? UiFontSize::Medium : UiFontSize::Regular;
+    const UiTextBounds titleBounds = toast.title.empty() ? UiTextBounds{} : font.measureText(toast.title, titleSize);
+    const float msgW = hasSub ? font.measureText(toast.message, UiFontSize::Regular).width : 0.0f;
+    const float desiredW = leftColW + std::max(titleBounds.width, msgW) + rightColW + dip(8.0f, s);
     const float cardW = std::round(std::clamp(desiredW, minW, maxW));
     const float textMaxW = std::max(dip(TOAST_MIN_TEXT_W_DIP, s), cardW - leftColW - rightColW);
 
-    const float titleH = toast.title.empty() ? 0.0f
-            : font.lineHeight(hasSub ? UiFontSize::Medium : UiFontSize::Regular);
-    float msgH = 0.0f;
-    if (hasSub) {
-        std::vector<UiGlyphQuad> dummy;
-        msgH = font.layoutParagraph(toast.message, UiFontSize::Regular, 0.0f, 0.0f, textMaxW, dummy);
-    }
+    const float titleH = titleBounds.height;
+    const float msgH = hasSub ? font.measureParagraph(toast.message, UiFontSize::Regular, textMaxW).height : 0.0f;
 
     const float padY = dip(TOAST_PAD_Y_DIP, s);
     const float gapY = (titleH > 0.0f && msgH > 0.0f) ? dip(TOAST_GAP_Y_DIP, s) : 0.0f;
@@ -196,7 +191,7 @@ void appendToastNotificationMesh(
         const float topY = l.card.y0 + dip(TOAST_PAD_Y_DIP, s);
         float msgY = topY;
         if (!toast.title.empty()) {
-            const float titleH = font.lineHeight(UiFontSize::Medium);
+            const float titleH = font.textHeight(UiFontSize::Medium);
             const std::string t = font.truncateToWidth(toast.title, UiFontSize::Medium, textMaxW);
             mb.text(font, t, UiFontSize::Medium, textX, topY, titleH, false, titleCol, &textClip);
             msgY = topY + titleH + dip(TOAST_GAP_Y_DIP, s);

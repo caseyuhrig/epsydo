@@ -88,6 +88,7 @@ struct UiMenuPanelLayout {
     UiRect rect;
     std::vector<UiRect> itemRects;
     UiRect footerRect;
+    bool hasLeftColumn = false;
     int hoveredIndex = -1;
     int openSubmenuIndex = -1;
 };

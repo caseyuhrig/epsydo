@@ -265,7 +265,7 @@ ExplorerRegions computeExplorerRegions(
         std::vector<float> segWidths(state.breadcrumbs.size(), 0.0f);
         float totalAllW = 0.0f;
         for (size_t i = 0; i < state.breadcrumbs.size(); i++) {
-            segWidths[i] = font.measureWidth(state.breadcrumbs[i].label, UiFontSize::Regular) + segPadX * 2.0f;
+            segWidths[i] = font.measureText(state.breadcrumbs[i].label, UiFontSize::Regular).width + segPadX * 2.0f;
             totalAllW += segWidths[i] + (i > 0 ? chevW : 0.0f);
         }
         size_t firstVisible = 0;
@@ -306,7 +306,7 @@ ExplorerRegions computeExplorerRegions(
     const float chevPad = dip(15.0f, r.dpiScale);
     auto addCmd = [&](const ExplorerActionId act, const std::string& label, const uint32_t fluentIcon,
                       const bool active, const bool enabled, const bool hasChevron = false) {
-        const float textW = font.measureWidth(label, UiFontSize::Regular);
+        const float textW = font.measureText(label, UiFontSize::Regular).width;
         const float w = dip(18.0f, r.dpiScale) + (fluentIcon != 0 ? iconPad : 0.0f) + textW + (hasChevron ? chevPad : 0.0f);
         if (cx + w > r.commandBar.x1 - dip(108.0f, r.dpiScale)) return;
         r.commandButtons.push_back({
@@ -343,7 +343,7 @@ ExplorerRegions computeExplorerRegions(
 
     // Right-aligned "Minimal (N)" toggle button.
     const std::string minLabel = "Minimal (N)";
-    const float minW = font.measureWidth(minLabel, UiFontSize::Regular) + dip(18.0f, r.dpiScale);
+    const float minW = font.measureText(minLabel, UiFontSize::Regular).width + dip(18.0f, r.dpiScale);
     if (r.commandBar.x1 - dip(10.0f, r.dpiScale) - minW > cx) {
         r.commandButtons.push_back({
             ExplorerActionId::CmdToggleChrome,
@@ -448,9 +448,9 @@ ExplorerRegions computeExplorerRegions(
                     totalH += colorRowH;
                 } else {
                     totalH += itemH;
-                    const float lw = font.measureWidth(it.label, UiFontSize::Regular);
+                    const float lw = font.measureText(it.label, UiFontSize::Regular).width;
                     const float sw = it.shortcut.empty() ? 0.0f
-                            : (shortcutGap + font.measureWidth(it.shortcut, UiFontSize::Small));
+                            : (shortcutGap + font.measureText(it.shortcut, UiFontSize::Small).width);
                     menuW = std::max(menuW, padOuter * 2.0f + leftMarkW + lw + sw + rightPad);
                 }
             }
@@ -1139,11 +1139,11 @@ void buildExplorerUiMesh(
                             ExplorerActionId::NavScrollbar));
         }
 
-        // 6. Status Bar (same Regular font size as file navigation, shifted up 2px for crisp balance).
-        const float statusTextTop = r.statusBar.y0 - dip(2.0f, s);
+        // 6. Status Bar (same Regular font size as file navigation, optically centered via UiFontAtlas).
+        const float statusTextTop = r.statusBar.y0;
         const float rw = state.statusRightText.empty()
                 ? 0.0f
-                : font.measureWidth(state.statusRightText, UiFontSize::Regular);
+                : font.measureText(state.statusRightText, UiFontSize::Regular).width;
         const float statusLeftX = r.statusBar.x0 + dip(12.0f, s);
         const float statusLeftRightLimit = r.statusThumbMinus.x0 - dip(18.0f, s) - rw;
         const std::string leftStatus = font.truncateToWidth(
@@ -1183,7 +1183,7 @@ void buildExplorerUiMesh(
     if (state.captionsVisible && !state.visibleCaptions.empty() && r.gridRect.valid()) {
         const float padX = dip(6.0f, s);
         const float padBottom = dip(5.0f, s);
-        const float capH = font.lineHeight(UiFontSize::Small);
+        const float capH = font.textHeight(UiFontSize::Small);
         for (const ExplorerTileCaption& cap : state.visibleCaptions) {
             const float tileW = cap.x1 - cap.x0;
             const float tileH = cap.y1 - cap.y0;
@@ -1192,16 +1192,16 @@ void buildExplorerUiMesh(
             const std::string truncated = font.truncateToWidth(cap.label, UiFontSize::Small, tileW - padX * 2.0f);
             if (truncated.empty()) continue;
 
-            const float tw = font.measureWidth(truncated, UiFontSize::Small);
-            const float tx = std::round(cap.x0 + (tileW - tw) * 0.5f);
-            const float ty = std::round(cap.y1 - padBottom - capH);
+            const UiTextBounds capBounds = font.measureText(truncated, UiFontSize::Small);
+            const float tx = std::round(cap.x0 + (tileW - capBounds.width) * 0.5f);
+            const float ty = std::round(cap.y1 - padBottom - capBounds.height);
 
             // Auto-contrast: white text + dark 1px shadow on dark bottoms; black text + light 1px shadow on light bottoms.
             const ThemeColor textCol = cap.bottomIsLight ? ThemeColor{14, 14, 16, 255} : ThemeColor{250, 250, 252, 255};
             const ThemeColor shadowCol = cap.bottomIsLight ? ThemeColor{255, 255, 255, 165} : ThemeColor{0, 0, 0, 190};
 
-            mb.text(font, truncated, UiFontSize::Small, tx + 1.0f, ty + 1.0f, capH, false, shadowCol, &r.gridRect);
-            mb.text(font, truncated, UiFontSize::Small, tx, ty, capH, false, textCol, &r.gridRect);
+            mb.text(font, truncated, UiFontSize::Small, tx + 1.0f, ty + 1.0f, capBounds.height, false, shadowCol, &r.gridRect);
+            mb.text(font, truncated, UiFontSize::Small, tx, ty, capBounds.height, false, textCol, &r.gridRect);
         }
     }
 
@@ -1209,22 +1209,22 @@ void buildExplorerUiMesh(
     if (!state.visibleTvOverlays.empty() && r.gridRect.valid()) {
         const float padRight = dip(8.0f, s);
         const float padTop = dip(7.0f, s);
-        const float titleLineGap = dip(1.0f, s);
-        const float subGap = dip(2.0f, s);
-        const float capHSmall = font.lineHeight(UiFontSize::Small);
+        const float titleLineGap = dip(2.0f, s);
+        const float subGap = dip(4.0f, s);
+        const float capHSmall = font.textHeight(UiFontSize::Small);
         const float bottomReserve = state.captionsVisible ? (capHSmall + dip(10.0f, s)) : dip(8.0f, s);
         const float starSize = std::clamp(static_cast<float>(state.thumbCellSize) * 0.14f, 18.0f, 30.0f);
 
         auto wrapTitleTwoLines = [&](const std::string& title, const UiFontSize sz,
                                      const float maxW, const bool allowTwoLines) -> std::vector<std::string> {
-            if (font.measureWidth(title, sz) <= maxW) {
+            if (font.measureText(title, sz).width <= maxW) {
                 return {title};
             }
             if (allowTwoLines) {
                 size_t bestSpace = std::string::npos;
                 for (size_t i = 0; i < title.size(); i++) {
                     if (title[i] == ' ' && i > 0 && i + 1 < title.size()) {
-                        if (font.measureWidth(title.substr(0, i), sz) <= maxW) {
+                        if (font.measureText(title.substr(0, i), sz).width <= maxW) {
                             bestSpace = i;
                         } else {
                             break;
@@ -1273,14 +1273,17 @@ void buildExplorerUiMesh(
                     ? UiFontSize::MediumBold
                     : UiFontSize::RegularBold;
             const UiFontSize subSize = UiFontSize::Small;
-            const float titleH = font.lineHeight(titleSize);
-            const float subH = font.lineHeight(subSize);
+            const UiTextBounds titleMetrics = font.measureText("Ag", titleSize);
+            const UiTextBounds subMetrics = font.measureText("Ag", subSize);
+            const float titleH = titleMetrics.height;
+            const float titleStep = titleMetrics.lineHeight + titleLineGap;
+            const float subH = subMetrics.height;
 
             std::string subText;
             if (!ov.subtitleLong.empty()) {
-                if (font.measureWidth(ov.subtitleLong, subSize) <= maxTextW) {
+                if (font.measureText(ov.subtitleLong, subSize).width <= maxTextW) {
                     subText = ov.subtitleLong;
-                } else if (!ov.subtitleShort.empty() && font.measureWidth(ov.subtitleShort, subSize) <= maxTextW) {
+                } else if (!ov.subtitleShort.empty() && font.measureText(ov.subtitleShort, subSize).width <= maxTextW) {
                     subText = ov.subtitleShort;
                 } else {
                     const std::string& base = !ov.subtitleShort.empty() ? ov.subtitleShort : ov.subtitleLong;
@@ -1294,8 +1297,9 @@ void buildExplorerUiMesh(
             if (titleLines.empty()) continue;
 
             auto computeBlockHeight = [&](const size_t numTitleLines) {
-                float h = static_cast<float>(numTitleLines) * titleH;
-                if (numTitleLines > 1) h += titleLineGap;
+                float h = (numTitleLines > 1)
+                        ? (static_cast<float>(numTitleLines - 1) * titleStep + titleH)
+                        : titleH;
                 if (!subText.empty()) h += subGap + subH;
                 return h;
             };
@@ -1322,18 +1326,18 @@ void buildExplorerUiMesh(
 
             float curY = topY;
             for (size_t li = 0; li < titleLines.size(); li++) {
-                const float lw = font.measureWidth(titleLines[li], titleSize);
+                const float lw = font.measureText(titleLines[li], titleSize).width;
                 const float tx = std::round(rightEdge - lw);
                 const float ty = std::round(curY);
                 mb.text(font, titleLines[li], titleSize, tx + 1.0f, ty + 2.0f, titleH, false, titleShadowSoft, &r.gridRect);
                 mb.text(font, titleLines[li], titleSize, tx + 1.0f, ty + 1.0f, titleH, false, titleShadowCore, &r.gridRect);
                 mb.text(font, titleLines[li], titleSize, tx, ty, titleH, false, titleCol, &r.gridRect);
-                curY += titleH + (li + 1 < titleLines.size() ? titleLineGap : 0.0f);
+                curY += (li + 1 < titleLines.size()) ? titleStep : titleH;
             }
 
             if (!subText.empty()) {
                 curY += subGap;
-                const float subW = font.measureWidth(subText, subSize);
+                const float subW = font.measureText(subText, subSize).width;
                 const float sx = std::round(rightEdge - subW);
                 const float sy = std::round(curY);
                 mb.text(font, subText, subSize, sx + 1.0f, sy + 1.0f, subH, false, subShadow, &r.gridRect);
@@ -1458,7 +1462,7 @@ void buildExplorerUiMesh(
             const float textX = it.rect.x0 + dip(26.0f, s);
             mb.text(font, it.label, UiFontSize::Regular, textX, it.rect.y0, it.rect.height(), true, fg, &itemClip);
             if (!it.shortcut.empty()) {
-                const float sw = font.measureWidth(it.shortcut, UiFontSize::Small);
+                const float sw = font.measureText(it.shortcut, UiFontSize::Small).width;
                 mb.text(font, it.shortcut, UiFontSize::Small,
                         it.rect.x1 - dip(10.0f, s) - sw, it.rect.y0, it.rect.height(), true,
                         it.enabled ? theme.textSecondary : theme.textDisabled, &itemClip);

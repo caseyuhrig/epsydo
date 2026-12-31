@@ -15,6 +15,21 @@ enum class UiFontSize : int {
     Count = 5,
 };
 
+// Fraction of the font's descender ("tail" below baseline, e.g. 'g'/'p'/'y'/'q') added to
+// visual text bounding-box height and vertical centering:
+//   0.0f = cap-height only (no tail allowance)
+//   0.5f = cap-height + half tail distance (balanced optical centering + tail room)
+//   1.0f = full cap-height + full tail distance
+inline constexpr float UI_TEXT_DESCENDER_WEIGHT = 0.5f;
+
+struct UiTextBounds {
+    float width = 0.0f;       // Visual bounding width in pixels (covers advance and rightmost glyph ink)
+    float height = 0.0f;      // Visual bounding height (capHeight + descender * UI_TEXT_DESCENDER_WEIGHT)
+    float lineHeight = 0.0f;  // Full typographic line height (for multi-line row stepping)
+    float capHeight = 0.0f;   // Visual height of uppercase letters ("H")
+    float descender = 0.0f;   // Tail distance below baseline (bottom of 'g'/'p'/'y'/'q' - baseline)
+};
+
 struct UiGlyphQuad {
     float x0 = 0.0f;
     float y0 = 0.0f;
@@ -52,7 +67,13 @@ public:
     const std::vector<uint8_t>& atlasR8() const;
 
     float lineHeight(UiFontSize size) const;
+    float textHeight(UiFontSize size) const;
+    // Advance width for caret / cursor / selection positioning.
     float measureWidth(const std::string& utf8, UiFontSize size);
+    // Visual bounding box (width + height including descender * UI_TEXT_DESCENDER_WEIGHT) for UI layout.
+    UiTextBounds measureText(const std::string& utf8, UiFontSize size);
+    // Visual bounding box for a word-wrapped paragraph at maxWidthPx.
+    UiTextBounds measureParagraph(const std::string& utf8, UiFontSize size, float maxWidthPx);
     std::string truncateToWidth(const std::string& utf8, UiFontSize size, float maxWidthPx);
 
     // Appends positioned single-line glyph quads (screen pixels, Y-down).
