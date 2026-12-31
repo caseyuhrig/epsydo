@@ -14,6 +14,8 @@ enum class MediaKind {
     Video,
     Audio,
     Pdf,
+    Archive,
+    Text,
 };
 
 std::string utf8FromPath(const std::filesystem::path& p);
@@ -25,6 +27,8 @@ bool isImagePath(const std::filesystem::path& p);
 bool isVideoPath(const std::filesystem::path& p);
 bool isAudioPath(const std::filesystem::path& p);
 bool isPdfPath(const std::filesystem::path& p);
+bool isArchivePath(const std::filesystem::path& p);
+bool isTextPath(const std::filesystem::path& p);
 MediaKind classifyPath(const std::filesystem::path& p);
 
 // Absolute, normalized path. Follows symlinks and junctions all the way to the real file or folder.

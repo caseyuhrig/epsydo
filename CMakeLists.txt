@@ -36,6 +36,8 @@ find_package(harfbuzz CONFIG REQUIRED)
 find_package(ICU REQUIRED COMPONENTS uc data)
 find_package(Microsoft.GSL CONFIG REQUIRED)
 find_package(FFMPEG REQUIRED COMPONENTS avcodec avformat avutil swscale swresample)
+find_package(libzip CONFIG REQUIRED)
+find_package(LibArchive REQUIRED)
 find_path(STB_INCLUDE stb_image.h REQUIRED)
 find_path(BOOST_INCLUDE boost/container_hash/hash.hpp REQUIRED)
 find_program(MATC matc HINTS "${FILAMENT_ROOT}/bin" REQUIRED)
@@ -168,7 +170,9 @@ add_executable(epsydo
     src/explorer_batch.cpp
     src/explorer_input.cpp
     src/audio_waveform.cpp
+    src/compressed_file.cpp
     src/delete_plan.cpp
+    src/explorer_context_menu.cpp
     src/explorer_theme.cpp
     src/explorer_ui.cpp
     src/favorites.cpp
@@ -190,6 +194,7 @@ add_executable(epsydo
     src/thumb_generator.cpp
     src/toast_overlay.cpp
     src/ui_font.cpp
+    src/ui_menu.cpp
     src/ui_text_input.cpp
     ${EPSYDO_PLATFORM_SOURCES}
     ${MATERIAL_INCLUDES}
@@ -204,6 +209,8 @@ target_link_libraries(epsydo PRIVATE
     cobbletext
     Freetype::Freetype
     ${FFMPEG_LIBRARIES}
+    libzip::zip
+    LibArchive::LibArchive
     filament
     backend
     filabridge
@@ -253,7 +260,9 @@ endif()
 # tests/data_safety_tests.cpp includes src/install.cpp itself, so that file is not listed here.
 add_executable(epsydo_tests EXCLUDE_FROM_ALL
     tests/data_safety_tests.cpp
+    src/compressed_file.cpp
     src/delete_plan.cpp
+    src/explorer_context_menu.cpp
     src/favorites.cpp
     src/file_utils.cpp
     src/folder_index.cpp
@@ -269,8 +278,9 @@ add_executable(epsydo_tests EXCLUDE_FROM_ALL
     src/platform/win32_system.cpp
 )
 target_compile_features(epsydo_tests PRIVATE cxx_std_20)
+target_include_directories(epsydo_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_include_directories(epsydo_tests SYSTEM PRIVATE "${STB_INCLUDE}")
-target_link_libraries(epsydo_tests PRIVATE glfw WebP::webp WebP::webpdemux)
+target_link_libraries(epsydo_tests PRIVATE glfw WebP::webp WebP::webpdemux libzip::zip LibArchive::LibArchive)
 if(WIN32)
     set_target_properties(epsydo_tests PROPERTIES MSVC_RUNTIME_LIBRARY MultiThreaded)
     target_compile_definitions(epsydo_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)

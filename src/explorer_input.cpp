@@ -460,295 +460,389 @@ void ExplorerWindow::handleDroppedPath(const std::filesystem::path& droppedPath)
 }
 
 void ExplorerWindow::showContextMenu(const int screenX, const int screenY) {
-    if (transferInProgress || activeWindow() == nullptr) return;
+    if (transferInProgress || modalActive || activeWindow() == nullptr) return;
     stopVideoPreview();
+    closeDropdown();
+    closeContextMenu();
+    reloadFavoritesIfChanged();
 
-    // In Explorer View, right-clicking a folder link (sidebar item, breadcrumb, folder tile, or
-    // folder shortcut) opens a dedicated folder context menu where "Open Folder" launches a new
-    // in-process Explorer window.
+    int clientX = 0;
+    int clientY = 0;
+    if (!windowHost.screenToClient(activeSlot, screenX, screenY, clientX, clientY)) {
+        return;
+    }
+
+    ExplorerContextMenuRequest req;
+    req.inImageView = !thumbnailMode;
+    std::filesystem::path folderTarget;
+
     if (thumbnailMode) {
-        int clientX = 0;
-        int clientY = 0;
-        if (windowHost.screenToClient(activeSlot, screenX, screenY, clientX, clientY)) {
-            std::filesystem::path folderTarget;
-            std::filesystem::path folderSourcePath;
-            bool isGridFolderTile = false;
-
-            const ExplorerHitResult uiHit = hitTestExplorerUi(
-                    explorerRegions, explorerState, static_cast<float>(clientX), static_cast<float>(clientY));
-            if (uiHit.action == ExplorerActionId::NavTreeActivate ||
-                uiHit.action == ExplorerActionId::NavTreeToggleExpand) {
-                if (const NavTreeItem* navItem = findNavTreeItem(navRoots, uiHit.nodeId);
-                    navItem != nullptr && !navItem->node.fsPath.empty()) {
-                    std::error_code dirEc;
-                    if (std::filesystem::is_directory(navItem->node.fsPath, dirEc) && !dirEc) {
-                        folderTarget = navItem->node.fsPath;
-                        folderSourcePath = navItem->node.fsPath;
-                    }
-                }
-                if (folderTarget.empty()) return;
-            } else if (uiHit.action == ExplorerActionId::BreadcrumbClick &&
-                       uiHit.index >= 0 &&
-                       static_cast<size_t>(uiHit.index) < explorerState.breadcrumbs.size()) {
-                const std::filesystem::path& crumbPath =
-                        explorerState.breadcrumbs[static_cast<size_t>(uiHit.index)].targetPath;
+        const ExplorerHitResult uiHit = hitTestExplorerUi(
+                explorerRegions, explorerState, static_cast<float>(clientX), static_cast<float>(clientY));
+        if (uiHit.action == ExplorerActionId::NavTreeActivate ||
+            uiHit.action == ExplorerActionId::NavTreeToggleExpand) {
+            if (const NavTreeItem* navItem = findNavTreeItem(navRoots, uiHit.nodeId);
+                navItem != nullptr && !navItem->node.fsPath.empty()) {
                 std::error_code dirEc;
-                if (!crumbPath.empty() && std::filesystem::is_directory(crumbPath, dirEc) && !dirEc) {
-                    folderTarget = crumbPath;
-                    folderSourcePath = crumbPath;
+                if (std::filesystem::is_directory(navItem->node.fsPath, dirEc) && !dirEc) {
+                    req.selectedPaths.push_back(navItem->node.fsPath);
+                    req.singleIsFolder = true;
+                    req.fromNavOrBreadcrumb = true;
+                    folderTarget = navItem->node.fsPath;
                 }
-            } else {
-                const int hit = hitTestThumbnail(clientX, clientY);
-                if (hit >= 0) {
-                    const size_t hitIdx = static_cast<size_t>(hit);
-                    selectThumbnailIndex(hitIdx, false,
-                            thumbSelection.contains(thumbFiles[hitIdx]) ? SelectMode::FocusOnly : SelectMode::Only);
-                    renderSlot(active());
+            }
+            if (req.selectedPaths.empty()) return;
+        } else if (uiHit.action == ExplorerActionId::BreadcrumbClick &&
+                   uiHit.index >= 0 &&
+                   static_cast<size_t>(uiHit.index) < explorerState.breadcrumbs.size()) {
+            const std::filesystem::path& crumbPath =
+                    explorerState.breadcrumbs[static_cast<size_t>(uiHit.index)].targetPath;
+            std::error_code dirEc;
+            if (!crumbPath.empty() && std::filesystem::is_directory(crumbPath, dirEc) && !dirEc) {
+                req.selectedPaths.push_back(crumbPath);
+                req.singleIsFolder = true;
+                req.fromNavOrBreadcrumb = true;
+                folderTarget = crumbPath;
+            }
+        } else {
+            const int hit = hitTestThumbnail(clientX, clientY);
+            if (hit >= 0 && static_cast<size_t>(hit) < thumbFiles.size()) {
+                const size_t hitIdx = static_cast<size_t>(hit);
+                selectThumbnailIndex(hitIdx, false,
+                        thumbSelection.contains(thumbFiles[hitIdx]) ? SelectMode::FocusOnly : SelectMode::Only);
+
+                if (thumbSelection.size() > 1) {
+                    req.selectedPaths.reserve(thumbSelection.size());
+                    for (const std::filesystem::path& p : thumbFiles) {
+                        if (thumbSelection.contains(p)) {
+                            req.selectedPaths.push_back(p);
+                        }
+                    }
+                } else {
+                    req.selectedPaths.push_back(thumbFiles[hitIdx]);
                     if (isThumbDirectory(hitIdx)) {
+                        req.singleIsFolder = true;
                         folderTarget = thumbFiles[hitIdx];
-                        folderSourcePath = thumbFiles[hitIdx];
-                        isGridFolderTile = true;
                     } else {
                         const platform::ShellShortcutInfo lnk = platform::resolveShellShortcut(thumbFiles[hitIdx]);
                         if (lnk.isShortcut && !lnk.hasArguments && lnk.targetExists && lnk.targetIsDirectory) {
+                            req.singleIsFolder = true;
                             folderTarget = lnk.targetPath;
-                            folderSourcePath = thumbFiles[hitIdx];
-                            isGridFolderTile = true;
                         }
                     }
                 }
             }
-
-            if (!folderTarget.empty()) {
-                platform::FolderContextMenuState fstate;
-                fstate.canRename = isGridFolderTile;
-                fstate.canDelete = isGridFolderTile;
-                fstate.selectedCount = isGridFolderTile ? thumbSelection.size() : 1;
-
-                const platform::MenuAction fchosen =
-                        windowHost.showFolderContextMenu(activeSlot, screenX, screenY, fstate);
-                switch (fchosen) {
-                    case platform::MenuAction::OpenInNewWindow:
-                        openFolderInNewWindow(folderTarget);
-                        break;
-                    case platform::MenuAction::OpenInNewTab:
-                        openNewExplorerTab(folderTarget);
-                        break;
-                    case platform::MenuAction::CopyFilename: {
-                        const std::filesystem::path full = resolveFullPath(folderSourcePath);
-                        std::string fname = utf8FromPath(full.filename());
-                        if (fname.empty()) fname = utf8FromPath(full);
-                        if (platform::copyTextToClipboard(activeWindow(), fname)) {
-                            showToast("Copied Folder Name", fname, ModalTone::Positive, 2000);
-                        }
-                        break;
-                    }
-                    case platform::MenuAction::CopyPath: {
-                        const std::filesystem::path full = resolveFullPath(folderSourcePath);
-                        const std::string fullStr = utf8FromPath(full);
-                        if (platform::copyTextToClipboard(activeWindow(), fullStr)) {
-                            std::string label = utf8FromPath(full.filename());
-                            if (label.empty()) label = fullStr;
-                            showToast("Copied Path", label, ModalTone::Positive, 2000);
-                        }
-                        break;
-                    }
-                    case platform::MenuAction::Rename:
-                        if (isGridFolderTile) renameCurrentFile();
-                        break;
-                    case platform::MenuAction::Delete:
-                        if (isGridFolderTile) deleteCurrentImage();
-                        break;
-                    case platform::MenuAction::OpenFolder:
-                        platform::revealInFileManager(folderSourcePath);
-                        break;
-                    default:
-                        break;
-                }
-                return;
-            }
+        }
+    } else {
+        const std::filesystem::path curTarget = activeContextPath();
+        if (!curTarget.empty()) {
+            req.selectedPaths.push_back(curTarget);
         }
     }
 
-    reloadFavoritesIfChanged();
-    const std::filesystem::path itemPath = activeContextPath();
-    const std::filesystem::path targetPath = activeContextFilePath();
+    const std::filesystem::path singleFile =
+            (req.selectedPaths.size() == 1 && !req.singleIsFolder) ? req.selectedPaths[0] : std::filesystem::path{};
 
-    platform::ContextMenuState state;
-    state.hasItem = !itemPath.empty();
-    state.selectedCount = thumbnailMode ? thumbSelection.size() : 0;
-    state.hasImage = !targetPath.empty();
-    state.canCopyImage = !targetPath.empty() && FolderIndex::isSupportedImageExtension(targetPath);
-    state.infoOpen = windowHost.isMetadataWindowOpen();
-    state.isFavorite = state.hasImage && favorites.contains(targetPath);
-    state.hasFolderFavorites = hasFavoritesInFolder();
-    state.favoritesFilterActive = thumbFavoritesOnly;
-    state.hasThumbItems = !showingEmptyMessage &&
+    req.infoOpen = windowHost.isMetadataWindowOpen();
+    req.isFavorite = !singleFile.empty() && favorites.contains(singleFile);
+    req.hasFolderFavorites = hasFavoritesInFolder();
+    req.favoritesFilterActive = thumbFavoritesOnly;
+    req.hasThumbItems = !showingEmptyMessage &&
             (folderIndex.imageCount() > 0 || !folderIndex.allDirectories().empty());
-    state.hasFolderImages = !showingEmptyMessage && folderIndex.imageCount() > 0;
-    state.canCheckDuplicates = !showingEmptyMessage && folderIndex.imageCount() >= 2;
-    state.thumbnailMode = thumbnailMode;
-    state.minimalMode = !explorerChromeVisible;
-    state.showFilenames = thumbCaptionsVisible;
-    state.hasParentFolder = hasParentFolder();
-    state.blackBackgroundEnabled = !thumbnailMode && !showingEmptyMessage;
-    state.blackBackgroundChecked = blackBackground;
-    state.isZoomed = !thumbnailMode && !showingEmptyMessage && hasLoadedImage && std::abs(zoomLevel - 1.0) > 0.01;
-    state.canTransform = !thumbnailMode && !showingEmptyMessage && hasLoadedImage;
-    state.hudPinned = hudPinned;
-    state.isAnimated = activeAnimation.has_value() && activeAnimation->isAnimated();
-    state.animPaused = animPaused;
-    state.slideshowActive = slideshowActive;
-    state.slideshowIntervalMs = slideshowIntervalMs;
-    state.slideshowShuffle = slideshowShuffle;
-    state.activeSizeMode = (viewSizeMode == ViewSizeMode::Fullscreen)
+    req.hasFolderImages = !showingEmptyMessage && folderIndex.imageCount() > 0;
+    req.canCheckDuplicates = !showingEmptyMessage && folderIndex.imageCount() >= 2;
+    req.minimalMode = !explorerChromeVisible;
+    req.showFilenames = thumbCaptionsVisible;
+    req.galleryMode = thumbGalleryMode;
+    req.onlineMediaArt = onlineMediaArt;
+    req.useMoviePosters = useMoviePosters;
+    req.hasParentFolder = hasParentFolder();
+    req.blackBackgroundChecked = blackBackground;
+    req.isZoomed = !thumbnailMode && !showingEmptyMessage && hasLoadedImage && std::abs(zoomLevel - 1.0) > 0.01;
+    req.canTransform = !thumbnailMode && !showingEmptyMessage && hasLoadedImage;
+    req.hudPinned = hudPinned;
+    req.isAnimated = activeAnimation.has_value() && activeAnimation->isAnimated();
+    req.animPaused = animPaused;
+    req.slideshowActive = slideshowActive;
+    req.slideshowIntervalMs = slideshowIntervalMs;
+    req.slideshowShuffle = slideshowShuffle;
+    req.activeSizeMode = (viewSizeMode == ViewSizeMode::Fullscreen)
             ? 1
             : (viewSizeMode == ViewSizeMode::Actual ? 2 : 0);
-    state.activeSortMode = (folderIndex.sortOrder() == FolderSortOrder::LastModified) ? 0 : 1;
-    state.sortAscending = folderIndex.sortAscending();
+    req.activeSortMode = (folderIndex.sortOrder() == FolderSortOrder::LastModified) ? 0 : 1;
+    req.sortAscending = folderIndex.sortAscending();
 
-    const platform::MenuAction chosen = windowHost.showContextMenu(activeSlot, screenX, screenY, state);
-    switch (chosen) {
-        case platform::MenuAction::CopyFilename:
-            if (state.hasItem) {
-                const std::string fname = utf8FromPath(resolveFullPath(itemPath).filename());
-                if (platform::copyTextToClipboard(activeWindow(), fname)) {
-                    showToast("Copied Filename", fname, ModalTone::Positive, 2000);
+    UiMenuModel model = ExplorerContextMenu::build(req);
+    if (model.items.empty()) return;
+
+    contextMenuPaths = req.selectedPaths;
+    contextMenuFolderTarget = folderTarget;
+    contextMenuSingleIsFolder = req.singleIsFolder;
+    contextMenuFromNavOrBreadcrumb = req.fromNavOrBreadcrumb;
+
+    int uiOffX = 0, uiOffY = 0, uiW = 1, uiH = 1;
+    contextMenuUiBounds(uiOffX, uiOffY, uiW, uiH);
+    const float anchorX = static_cast<float>(clientX - uiOffX);
+    const float anchorY = static_cast<float>(clientY - uiOffY);
+
+    ensureUiResourcesInitialized();
+    contextMenu.open(std::move(model), anchorX, anchorY);
+    contextMenu.layout(uiW, uiH, currentDpiScale(), uiFontForWindow());
+    resetCursorIdle(true);
+    windowHost.setCursorShape(activeSlot, platform::CursorShape::Arrow);
+    uiDirty = true;
+    needsRender = true;
+}
+
+void ExplorerWindow::executeContextMenuAction(const ExplorerContextAction act) {
+    const std::vector<std::filesystem::path> targetPaths = contextMenuPaths;
+    const std::filesystem::path folderTarget = contextMenuFolderTarget;
+    const bool singleIsFolder = contextMenuSingleIsFolder;
+    const bool fromNavOrBreadcrumb = contextMenuFromNavOrBreadcrumb;
+    closeContextMenu();
+
+    switch (act) {
+        case ExplorerContextAction::Open:
+            if (targetPaths.size() == 1) {
+                if (singleIsFolder) {
+                    const std::filesystem::path dest = !folderTarget.empty() ? folderTarget : targetPaths[0];
+                    navigateThumbnailDirectory(dest, std::nullopt, true);
+                } else if (thumbnailMode) {
+                    exitThumbnailModeAndOpenSelected();
                 }
             }
             break;
-        case platform::MenuAction::CopyPath:
-            if (state.hasItem) {
-                const std::string full = utf8FromPath(resolveFullPath(itemPath));
-                if (platform::copyTextToClipboard(activeWindow(), full)) {
-                    showToast("Copied Path", utf8FromPath(resolveFullPath(itemPath).filename()), ModalTone::Positive, 2000);
+        case ExplorerContextAction::OpenInNewTab:
+            if (!folderTarget.empty()) {
+                openNewExplorerTab(folderTarget);
+            }
+            break;
+        case ExplorerContextAction::OpenInNewWindow:
+            if (!folderTarget.empty()) {
+                openFolderInNewWindow(folderTarget);
+            }
+            break;
+        case ExplorerContextAction::OpenInSystemExplorer:
+            if (!targetPaths.empty()) {
+                platform::revealInFileManager(targetPaths[0]);
+            } else if (!activeFolderPath().empty()) {
+                platform::revealInFileManager(activeFolderPath());
+            }
+            break;
+        case ExplorerContextAction::CopyFilename:
+            if (!targetPaths.empty()) {
+                std::string joined;
+                for (size_t i = 0; i < targetPaths.size(); ++i) {
+                    const std::filesystem::path full = resolveFullPath(targetPaths[i]);
+                    std::string name = utf8FromPath(full.filename());
+                    if (name.empty()) name = utf8FromPath(full);
+                    if (i > 0) joined += "\n";
+                    joined += name;
+                }
+                if (platform::copyTextToClipboard(activeWindow(), joined)) {
+                    const std::string title = targetPaths.size() == 1
+                            ? (singleIsFolder ? "Copied Folder Name" : "Copied Filename")
+                            : "Copied Filenames";
+                    const std::string sub = targetPaths.size() == 1
+                            ? joined
+                            : (std::to_string(targetPaths.size()) + " names copied");
+                    showToast(title, sub, ModalTone::Positive, 2000);
                 }
             }
             break;
-        case platform::MenuAction::CopyImage:
-            if (state.canCopyImage) {
-                if (copyImageToClipboard(activeWindow(), targetPath)) {
-                    showToast("Copied Image", utf8FromPath(targetPath.filename()), ModalTone::Positive, 2000);
+        case ExplorerContextAction::CopyPath:
+            if (!targetPaths.empty()) {
+                std::string joined;
+                for (size_t i = 0; i < targetPaths.size(); ++i) {
+                    if (i > 0) joined += "\n";
+                    joined += utf8FromPath(resolveFullPath(targetPaths[i]));
+                }
+                if (platform::copyTextToClipboard(activeWindow(), joined)) {
+                    const std::string title = (targetPaths.size() == 1) ? "Copied Path" : "Copied Paths";
+                    std::string sub;
+                    if (targetPaths.size() == 1) {
+                        const std::filesystem::path full = resolveFullPath(targetPaths[0]);
+                        sub = utf8FromPath(full.filename());
+                        if (sub.empty()) sub = joined;
+                    } else {
+                        sub = std::to_string(targetPaths.size()) + " paths copied";
+                    }
+                    showToast(title, sub, ModalTone::Positive, 2000);
+                }
+            }
+            break;
+        case ExplorerContextAction::CopyImage:
+            if (targetPaths.size() == 1 && !singleIsFolder &&
+                FolderIndex::isSupportedImageExtension(targetPaths[0])) {
+                if (copyImageToClipboard(activeWindow(), targetPaths[0])) {
+                    showToast("Copied Image", utf8FromPath(targetPaths[0].filename()), ModalTone::Positive, 2000);
                 } else {
-                    showToast("Copy Failed", "Could not decode " + utf8FromPath(targetPath.filename()), ModalTone::Danger, 2800);
+                    showToast("Copy Failed", "Could not decode " + utf8FromPath(targetPaths[0].filename()),
+                            ModalTone::Danger, 2800);
                 }
             }
             break;
-        case platform::MenuAction::OpenFolder:
-            if (state.hasItem) {
-                platform::revealInFileManager(itemPath);
-            }
-            break;
-        case platform::MenuAction::Rename:
-            renameCurrentFile();
-            break;
-        case platform::MenuAction::ImageInfo:
+        case ExplorerContextAction::ImageInfo:
             toggleMetadataWindow();
             break;
-        case platform::MenuAction::Delete:
-            deleteCurrentImage();
+        case ExplorerContextAction::Rename:
+            if (!fromNavOrBreadcrumb) renameCurrentFile();
             break;
-        case platform::MenuAction::CheckDuplicates:
+        case ExplorerContextAction::Delete:
+            if (!fromNavOrBreadcrumb) deleteCurrentImage();
+            break;
+        case ExplorerContextAction::CheckDuplicates:
             checkForDuplicates();
             break;
-        case platform::MenuAction::ToggleFavorite:
+        case ExplorerContextAction::ToggleFavorite:
             toggleFavorite();
             break;
-        case platform::MenuAction::PrevFavorite:
+        case ExplorerContextAction::PrevFavorite:
             navigateFavorite(-1);
             break;
-        case platform::MenuAction::NextFavorite:
+        case ExplorerContextAction::NextFavorite:
             navigateFavorite(1);
             break;
-        case platform::MenuAction::FavoritesFilter:
+        case ExplorerContextAction::FavoritesFilter:
             toggleFavoritesFilter();
             break;
-        case platform::MenuAction::MoveFavorites:
+        case ExplorerContextAction::MoveFavorites:
             moveFavorites();
             break;
-        case platform::MenuAction::Thumbnails:
+        case ExplorerContextAction::Thumbnails:
             if (thumbnailMode) {
                 exitThumbnailModeAndOpenSelected(true);
             } else {
                 enterThumbnailMode();
             }
             break;
-        case platform::MenuAction::ToggleMinimalMode:
+        case ExplorerContextAction::ToggleMinimalMode:
             toggleExplorerChrome();
             break;
-        case platform::MenuAction::ToggleFilenames:
+        case ExplorerContextAction::ToggleFilenames:
             toggleThumbCaptions();
             break;
-        case platform::MenuAction::ParentFolder:
+        case ExplorerContextAction::ToggleOnlineMediaArt:
+            setOnlineMediaArt(!onlineMediaArt);
+            break;
+        case ExplorerContextAction::ToggleMoviePosters:
+            setUseMoviePosters(!useMoviePosters);
+            break;
+        case ExplorerContextAction::ViewGridUniform:
+            setThumbGalleryMode(false);
+            break;
+        case ExplorerContextAction::ViewGalleryJustified:
+            setThumbGalleryMode(true);
+            break;
+        case ExplorerContextAction::ParentFolder:
             navigateToParentFolder();
             break;
-        case platform::MenuAction::SizeFit80:
+        case ExplorerContextAction::NewFolder: {
+            const std::filesystem::path dir = activeFolderPath();
+            if (!dir.empty()) {
+                if (const auto created = platform::createNewSubfolder(dir)) {
+                    clearAllFilters(/*refresh=*/false);
+                    if (folderIndex.directory().empty()) {
+                        folderIndex.setDirectory(dir);
+                    } else {
+                        folderIndex.refresh(std::nullopt);
+                    }
+                    folderWatcher.clearPending();
+                    syncThumbFilesFromFolderIndex(*created, 0);
+                    ensureSelectedThumbVisible(active().viewportWidth, active().viewportHeight);
+                    thumbQueueDirty = true;
+                    thumbGridDirty = true;
+                    starDirty = true;
+                    uiDirty = true;
+                    needsRender = true;
+                } else {
+                    showToast("Create Folder Failed", "Could not create a new subfolder here.", ModalTone::Danger, 2800);
+                }
+            }
+            break;
+        }
+        case ExplorerContextAction::RefreshFolder:
+            refreshCurrentFolder();
+            break;
+        case ExplorerContextAction::SizeFit80:
             setViewSizeMode(ViewSizeMode::Fit80);
             break;
-        case platform::MenuAction::SizeFullscreen:
+        case ExplorerContextAction::SizeFullscreen:
             setViewSizeMode(ViewSizeMode::Fullscreen);
             break;
-        case platform::MenuAction::SizeActual:
+        case ExplorerContextAction::SizeActual:
             setViewSizeMode(ViewSizeMode::Actual);
             break;
-        case platform::MenuAction::ResetZoom:
+        case ExplorerContextAction::ResetZoom:
             resetZoom();
             break;
-        case platform::MenuAction::RotateCW:
+        case ExplorerContextAction::RotateCW:
             rotateImage(1);
             break;
-        case platform::MenuAction::RotateCCW:
+        case ExplorerContextAction::RotateCCW:
             rotateImage(-1);
             break;
-        case platform::MenuAction::FlipHorizontal:
+        case ExplorerContextAction::FlipHorizontal:
             flipImage(true);
             break;
-        case platform::MenuAction::FlipVertical:
+        case ExplorerContextAction::FlipVertical:
             flipImage(false);
             break;
-        case platform::MenuAction::BlackBackground:
+        case ExplorerContextAction::BlackBackground:
             toggleBlackBackground();
             break;
-        case platform::MenuAction::ToggleHud:
+        case ExplorerContextAction::ToggleHud:
             toggleHudPinned();
             break;
-        case platform::MenuAction::AnimPlayPause:
+        case ExplorerContextAction::AnimPlayPause:
             toggleAnimPause();
             break;
-        case platform::MenuAction::SlideshowToggle:
+        case ExplorerContextAction::SlideshowToggle:
             toggleSlideshow();
             break;
-        case platform::MenuAction::SlideshowInterval2s:
+        case ExplorerContextAction::SlideshowInterval2s:
             setSlideshowInterval(2000);
             break;
-        case platform::MenuAction::SlideshowInterval4s:
+        case ExplorerContextAction::SlideshowInterval4s:
             setSlideshowInterval(4000);
             break;
-        case platform::MenuAction::SlideshowInterval6s:
+        case ExplorerContextAction::SlideshowInterval6s:
             setSlideshowInterval(6000);
             break;
-        case platform::MenuAction::SlideshowInterval10s:
+        case ExplorerContextAction::SlideshowInterval10s:
             setSlideshowInterval(10000);
             break;
-        case platform::MenuAction::SlideshowShuffle:
+        case ExplorerContextAction::SlideshowShuffle:
             toggleSlideshowShuffle();
             break;
-        case platform::MenuAction::SortLastModified:
+        case ExplorerContextAction::SortLastModified:
             applySortOrder(FolderSortOrder::LastModified);
             break;
-        case platform::MenuAction::SortName:
+        case ExplorerContextAction::SortName:
             applySortOrder(FolderSortOrder::Name);
             break;
-        case platform::MenuAction::SortAscending:
+        case ExplorerContextAction::SortAscending:
             applySortDirection(true);
             break;
-        case platform::MenuAction::SortDescending:
+        case ExplorerContextAction::SortDescending:
             applySortDirection(false);
             break;
-        case platform::MenuAction::Quit:
+        case ExplorerContextAction::ExtractHere:
+            extractArchives(targetPaths, 0);
+            break;
+        case ExplorerContextAction::ExtractToSubfolder:
+            extractArchives(targetPaths, 1);
+            break;
+        case ExplorerContextAction::ExtractToPrompt:
+            extractArchives(targetPaths, 2);
+            break;
+        case ExplorerContextAction::CompressToZip:
+            compressPathsToZip(targetPaths);
+            break;
+        case ExplorerContextAction::Quit:
             closeRequested = true;
             break;
-        case platform::MenuAction::None:
+        case ExplorerContextAction::None:
             break;
     }
 }
@@ -1054,6 +1148,37 @@ void onKey(GLFWwindow* window, const int key, const int scancode, const int acti
         return;
     }
 
+    if (app->contextMenu.isOpen()) {
+        if (action == GLFW_PRESS || action == GLFW_REPEAT) {
+            UiMenuKey mk = UiMenuKey::None;
+            switch (key) {
+                case GLFW_KEY_UP: mk = UiMenuKey::Up; break;
+                case GLFW_KEY_DOWN: mk = UiMenuKey::Down; break;
+                case GLFW_KEY_LEFT: mk = UiMenuKey::Left; break;
+                case GLFW_KEY_RIGHT: mk = UiMenuKey::Right; break;
+                case GLFW_KEY_ENTER:
+                case GLFW_KEY_KP_ENTER: mk = UiMenuKey::Enter; break;
+                case GLFW_KEY_ESCAPE: mk = UiMenuKey::Escape; break;
+                default: break;
+            }
+            if (mk != UiMenuKey::None) {
+                int uiOffX = 0, uiOffY = 0, uiW = 1, uiH = 1;
+                app->contextMenuUiBounds(uiOffX, uiOffY, uiW, uiH);
+                const UiMenu::ClickResult res = app->contextMenu.onKey(
+                        mk, uiW, uiH, app->currentDpiScale(), app->uiFontForWindow());
+                if (res.invokedActionId != 0) {
+                    app->executeContextMenuAction(static_cast<ExplorerContextAction>(res.invokedActionId));
+                } else if (res.closed) {
+                    app->closeContextMenu();
+                } else if (res.consumed) {
+                    app->uiDirty = true;
+                    app->needsRender = true;
+                }
+            }
+        }
+        return;
+    }
+
     if (app->transferInProgress) return;
     app->activeViewMode().onKey(*app, key, scancode, action, mods);
 }
@@ -1098,6 +1223,32 @@ void onMouseButton(GLFWwindow* window, const int button, const int action, const
                     app->modalState.toggleCheckbox();
                 }
             }
+        }
+        return;
+    }
+
+    if (app->contextMenu.isOpen()) {
+        if (button == GLFW_MOUSE_BUTTON_RIGHT) {
+            // Let WM_CONTEXTMENU open a fresh menu at the new click location.
+            return;
+        }
+        double cx = 0.0, cy = 0.0;
+        glfwGetCursorPos(window, &cx, &cy);
+        int uiOffX = 0, uiOffY = 0, uiW = 1, uiH = 1;
+        app->contextMenuUiBounds(uiOffX, uiOffY, uiW, uiH);
+        const UiMenu::ClickResult res = app->contextMenu.onMouseButton(
+                static_cast<float>(cx - uiOffX),
+                static_cast<float>(cy - uiOffY),
+                button == GLFW_MOUSE_BUTTON_LEFT,
+                action == GLFW_PRESS,
+                uiW, uiH, app->currentDpiScale(), app->uiFontForWindow());
+        if (res.invokedActionId != 0) {
+            app->executeContextMenuAction(static_cast<ExplorerContextAction>(res.invokedActionId));
+        } else if (res.closed) {
+            app->closeContextMenu();
+        } else if (res.consumed) {
+            app->uiDirty = true;
+            app->needsRender = true;
         }
         return;
     }
@@ -1411,6 +1562,20 @@ void onCursorPos(GLFWwindow* window, const double xpos, const double ypos) {
         return;
     }
 
+    if (app->contextMenu.isOpen()) {
+        int uiOffX = 0, uiOffY = 0, uiW = 1, uiH = 1;
+        app->contextMenuUiBounds(uiOffX, uiOffY, uiW, uiH);
+        if (app->contextMenu.onMouseMove(
+                    static_cast<float>(xpos - uiOffX),
+                    static_cast<float>(ypos - uiOffY),
+                    uiW, uiH, app->currentDpiScale(), app->uiFontForWindow())) {
+            app->uiDirty = true;
+            app->needsRender = true;
+        }
+        app->windowHost.setCursorShape(app->activeSlot, platform::CursorShape::Arrow);
+        return;
+    }
+
     if (app->hasActiveToast() && app->toastLayout.card.valid()) {
         const float mx = static_cast<float>(xpos);
         const float my = static_cast<float>(ypos);
@@ -1647,6 +1812,10 @@ void onScroll(GLFWwindow* window, const double xoffset, const double yoffset) {
     auto* app = static_cast<ExplorerWindow*>(glfwGetWindowUserPointer(window));
     if (app == nullptr || app->modalActive || app->transferInProgress ||
         window != app->activeWindow() || yoffset == 0.0) {
+        return;
+    }
+    if (app->contextMenu.isOpen()) {
+        app->closeContextMenu();
         return;
     }
     app->activeViewMode().onScroll(*app, xoffset, yoffset);

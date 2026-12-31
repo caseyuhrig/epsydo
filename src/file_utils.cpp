@@ -46,6 +46,25 @@ bool isPdfLowerExt(const std::string_view ext) {
     return ext == ".pdf";
 }
 
+bool isArchiveLowerExt(const std::string_view ext) {
+    if (ext.empty()) return false;
+    static constexpr std::array<std::string_view, 16> kArchiveExtensions = {
+            ".zip", ".7z", ".rar", ".tar", ".gz", ".tgz", ".bz2", ".tbz2",
+            ".xz", ".txz", ".zst", ".tzst", ".iso", ".cab", ".cpio", ".lz4",
+    };
+    return std::find(kArchiveExtensions.begin(), kArchiveExtensions.end(), ext) != kArchiveExtensions.end();
+}
+
+bool isTextLowerExt(const std::string_view ext) {
+    if (ext.empty()) return false;
+    static constexpr std::array<std::string_view, 24> kTextExtensions = {
+            ".txt", ".md", ".markdown", ".json", ".xml", ".yaml", ".yml", ".toml",
+            ".ini", ".cfg", ".conf", ".csv", ".tsv", ".log", ".c", ".h", ".cpp",
+            ".hpp", ".py", ".js", ".ts", ".html", ".css", ".sh",
+    };
+    return std::find(kTextExtensions.begin(), kTextExtensions.end(), ext) != kTextExtensions.end();
+}
+
 }  // namespace
 
 std::string utf8FromPath(const std::filesystem::path& p) {
@@ -92,6 +111,14 @@ bool isPdfPath(const std::filesystem::path& p) {
     return isPdfLowerExt(lowerExtensionUtf8(p));
 }
 
+bool isArchivePath(const std::filesystem::path& p) {
+    return isArchiveLowerExt(lowerExtensionUtf8(p));
+}
+
+bool isTextPath(const std::filesystem::path& p) {
+    return isTextLowerExt(lowerExtensionUtf8(p));
+}
+
 MediaKind classifyPath(const std::filesystem::path& p) {
     const std::string ext = lowerExtensionUtf8(p);
     if (ext.empty()) return MediaKind::Unknown;
@@ -99,6 +126,8 @@ MediaKind classifyPath(const std::filesystem::path& p) {
     if (isVideoLowerExt(ext)) return MediaKind::Video;
     if (isAudioLowerExt(ext)) return MediaKind::Audio;
     if (isPdfLowerExt(ext)) return MediaKind::Pdf;
+    if (isArchiveLowerExt(ext)) return MediaKind::Archive;
+    if (isTextLowerExt(ext)) return MediaKind::Text;
     return MediaKind::Unknown;
 }
 

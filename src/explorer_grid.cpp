@@ -1396,6 +1396,7 @@ void ExplorerWindow::openModalDialog(
         if (onComplete) onComplete(false, {}, false);
         return;
     }
+    closeContextMenu();
     stopVideoPreview();
     ensureUiResourcesInitialized();
 
@@ -1593,7 +1594,7 @@ void ExplorerWindow::tickActiveModalAndTasks() {
 
 void ExplorerWindow::rebuildExplorerUiMesh(const int fbWidth, const int fbHeight, const bool alreadyPrepared) {
     if (engine == nullptr || scene == nullptr) return;
-    if (!thumbnailMode && !modalActive && !hasActiveToast()) {
+    if (!thumbnailMode && !modalActive && !hasActiveToast() && !contextMenu.isOpen()) {
         uiMesh.hide(scene);
         toastLayout = {};
         modalLayout = {};
@@ -1659,6 +1660,10 @@ void ExplorerWindow::rebuildExplorerUiMesh(const int fbWidth, const int fbHeight
             toastLayout.closeBtn.y1 += static_cast<float>(uiOffY);
         } else {
             toastLayout = {};
+        }
+        if (contextMenu.isOpen() && !modalActive) {
+            UiMeshBuilder menuMb(uiW, uiH, vertices, indices);
+            contextMenu.renderVulkan(menuMb, uiFont, explorerTheme, uiW, uiH, dpi);
         }
         if (modalActive) {
             const ModalDialogLayout localModal = computeModalDialogLayout(uiW, uiH, dpi, modalState, uiFont);
@@ -2248,6 +2253,7 @@ void ExplorerWindow::stopVideoPreview() {
 
 void ExplorerWindow::updateVideoHoverTarget(const int hitIndex) {
     if (!thumbnailMode || modalActive || openDropdown != ExplorerDropdownKind::None ||
+        contextMenu.isOpen() ||
         tabDragging || tearOffDragActive ||
         navSplitterDragging || navScrollbarDragging || gridScrollbarDragging ||
         hitIndex < 0) {
@@ -3254,6 +3260,7 @@ void ExplorerWindow::navigateThumbnailDirectory(
     stopSlideshow(false);
     clearAllFilters(/*refresh=*/false);
     closeDropdown();
+    closeContextMenu();
     applyFolderSettings(cleanDir);
     folderIndex.setDirectory(cleanDir);
     folderWatcher.watch(cleanDir);
@@ -3689,12 +3696,46 @@ void ExplorerWindow::closeDropdown() {
 void ExplorerWindow::setOpenDropdown(const ExplorerDropdownKind kind) {
     if (openDropdown == kind) return;
     if (kind != ExplorerDropdownKind::None) {
+        closeContextMenu();
         stopVideoPreview();
     }
     openDropdown = kind;
     explorerState.openDropdown = kind;
     uiDirty = true;
     needsRender = true;
+}
+
+void ExplorerWindow::closeContextMenu() {
+    const bool wasOpen = contextMenu.isOpen() || !contextMenuPaths.empty() || !contextMenuFolderTarget.empty();
+    contextMenu.close();
+    contextMenuPaths.clear();
+    contextMenuFolderTarget.clear();
+    contextMenuSingleIsFolder = false;
+    contextMenuFromNavOrBreadcrumb = false;
+    if (!wasOpen) return;
+    windowHost.setCursorShape(activeSlot, platform::CursorShape::Arrow);
+    if (!thumbnailMode && !modalActive && !hasActiveToast() && scene != nullptr) {
+        uiMesh.hide(scene);
+    }
+    uiDirty = true;
+    needsRender = true;
+}
+
+void ExplorerWindow::contextMenuUiBounds(int& outOffX, int& outOffY, int& outW, int& outH) const {
+    int fbW = active().viewportWidth;
+    int fbH = active().viewportHeight;
+    if (fbW <= 0 || fbH <= 0) {
+        windowHost.getClientSize(activeSlot, fbW, fbH);
+    }
+    outOffX = 0;
+    outOffY = 0;
+    outW = std::max(1, fbW);
+    outH = std::max(1, fbH);
+    if (!thumbnailMode && useMonitorBackdropWindow()) {
+        activeImageViewportSize(fbW, fbH, outOffX, outOffY, outW, outH);
+        outW = std::max(1, outW);
+        outH = std::max(1, outH);
+    }
 }
 
 void ExplorerWindow::toggleExplorerMaximize() {

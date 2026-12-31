@@ -1,6 +1,7 @@
 #pragma once
 
 #include "app_types.h"
+#include "explorer_context_menu.h"
 #include "explorer_theme.h"
 #include "explorer_ui.h"
 #include "favorites.h"
@@ -18,6 +19,7 @@
 #include "thumb_cache.h"
 #include "toast_overlay.h"
 #include "ui_font.h"
+#include "ui_menu.h"
 #include "ui_text_input.h"
 #include "view_mode.h"
 
@@ -238,6 +240,11 @@ struct ExplorerWindow {
     std::chrono::steady_clock::time_point modalCaretEpoch{};
     bool lastModalCaretVisible = true;
     std::unique_ptr<ActiveProgressTask> activeProgressTask;
+    UiMenu contextMenu;
+    std::vector<std::filesystem::path> contextMenuPaths;
+    std::filesystem::path contextMenuFolderTarget;
+    bool contextMenuSingleIsFolder = false;
+    bool contextMenuFromNavOrBreadcrumb = false;
 
     struct AsyncFilterJob {
         std::atomic<bool> cancel{false};
@@ -397,7 +404,8 @@ struct ExplorerWindow {
     }
 
     void updateCursorAutoHide() {
-        windowHost.updateCursorAutoHide(activeSlot, !thumbnailMode && !modalActive && !toastHovered);
+        windowHost.updateCursorAutoHide(
+                activeSlot, !thumbnailMode && !modalActive && !toastHovered && !contextMenu.isOpen());
     }
 
     bool useMonitorBackdropWindow() const {
@@ -647,6 +655,8 @@ struct ExplorerWindow {
     void setThumbCellSizePreset(int px);
     void closeDropdown();
     void setOpenDropdown(ExplorerDropdownKind kind);
+    void closeContextMenu();
+    void contextMenuUiBounds(int& outOffX, int& outOffY, int& outW, int& outH) const;
     void toggleExplorerMaximize();
     void refreshSystemTheme();
     void refreshCurrentFolder();
@@ -692,6 +702,8 @@ struct ExplorerWindow {
     void moveFavorites();
     void checkForDuplicates();
     void checkForSimilarImages();
+    void extractArchives(const std::vector<std::filesystem::path>& archives, int mode);
+    void compressPathsToZip(const std::vector<std::filesystem::path>& sources);
 
     // -------------------------------------------------------------------------
     // Input, commands, context menu & Explorer actions (src/explorer_input.cpp)
@@ -703,6 +715,7 @@ struct ExplorerWindow {
     void handleExplorerAction(const ExplorerHitResult& hit, bool middleClick);
     void handleDroppedPath(const std::filesystem::path& droppedPath);
     void showContextMenu(int screenX, int screenY);
+    void executeContextMenuAction(ExplorerContextAction act);
 };
 
 // Registers all GLFW input/window callbacks for a ExplorerWindow window slot (src/explorer_input.cpp).

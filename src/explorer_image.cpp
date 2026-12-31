@@ -1113,7 +1113,7 @@ void ExplorerWindow::setSceneMode(const bool showThumbnails) {
     } else {
         thumbGridMesh.hide(scene);
         uiMesh.hide(scene);
-        if (hasActiveToast() || modalActive) {
+        if (hasActiveToast() || modalActive || contextMenu.isOpen()) {
             uiDirty = true;
         }
         if ((hasLoadedImage || showingEmptyMessage) && !quadInScene) {
@@ -1319,7 +1319,7 @@ bool ExplorerWindow::renderSlot(WindowSlot& slot, const bool waitForPresent, con
 
     if (fbWidth != slot.viewportWidth || fbHeight != slot.viewportHeight) {
         updateSlotLayout(slot, fbWidth, fbHeight);
-        if (!thumbnailMode && (modalActive || hasActiveToast() || uiMesh.visibleInScene)) {
+        if (!thumbnailMode && (modalActive || hasActiveToast() || contextMenu.isOpen() || uiMesh.visibleInScene)) {
             rebuildExplorerUiMesh(fbWidth, fbHeight);
         }
     } else {
@@ -1328,7 +1328,7 @@ bool ExplorerWindow::renderSlot(WindowSlot& slot, const bool waitForPresent, con
             if (thumbQueueDirty) scheduleVisibleThumbnails(fbWidth, fbHeight);
             if (thumbGridDirty) rebuildThumbGridMesh(fbWidth, fbHeight);
             if (uiDirty) rebuildExplorerUiMesh(fbWidth, fbHeight, /*alreadyPrepared=*/true);
-        } else if (!thumbnailMode && (modalActive || hasActiveToast() || uiMesh.visibleInScene) && uiDirty) {
+        } else if (!thumbnailMode && (modalActive || hasActiveToast() || contextMenu.isOpen() || uiMesh.visibleInScene) && uiDirty) {
             rebuildExplorerUiMesh(fbWidth, fbHeight);
         }
         if (starDirty) {
@@ -1390,7 +1390,7 @@ bool ExplorerWindow::swapToStandby(const WindowRect& targetRect, const std::opti
         windowHost.clearClipRegion(back.index, false);
     }
     updateSlotLayout(back, targetRect.width, targetRect.height);
-    if (!thumbnailMode && (toastActive || modalActive)) {
+    if (!thumbnailMode && (toastActive || modalActive || contextMenu.isOpen())) {
         uiDirty = true;
     }
     bool flushed = renderSlot(back, /*waitForPresent=*/true, /*revealIfFirst=*/false);
@@ -1959,6 +1959,7 @@ void ExplorerWindow::destroy() {
         activeProgressTask.reset();
     }
     transferInProgress = false;
+    contextMenu.close();
     modalActive = false;
     modalValidator = nullptr;
     modalOnComplete = nullptr;

@@ -6,7 +6,9 @@
 // The Recycle Bin is the real one: each run leaves a few tiny "epsydo-test-*" items in it.
 // Set EPSYDO_TEST_NO_BIN_DIR to a folder without a Recycle Bin (build.sh uses a WSL path) to test that case.
 
+#include "../src/compressed_file.h"
 #include "../src/delete_plan.h"
+#include "../src/explorer_context_menu.h"
 #include "../src/favorites.h"
 #include "../src/file_utils.h"
 #include "../src/folder_index.h"
@@ -1135,6 +1137,228 @@ void engineeringReviewFixesTests() {
     }
 }
 
+void contextMenuClassificationAndBuildTests() {
+    auto findItemByLabel = [](const std::vector<UiMenuItem>& items, const std::string& label) -> const UiMenuItem* {
+        for (const UiMenuItem& it : items) {
+            if (!it.isSeparator && it.label == label) return &it;
+        }
+        return nullptr;
+    };
+    auto findItemByAction = [](const std::vector<UiMenuItem>& items, const ExplorerContextAction act) -> const UiMenuItem* {
+        const int id = static_cast<int>(act);
+        for (const UiMenuItem& it : items) {
+            if (!it.isSeparator && it.actionId == id) return &it;
+            if (it.hasSubmenu()) {
+                for (const UiMenuItem& sub : it.submenu) {
+                    if (!sub.isSeparator && sub.actionId == id) return &sub;
+                }
+            }
+        }
+        return nullptr;
+    };
+
+    const fs::path workDir = gRoot / "ctx_menu_test";
+    fs::create_directories(workDir / "SubA");
+    fs::create_directories(workDir / "SubB");
+    {
+        std::ofstream(workDir / "photo.png") << "png";
+        std::ofstream(workDir / "photo2.jpg") << "jpg";
+        std::ofstream(workDir / "notes.txt") << "txt";
+        std::ofstream(workDir / "pack.zip") << "zip";
+        std::ofstream(workDir / "pack2.7z") << "7z";
+    }
+
+    // 1. Empty space -> empty/none
+    {
+        ExplorerContextMenuRequest req;
+        const auto cls = ExplorerContextMenu::classify(req);
+        CHECK(cls.tag == "empty/none");
+        const UiMenuModel m = ExplorerContextMenu::build(req);
+        CHECK(m.footerTag == "empty/none");
+        CHECK(findItemByAction(m.items, ExplorerContextAction::NewFolder) != nullptr);
+        CHECK(findItemByAction(m.items, ExplorerContextAction::RefreshFolder) != nullptr);
+    }
+
+    // 2. Single folder -> folder/single
+    {
+        ExplorerContextMenuRequest req;
+        req.selectedPaths = {workDir / "SubA"};
+        req.singleIsFolder = true;
+        const UiMenuModel m = ExplorerContextMenu::build(req);
+        CHECK(m.footerTag == "folder/single");
+        CHECK(findItemByAction(m.items, ExplorerContextAction::Open) != nullptr);
+        CHECK(findItemByAction(m.items, ExplorerContextAction::OpenInNewTab) != nullptr);
+        CHECK(findItemByAction(m.items, ExplorerContextAction::OpenInNewWindow) != nullptr);
+        CHECK(findItemByLabel(m.items, "Send to") != nullptr);
+        CHECK(findItemByAction(m.items, ExplorerContextAction::CompressToZip) != nullptr);
+    }
+
+    // 3. Single image (Explorer View & Image View) -> image/single
+    {
+        ExplorerContextMenuRequest req;
+        req.selectedPaths = {workDir / "photo.png"};
+        req.inImageView = true;
+        req.canTransform = true;
+        const UiMenuModel m = ExplorerContextMenu::build(req);
+        CHECK(m.footerTag == "image/single");
+        CHECK(findItemByAction(m.items, ExplorerContextAction::CopyImage) != nullptr);
+        CHECK(findItemByLabel(m.items, "Size") != nullptr);
+        CHECK(findItemByLabel(m.items, "Transform") != nullptr);
+        CHECK(findItemByLabel(m.items, "Slideshow") != nullptr);
+        CHECK(findItemByLabel(m.items, "Send to") != nullptr);
+        CHECK(findItemByLabel(m.items, "Decompress") == nullptr);
+    }
+
+    // 4. Single archive -> archive/single with Decompress > submenu
+    {
+        ExplorerContextMenuRequest req;
+        req.selectedPaths = {workDir / "pack.zip"};
+        const UiMenuModel m = ExplorerContextMenu::build(req);
+        CHECK(m.footerTag == "archive/single");
+        const UiMenuItem* decomp = findItemByLabel(m.items, "Decompress");
+        CHECK(decomp != nullptr && decomp->hasSubmenu());
+        CHECK(findItemByAction(m.items, ExplorerContextAction::ExtractHere) != nullptr);
+        CHECK(findItemByAction(m.items, ExplorerContextAction::ExtractToSubfolder) != nullptr);
+        CHECK(findItemByAction(m.items, ExplorerContextAction::ExtractToPrompt) != nullptr);
+    }
+
+    // 5. Multiple archives -> archive/multi with Decompress > submenu
+    {
+        ExplorerContextMenuRequest req;
+        req.selectedPaths = {workDir / "pack.zip", workDir / "pack2.7z"};
+        const UiMenuModel m = ExplorerContextMenu::build(req);
+        CHECK(m.footerTag == "archive/multi");
+        CHECK(findItemByLabel(m.items, "Decompress") != nullptr);
+        CHECK(findItemByAction(m.items, ExplorerContextAction::CompressToZip) != nullptr);
+    }
+
+    // 6. Multiple folders -> folder/multi
+    {
+        ExplorerContextMenuRequest req;
+        req.selectedPaths = {workDir / "SubA", workDir / "SubB"};
+        const UiMenuModel m = ExplorerContextMenu::build(req);
+        CHECK(m.footerTag == "folder/multi");
+        CHECK(findItemByAction(m.items, ExplorerContextAction::CompressToZip) != nullptr);
+    }
+
+    // 7. Multiple images -> image/multi
+    {
+        ExplorerContextMenuRequest req;
+        req.selectedPaths = {workDir / "photo.png", workDir / "photo2.jpg"};
+        const UiMenuModel m = ExplorerContextMenu::build(req);
+        CHECK(m.footerTag == "image/multi");
+        CHECK(findItemByLabel(m.items, "Decompress") == nullptr);
+        CHECK(findItemByAction(m.items, ExplorerContextAction::CompressToZip) != nullptr);
+    }
+
+    // 8. Mixed types -> any/multi
+    {
+        ExplorerContextMenuRequest req;
+        req.selectedPaths = {workDir / "photo.png", workDir / "notes.txt"};
+        const UiMenuModel m = ExplorerContextMenu::build(req);
+        CHECK(m.footerTag == "any/multi");
+        CHECK(findItemByLabel(m.items, "Decompress") == nullptr);
+        CHECK(findItemByAction(m.items, ExplorerContextAction::CompressToZip) != nullptr);
+    }
+
+    // 9. Single text file -> text/single (standard file menu, no Decompress)
+    {
+        ExplorerContextMenuRequest req;
+        req.selectedPaths = {workDir / "notes.txt"};
+        const UiMenuModel m = ExplorerContextMenu::build(req);
+        CHECK(m.footerTag == "text/single");
+        CHECK(findItemByLabel(m.items, "Decompress") == nullptr);
+        CHECK(findItemByAction(m.items, ExplorerContextAction::CompressToZip) != nullptr);
+    }
+}
+
+void compressedFileRoundTripAndSafetyTests() {
+    // 1. Default extract folder naming & Zip-Slip path traversal guard
+    CHECK(CompressedFile::defaultExtractFolderName("C:/tmp/photos.zip") == "photos");
+    CHECK(CompressedFile::defaultExtractFolderName("C:/tmp/backup.tar.gz") == "backup");
+    CHECK(CompressedFile::defaultExtractFolderName("C:/tmp/release.tar.zst") == "release");
+    CHECK(CompressedFile::isSupportedArchive("test.zip"));
+    CHECK(CompressedFile::isSupportedArchive("test.7z"));
+    CHECK(CompressedFile::isSupportedArchive("test.rar"));
+    CHECK(CompressedFile::isSupportedArchive("test.tar.xz"));
+    CHECK(!CompressedFile::isSupportedArchive("photo.png"));
+
+    const fs::path safeRoot = gRoot / "zipslip_root";
+    fs::create_directories(safeRoot);
+    CHECK(CompressedFile::safeResolveEntryPath(safeRoot, "ok/file.txt").has_value());
+    CHECK(!CompressedFile::safeResolveEntryPath(safeRoot, "../escape.txt").has_value());
+    CHECK(!CompressedFile::safeResolveEntryPath(safeRoot, "a/../../escape.txt").has_value());
+    CHECK(!CompressedFile::safeResolveEntryPath(safeRoot, "/etc/passwd").has_value());
+    CHECK(!CompressedFile::safeResolveEntryPath(safeRoot, "C:\\Windows\\evil.txt").has_value());
+    CHECK(!CompressedFile::safeResolveEntryPath(safeRoot, "\\\\server\\share\\evil.txt").has_value());
+
+    // 2. Build sample source files + nested folder
+    const fs::path srcDir = gRoot / "arc_src";
+    fs::create_directories(srcDir / "nested" / "deep");
+    {
+        std::ofstream(srcDir / "hello.txt", std::ios::binary) << "Hello epsydo archive!";
+        std::ofstream(srcDir / "nested" / "deep" / "data.bin", std::ios::binary) << std::string(4096, 'Z');
+    }
+
+    // 3. ZipFile (libzip) compress -> extract round-trip
+    {
+        const fs::path zipPath = gRoot / "roundtrip.zip";
+        std::unique_ptr<CompressedFile> writer = CompressedFile::open(zipPath);
+        CHECK(writer != nullptr && std::string(writer->backendName()) == "libzip");
+
+        std::string err;
+        ArchiveProgressCallbacks cb;
+        size_t progressCalls = 0;
+        cb.onProgress = [&](size_t, size_t, const std::string&) { progressCalls++; };
+
+        CHECK(writer->compress({srcDir / "hello.txt", srcDir / "nested"}, cb, err));
+        CHECK(err.empty());
+        CHECK(fs::exists(zipPath));
+        CHECK(progressCalls > 0);
+
+        const fs::path outDir = gRoot / "zip_out";
+        std::unique_ptr<CompressedFile> reader = CompressedFile::open(zipPath);
+        CHECK(reader != nullptr && std::string(reader->backendName()) == "libzip");
+        CHECK(reader->extractTo(outDir, cb, err));
+        CHECK(err.empty());
+
+        std::ifstream f1(outDir / "hello.txt", std::ios::binary);
+        std::string s1((std::istreambuf_iterator<char>(f1)), std::istreambuf_iterator<char>());
+        CHECK(s1 == "Hello epsydo archive!");
+
+        std::ifstream f2(outDir / "nested" / "deep" / "data.bin", std::ios::binary);
+        std::string s2((std::istreambuf_iterator<char>(f2)), std::istreambuf_iterator<char>());
+        CHECK(s2 == std::string(4096, 'Z'));
+    }
+
+    // 4. LibArchiveFile (.tar.gz) compress -> extract round-trip
+    {
+        const fs::path tarGzPath = gRoot / "roundtrip.tar.gz";
+        std::unique_ptr<CompressedFile> writer = CompressedFile::open(tarGzPath);
+        CHECK(writer != nullptr && std::string(writer->backendName()) == "libarchive");
+
+        std::string err;
+        ArchiveProgressCallbacks cb;
+        CHECK(writer->compress({srcDir / "hello.txt", srcDir / "nested"}, cb, err));
+        CHECK(err.empty());
+        CHECK(fs::exists(tarGzPath));
+
+        const fs::path outDir = gRoot / "targz_out";
+        std::unique_ptr<CompressedFile> reader = CompressedFile::open(tarGzPath);
+        CHECK(reader != nullptr && std::string(reader->backendName()) == "libarchive");
+        CHECK(reader->extractTo(outDir, cb, err));
+        CHECK(err.empty());
+
+        std::ifstream f1(outDir / "hello.txt", std::ios::binary);
+        std::string s1((std::istreambuf_iterator<char>(f1)), std::istreambuf_iterator<char>());
+        CHECK(s1 == "Hello epsydo archive!");
+
+        std::ifstream f2(outDir / "nested" / "deep" / "data.bin", std::ios::binary);
+        std::string s2((std::istreambuf_iterator<char>(f2)), std::istreambuf_iterator<char>());
+        CHECK(s2 == std::string(4096, 'Z'));
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -1183,6 +1407,8 @@ int main() {
             {"folder refresh, mixed delete prompt, and file stamp checks", reviewRegressionChecks},
             {"TV overlay title casing and cached service lookup", tvOverlayTitleCasingAndResolution},
             {"engineering review fixes (settings, media interrogator, stamps, favorites, GIF)", engineeringReviewFixesTests},
+            {"context menu classification and type-aware building", contextMenuClassificationAndBuildTests},
+            {"compressed file (libzip + libarchive) round-trip and Zip-Slip safety", compressedFileRoundTripAndSafetyTests},
     };
     for (const Test& test : tests) {
         std::printf("%s\n", test.name);

@@ -10,6 +10,15 @@
     "icu",
     "ms-gsl",
     "boost-container-hash",
+    "libzip",
+    {
+      "name": "libarchive",
+      "features": [
+        "bzip2",
+        "lzma",
+        "zstd"
+      ]
+    },
     {
       "name": "ffmpeg",
       "default-features": false,

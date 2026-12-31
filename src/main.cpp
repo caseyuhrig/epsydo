@@ -380,11 +380,11 @@ std::unique_ptr<ExplorerWindow> createWindowApp(
 
     platform::WindowHostCallbacks hostCallbacks;
     hostCallbacks.isMonitorBackdropActive = [&app]() { return app.useMonitorBackdropWindow(); };
-    hostCallbacks.isThumbnailMode = [&app]() { return app.thumbnailMode || app.modalActive; };
+    hostCallbacks.isThumbnailMode = [&app]() { return app.thumbnailMode || app.modalActive || app.contextMenu.isOpen(); };
     hostCallbacks.isImageZoomed = [&app]() { return app.isImageZoomed(); };
     hostCallbacks.isTransferInProgress = [&app]() { return app.transferInProgress; };
     hostCallbacks.hitTestExplorerChrome = [&app](const int x, const int y) {
-        if (app.modalActive) return platform::ChromeHit::Client;
+        if (app.modalActive || app.contextMenu.isOpen()) return platform::ChromeHit::Client;
         return hitTestExplorerWindowChrome(app.explorerRegions, app.explorerState,
                 static_cast<float>(x), static_cast<float>(y));
     };
@@ -407,6 +407,7 @@ std::unique_ptr<ExplorerWindow> createWindowApp(
         } else {
             app.pendingDoubleClickOpen = false;
             app.closeDropdown();
+            app.closeContextMenu();
         }
         app.uiDirty = true;
         app.needsRender = true;

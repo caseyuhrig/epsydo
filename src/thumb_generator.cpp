@@ -750,7 +750,10 @@ std::vector<MiniThumb> collectFolderMiniThumbs(
                 }
             } else if (!platform::isHiddenFile(p)) {
                 const file_utils::MediaKind kind = file_utils::classifyPath(p);
-                if (kind != file_utils::MediaKind::Unknown) {
+                if (kind == file_utils::MediaKind::Image ||
+                    kind == file_utils::MediaKind::Video ||
+                    kind == file_utils::MediaKind::Pdf ||
+                    kind == file_utils::MediaKind::Audio) {
                     // Pass 1 (instant): prefer already-cached media art and thumbnails first!
                     if (tryLoadCached(p, kind)) {
                         it.increment(ec);

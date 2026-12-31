@@ -1,4 +1,5 @@
 #include "explorer_window.h"
+#include "compressed_file.h"
 #include "delete_plan.h"
 #include "file_utils.h"
 #include "metadata.h"
@@ -1050,5 +1051,284 @@ void ExplorerWindow::checkForSimilarImages() {
                                                 ModalTone::Custom, 3200);
                                     });
                         });
+            });
+}
+
+void ExplorerWindow::extractArchives(const std::vector<std::filesystem::path>& archives, const int mode) {
+    if (transferInProgress || modalActive || archives.empty()) return;
+
+    std::vector<std::filesystem::path> targets;
+    targets.reserve(archives.size());
+    for (const std::filesystem::path& p : archives) {
+        if (CompressedFile::isSupportedArchive(p)) {
+            targets.push_back(p);
+        }
+    }
+    if (targets.empty()) return;
+
+    std::filesystem::path pickedDest;
+    if (mode == 2) {
+        const auto chosen = platform::pickFolderDialog(activeWindow(), "Extract Archive", "Extract Here");
+        if (!chosen.has_value() || chosen->empty()) return;
+        pickedDest = *chosen;
+    }
+
+    struct ExtractState {
+        std::vector<std::filesystem::path> archives;
+        int mode = 0;
+        std::filesystem::path pickedDest;
+        std::mutex mu;
+        std::string currentEntry;
+        std::string lastError;
+        std::filesystem::path lastDestDir;
+        std::atomic<int> progress0To100000{0};
+        std::atomic<size_t> succeeded{0};
+        std::atomic<size_t> failed{0};
+        std::string lastDisplayedStatus;
+    };
+
+    auto st = std::make_shared<ExtractState>();
+    st->archives = std::move(targets);
+    st->mode = mode;
+    st->pickedDest = std::move(pickedDest);
+
+    const std::string title = (st->archives.size() == 1) ? "Extracting Archive" : "Extracting Archives";
+    const std::string initStatus = "Extracting " + utf8FromPath(st->archives[0].filename()) + "...";
+
+    startProgressTask(
+            ModalTone::Positive,
+            title,
+            initStatus,
+            /*totalCount=*/100,
+            [st](const std::atomic<bool>& cancelRequested) {
+                const size_t n = st->archives.size();
+                for (size_t i = 0; i < n; ++i) {
+                    if (cancelRequested.load(std::memory_order_relaxed)) break;
+                    const std::filesystem::path& arcPath = st->archives[i];
+                    std::filesystem::path destDir;
+                    if (st->mode == 2) {
+                        destDir = st->pickedDest;
+                    } else if (st->mode == 1) {
+                        destDir = CompressedFile::uniqueOutputPath(
+                                arcPath.parent_path(),
+                                CompressedFile::defaultExtractFolderName(arcPath),
+                                "");
+                    } else {
+                        destDir = arcPath.parent_path();
+                    }
+
+                    {
+                        const std::lock_guard<std::mutex> lock(st->mu);
+                        st->currentEntry = utf8FromPath(arcPath.filename());
+                    }
+
+                    auto cf = CompressedFile::open(arcPath);
+                    if (!cf) {
+                        st->failed.fetch_add(1, std::memory_order_relaxed);
+                        const std::lock_guard<std::mutex> lock(st->mu);
+                        st->lastError = "Unsupported archive format: " + utf8FromPath(arcPath.filename());
+                        continue;
+                    }
+
+                    ArchiveProgressCallbacks cb;
+                    cb.cancelRequested = &cancelRequested;
+                    cb.onProgress = [st, i, n](const size_t completed, const size_t total, const std::string& entry) {
+                        {
+                            const std::lock_guard<std::mutex> lock(st->mu);
+                            if (!entry.empty()) st->currentEntry = entry;
+                        }
+                        double frac = 0.0;
+                        if (total > 0) {
+                            frac = std::clamp(static_cast<double>(completed) / static_cast<double>(total), 0.0, 1.0);
+                        } else if (completed > 0) {
+                            // Streaming archive without pre-known entry count: asymptotically approach 0.92.
+                            frac = 0.92 * (1.0 - std::exp(-static_cast<double>(completed) / 40.0));
+                        }
+                        const double overall = (static_cast<double>(i) + frac) / static_cast<double>(n);
+                        st->progress0To100000.store(
+                                std::clamp(static_cast<int>(std::lround(overall * 100000.0)), 0, 100000),
+                                std::memory_order_relaxed);
+                    };
+
+                    std::string err;
+                    if (cf->extractTo(destDir, cb, err)) {
+                        st->succeeded.fetch_add(1, std::memory_order_relaxed);
+                        const std::lock_guard<std::mutex> lock(st->mu);
+                        st->lastDestDir = destDir;
+                    } else if (!cancelRequested.load(std::memory_order_relaxed)) {
+                        st->failed.fetch_add(1, std::memory_order_relaxed);
+                        const std::lock_guard<std::mutex> lock(st->mu);
+                        st->lastError = err.empty() ? ("Failed to extract " + utf8FromPath(arcPath.filename())) : err;
+                    }
+                    const double overallAfter = static_cast<double>(i + 1) / static_cast<double>(n);
+                    st->progress0To100000.store(
+                            std::clamp(static_cast<int>(std::lround(overallAfter * 100000.0)), 0, 100000),
+                            std::memory_order_relaxed);
+                }
+            },
+            [st](const bool, const bool canceling) -> ProgressTickUpdate {
+                ProgressTickUpdate upd;
+                upd.barPos = st->progress0To100000.load(std::memory_order_relaxed);
+                if (!canceling) {
+                    std::string entry;
+                    {
+                        const std::lock_guard<std::mutex> lock(st->mu);
+                        entry = st->currentEntry;
+                    }
+                    std::string status = entry.empty() ? "Extracting..." : ("Extracting: " + entry);
+                    if (status != st->lastDisplayedStatus) {
+                        st->lastDisplayedStatus = status;
+                        upd.statusText = std::move(status);
+                    }
+                }
+                return upd;
+            },
+            [this, st](const bool cancelled) {
+                windowHost.focusSlot(activeSlot);
+                if (thumbnailMode) {
+                    refreshCurrentFolder();
+                } else {
+                    folderIndex.refresh(std::nullopt);
+                }
+                const size_t okCount = st->succeeded.load(std::memory_order_relaxed);
+                const size_t failCount = st->failed.load(std::memory_order_relaxed);
+                std::string err;
+                std::filesystem::path destDir;
+                {
+                    const std::lock_guard<std::mutex> lock(st->mu);
+                    err = st->lastError;
+                    destDir = st->lastDestDir;
+                }
+                if (cancelled) {
+                    showToast("Extraction Cancelled",
+                            okCount > 0 ? (std::to_string(okCount) + " completed before cancel") : std::string{},
+                            ModalTone::Warning, 2600);
+                } else if (failCount > 0) {
+                    showToast("Extraction Failed", err, ModalTone::Danger, 3800);
+                } else if (okCount == 1) {
+                    const std::string destName = utf8FromPath(
+                            destDir.filename().empty() ? destDir : destDir.filename());
+                    showToast("Archive Extracted", "Extracted to " + destName, ModalTone::Positive, 2600);
+                } else {
+                    showToast("Archives Extracted",
+                            std::to_string(okCount) + " archives extracted", ModalTone::Positive, 2600);
+                }
+            });
+}
+
+void ExplorerWindow::compressPathsToZip(const std::vector<std::filesystem::path>& sources) {
+    if (transferInProgress || modalActive || sources.empty()) return;
+
+    std::filesystem::path destDir = sources[0].parent_path();
+    if (destDir.empty()) destDir = activeFolderPath();
+    if (destDir.empty()) return;
+
+    std::string baseName;
+    if (sources.size() == 1) {
+        std::error_code ec;
+        const bool isDir = std::filesystem::is_directory(sources[0], ec) && !ec;
+        baseName = isDir ? utf8FromPath(sources[0].filename()) : utf8FromPath(sources[0].stem());
+    } else {
+        baseName = utf8FromPath(destDir.filename());
+    }
+    if (baseName.empty()) baseName = "Archive";
+
+    const std::filesystem::path destZip = CompressedFile::uniqueOutputPath(destDir, baseName, ".zip");
+
+    struct ZipState {
+        std::vector<std::filesystem::path> sources;
+        std::filesystem::path destZip;
+        std::mutex mu;
+        std::string currentEntry;
+        std::string error;
+        std::atomic<int> progress0To100000{0};
+        std::atomic<bool> ok{false};
+        std::string lastDisplayedStatus;
+    };
+
+    auto st = std::make_shared<ZipState>();
+    st->sources = sources;
+    st->destZip = destZip;
+
+    startProgressTask(
+            ModalTone::Custom,
+            "Creating Zip Archive",
+            "Preparing " + utf8FromPath(destZip.filename()) + "...",
+            /*totalCount=*/100,
+            [st](const std::atomic<bool>& cancelRequested) {
+                ArchiveProgressCallbacks cb;
+                cb.cancelRequested = &cancelRequested;
+                cb.onProgress = [st](const size_t completed, const size_t total, const std::string& entry) {
+                    {
+                        const std::lock_guard<std::mutex> lock(st->mu);
+                        if (!entry.empty()) st->currentEntry = entry;
+                    }
+                    if (total > 0) {
+                        const double frac = std::clamp(
+                                static_cast<double>(completed) / static_cast<double>(total), 0.0, 1.0);
+                        st->progress0To100000.store(
+                                std::clamp(static_cast<int>(std::lround(frac * 100000.0)), 0, 100000),
+                                std::memory_order_relaxed);
+                    }
+                };
+                std::string err;
+                ZipFile zf(st->destZip);
+                const bool ok = zf.compress(st->sources, cb, err);
+                st->ok.store(ok, std::memory_order_relaxed);
+                if (!ok) {
+                    const std::lock_guard<std::mutex> lock(st->mu);
+                    st->error = std::move(err);
+                } else {
+                    st->progress0To100000.store(100000, std::memory_order_relaxed);
+                }
+            },
+            [st](const bool, const bool canceling) -> ProgressTickUpdate {
+                ProgressTickUpdate upd;
+                upd.barPos = st->progress0To100000.load(std::memory_order_relaxed);
+                if (!canceling) {
+                    std::string entry;
+                    {
+                        const std::lock_guard<std::mutex> lock(st->mu);
+                        entry = st->currentEntry;
+                    }
+                    std::string status = entry.empty()
+                            ? ("Compressing " + utf8FromPath(st->destZip.filename()) + "...")
+                            : ("Adding: " + entry);
+                    if (status != st->lastDisplayedStatus) {
+                        st->lastDisplayedStatus = status;
+                        upd.statusText = std::move(status);
+                    }
+                }
+                return upd;
+            },
+            [this, st](const bool cancelled) {
+                windowHost.focusSlot(activeSlot);
+                const bool ok = st->ok.load(std::memory_order_relaxed);
+                if (ok && thumbnailMode) {
+                    folderIndex.refresh(std::nullopt);
+                    folderWatcher.clearPending();
+                    syncThumbFilesFromFolderIndex(st->destZip, thumbSelected);
+                    ensureSelectedThumbVisible(active().viewportWidth, active().viewportHeight);
+                    thumbQueueDirty = true;
+                    thumbGridDirty = true;
+                    starDirty = true;
+                    uiDirty = true;
+                    needsRender = true;
+                } else if (ok) {
+                    folderIndex.refresh(std::nullopt);
+                }
+
+                if (cancelled) {
+                    showToast("Zip Cancelled", {}, ModalTone::Warning, 2400);
+                } else if (!ok) {
+                    std::string err;
+                    {
+                        const std::lock_guard<std::mutex> lock(st->mu);
+                        err = st->error;
+                    }
+                    showToast("Zip Failed", err.empty() ? "Could not create archive." : err, ModalTone::Danger, 3600);
+                } else {
+                    showToast("Zip Created", utf8FromPath(st->destZip.filename()), ModalTone::Positive, 2600);
+                }
             });
 }
