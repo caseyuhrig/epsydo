@@ -7,6 +7,7 @@
 #include "ui/ui_dropdown_menu.hpp"
 #include "ui/ui_font.hpp"
 #include "ui/ui_primitives.hpp"
+#include "ui/ui_scrollbar.hpp"
 #include "ui/ui_search_box.hpp"
 #include "ui/ui_status_bar.hpp"
 #include "ui/ui_tab_bar.hpp"
@@ -180,16 +181,7 @@ struct ExplorerRegions {
     float navRowHeight = 28.0f;
     float navMaxScrollY = 0.0f;
     UiScrollbar navScrollbar;
-    UiRect navScrollbarUp;
-    UiRect navScrollbarDown;
-    UiRect navScrollbarTrack;
-    UiRect navScrollbarThumb;
-
     UiScrollbar gridScrollbar;
-    UiRect gridScrollbarUp;
-    UiRect gridScrollbarDown;
-    UiRect gridScrollbarTrack;
-    UiRect gridScrollbarThumb;
 
     UiRect statusThumbMinus;
     UiRect statusThumbPlus;

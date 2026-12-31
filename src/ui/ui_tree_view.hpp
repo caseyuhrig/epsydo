@@ -3,6 +3,7 @@
 #include "ui/theme.hpp"
 #include "ui/ui_font.hpp"
 #include "ui/ui_primitives.hpp"
+#include "ui/ui_scrollbar.hpp"
 
 #include <cstdint>
 #include <string>

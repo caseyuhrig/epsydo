@@ -969,12 +969,9 @@ void ThumbGridController::tickVideoPreview() {
 }
 
 void ThumbGridController::scrollToThumbTop(const float desiredThumbY0) {
-    const UiRect& tr = win_.explorerRegions.gridScrollbarTrack;
-    const UiRect& th = win_.explorerRegions.gridScrollbarThumb;
-    if (!tr.valid() || !th.valid() || win_.explorerState.gridMaxScrollY <= 0.0) return;
-    const float travel = std::max(1.0f, tr.height() - th.height());
-    const double frac = std::clamp(static_cast<double>(desiredThumbY0 - tr.y0) / static_cast<double>(travel), 0.0, 1.0);
-    const double next = frac * win_.explorerState.gridMaxScrollY;
+    if (!win_.explorerRegions.gridScrollbar.valid() || win_.explorerState.gridMaxScrollY <= 0.0) return;
+    const double next = win_.explorerRegions.gridScrollbar.scrollForThumbTop(
+            desiredThumbY0, win_.explorerState.gridMaxScrollY);
     if (std::abs(next - win_.thumbScrollY) > 0.1) {
         win_.thumbScrollY = next;
         win_.thumbQueueDirty = true;

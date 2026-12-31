@@ -230,13 +230,12 @@ void onMouseButton(GLFWwindow* window, const int button, const int action, const
         return;
     }
     if (uiHit.action == ExplorerActionId::NavScrollbar && !middleClick) {
-        const UiRect& th = app->explorerRegions.navScrollbarThumb;
         app->navScrollbarDragging = true;
-        if (th.valid() && static_cast<float>(cy) >= th.y0 && static_cast<float>(cy) <= th.y1) {
-            app->navScrollbarDragOffsetY = static_cast<float>(cy) - th.y0;
-        } else {
-            app->navScrollbarDragOffsetY = th.height() * 0.5f;
-            app->nav.scrollNavToThumbTop(static_cast<float>(cy) - app->navScrollbarDragOffsetY);
+        double jumpScrollY = 0.0;
+        if (app->explorerRegions.navScrollbar.beginDrag(
+                    static_cast<float>(cy), app->explorerRegions.navMaxScrollY,
+                    app->navScrollbarDragOffsetY, jumpScrollY)) {
+            app->navScrollY = static_cast<float>(jumpScrollY);
         }
         app->uiDirty = true;
         app->needsRender = true;
@@ -261,13 +260,14 @@ void onMouseButton(GLFWwindow* window, const int button, const int action, const
         return;
     }
     if (uiHit.action == ExplorerActionId::GridScrollbar && !middleClick) {
-        const UiRect& th = app->explorerRegions.gridScrollbarThumb;
         app->gridScrollbarDragging = true;
-        if (th.valid() && static_cast<float>(cy) >= th.y0 && static_cast<float>(cy) <= th.y1) {
-            app->gridScrollbarDragOffsetY = static_cast<float>(cy) - th.y0;
-        } else {
-            app->gridScrollbarDragOffsetY = th.height() * 0.5f;
-            app->thumbGrid.scrollToThumbTop(static_cast<float>(cy) - app->gridScrollbarDragOffsetY);
+        double jumpScrollY = 0.0;
+        if (app->explorerRegions.gridScrollbar.beginDrag(
+                    static_cast<float>(cy), app->explorerState.gridMaxScrollY,
+                    app->gridScrollbarDragOffsetY, jumpScrollY)) {
+            app->thumbScrollY = jumpScrollY;
+            app->thumbQueueDirty = true;
+            app->thumbGridDirty = true;
         }
         app->uiDirty = true;
         app->needsRender = true;

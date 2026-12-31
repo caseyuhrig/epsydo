@@ -315,12 +315,9 @@ void NavigationController::prepareExplorerStateAndRegions(const int fbWidth, con
 }
 
 void NavigationController::scrollNavToThumbTop(const float desiredThumbY0) {
-    const UiRect& tr = win_.explorerRegions.navScrollbarTrack;
-    const UiRect& th = win_.explorerRegions.navScrollbarThumb;
-    if (!tr.valid() || !th.valid() || win_.explorerRegions.navMaxScrollY <= 0.0f) return;
-    const float travel = std::max(1.0f, tr.height() - th.height());
-    const float frac = std::clamp((desiredThumbY0 - tr.y0) / travel, 0.0f, 1.0f);
-    const float next = frac * win_.explorerRegions.navMaxScrollY;
+    if (!win_.explorerRegions.navScrollbar.valid() || win_.explorerRegions.navMaxScrollY <= 0.0f) return;
+    const float next = static_cast<float>(
+            win_.explorerRegions.navScrollbar.scrollForThumbTop(desiredThumbY0, win_.explorerRegions.navMaxScrollY));
     if (std::abs(next - win_.navScrollY) > 0.1f) {
         win_.navScrollY = next;
         win_.uiDirty = true;

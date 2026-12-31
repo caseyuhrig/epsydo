@@ -223,6 +223,7 @@ add_executable(epsydo
     src/ui/ui_font.cpp
     src/ui/ui_menu.cpp
     src/ui/ui_overlay_stack.cpp
+    src/ui/ui_scrollbar.cpp
     src/ui/ui_search_box.cpp
     src/ui/ui_status_bar.cpp
     src/ui/ui_tab_bar.cpp

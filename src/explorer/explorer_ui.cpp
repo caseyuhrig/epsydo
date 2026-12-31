@@ -249,10 +249,6 @@ ExplorerRegions computeExplorerRegions(
         const float contentH = static_cast<float>(state.navRows.size()) * r.navRowHeight + dip(12.0f, r.dpiScale);
         r.navMaxScrollY = std::max(0.0f, contentH - r.navPane.height());
         r.navScrollbar.compute(r.navPane, r.dpiScale, state.navScrollY, r.navMaxScrollY, r.navPane.height());
-        r.navScrollbarUp = r.navScrollbar.up;
-        r.navScrollbarDown = r.navScrollbar.down;
-        r.navScrollbarTrack = r.navScrollbar.track;
-        r.navScrollbarThumb = r.navScrollbar.thumb;
     }
 
     // Main thumbnail grid scrollbar metrics.
@@ -268,10 +264,6 @@ ExplorerRegions computeExplorerRegions(
 
 void updateExplorerGridScrollbar(ExplorerRegions& r, const ExplorerUiState& state) {
     r.gridScrollbar.compute(r.gridRect, r.dpiScale, state.gridScrollY, state.gridMaxScrollY, state.gridViewportH);
-    r.gridScrollbarUp = r.gridScrollbar.up;
-    r.gridScrollbarDown = r.gridScrollbar.down;
-    r.gridScrollbarTrack = r.gridScrollbar.track;
-    r.gridScrollbarThumb = r.gridScrollbar.thumb;
 }
 
 ExplorerHitResult hitTestExplorerUi(
