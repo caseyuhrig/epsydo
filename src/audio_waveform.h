@@ -172,4 +172,13 @@ private:
     ScratchBuffers scratch_;
 };
 
+// Extracts constituent sine waves from an interleaved PCM buffer via windowed FFT and
+// composites a glowing dim x dim straight-alpha RGBA waveform card (1..16 channels).
+std::vector<uint8_t> renderFourierWaveformCardRgba(
+        const float* interleavedSamples,
+        size_t sampleCount,
+        int sampleRate,
+        int channels,
+        int dim);
+
 }  // namespace audio_vis

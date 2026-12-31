@@ -42,48 +42,6 @@ constexpr auto CURSOR_HIDE_DELAY = std::chrono::seconds(3);
 
 constexpr wchar_t OWNER_WINDOW_CLASS[] = L"epsydo_owner_window";
 
-constexpr UINT CMD_COPY_FILENAME = 1001;
-constexpr UINT CMD_COPY_PATH = 1002;
-constexpr UINT CMD_COPY_IMAGE = 1003;
-constexpr UINT CMD_OPEN_FOLDER = 1004;
-constexpr UINT CMD_THUMBNAILS = 1005;
-constexpr UINT CMD_SORT_LAST_MODIFIED = 1006;
-constexpr UINT CMD_SORT_NAME = 1007;
-constexpr UINT CMD_TOGGLE_FAVORITE = 1008;
-constexpr UINT CMD_MOVE_FAVORITES = 1009;
-constexpr UINT CMD_IMAGE_INFO = 1010;
-constexpr UINT CMD_DELETE = 1011;
-constexpr UINT CMD_PREV_FAVORITE = 1012;
-constexpr UINT CMD_NEXT_FAVORITE = 1013;
-constexpr UINT CMD_SIZE_FIT80 = 1014;
-constexpr UINT CMD_SIZE_FULLSCREEN = 1015;
-constexpr UINT CMD_SIZE_ACTUAL = 1016;
-constexpr UINT CMD_QUIT = 1017;
-constexpr UINT CMD_BLACK_BACKGROUND = 1018;
-constexpr UINT CMD_PARENT_FOLDER = 1019;
-constexpr UINT CMD_CHECK_DUPLICATES = 1020;
-constexpr UINT CMD_RENAME = 1021;
-constexpr UINT CMD_FAVORITES_FILTER = 1022;
-constexpr UINT CMD_RESET_ZOOM = 1023;
-constexpr UINT CMD_ROTATE_CW = 1024;
-constexpr UINT CMD_ROTATE_CCW = 1025;
-constexpr UINT CMD_FLIP_H = 1026;
-constexpr UINT CMD_FLIP_V = 1027;
-constexpr UINT CMD_TOGGLE_HUD = 1028;
-constexpr UINT CMD_ANIM_PLAY_PAUSE = 1029;
-constexpr UINT CMD_SLIDESHOW_TOGGLE = 1030;
-constexpr UINT CMD_SLIDESHOW_2S = 1031;
-constexpr UINT CMD_SLIDESHOW_4S = 1032;
-constexpr UINT CMD_SLIDESHOW_6S = 1033;
-constexpr UINT CMD_SLIDESHOW_10S = 1034;
-constexpr UINT CMD_SLIDESHOW_SHUFFLE = 1035;
-constexpr UINT CMD_TOGGLE_MINIMAL_MODE = 1036;
-constexpr UINT CMD_TOGGLE_FILENAMES = 1037;
-constexpr UINT CMD_SORT_ASCENDING = 1038;
-constexpr UINT CMD_SORT_DESCENDING = 1039;
-constexpr UINT CMD_OPEN_IN_NEW_WINDOW = 1040;
-constexpr UINT CMD_OPEN_IN_NEW_TAB = 1041;
-
 }  // namespace
 
 struct WindowHost::Impl {
@@ -111,7 +69,6 @@ struct WindowHost::Impl {
     POINT lastCursorPos{};
     std::chrono::steady_clock::time_point lastCursorMoveTime{};
     bool cursorHidden = false;
-    bool contextMenuOpen = false;
     CursorShape cursorShape = CursorShape::Arrow;
 
     // Auxiliary native windows.
@@ -391,7 +348,7 @@ struct WindowHost::Impl {
                  msg == WM_RBUTTONDOWN || msg == WM_NCRBUTTONDOWN) && host != nullptr) {
                 host->resetCursorIdle(host->currentActiveSlot, true);
             }
-            if (msg == WM_SETCURSOR && host != nullptr && !host->contextMenuOpen) {
+            if (msg == WM_SETCURSOR && host != nullptr) {
                 const WORD hit = LOWORD(lParam);
                 switch (hit) {
                     case HTLEFT:
@@ -955,14 +912,10 @@ int WindowHost::doubleClickTimeMs() const {
     return static_cast<int>(GetDoubleClickTime());
 }
 
-void WindowHost::setContextMenuOpen(const bool open) {
-    impl_->contextMenuOpen = open;
-}
-
 void WindowHost::setCursorShape(const int activeSlot, const CursorShape shape) {
     if (impl_->cursorShape == shape) return;
     impl_->cursorShape = shape;
-    if (impl_->cursorHidden || impl_->contextMenuOpen) return;
+    if (impl_->cursorHidden) return;
     HWND hwnd = (activeSlot >= 0 && activeSlot < 2) ? impl_->slots[activeSlot].hwnd : impl_->activeHwnd();
     if (hwnd != nullptr && IsWindow(hwnd)) {
         POINT pt{};
@@ -978,7 +931,7 @@ void WindowHost::resetCursorIdle(const int activeSlot, const bool unhide) {
 
 void WindowHost::updateCursorAutoHide(const int activeSlot, const bool allowHide) {
     HWND hwnd = (activeSlot >= 0 && activeSlot < 2) ? impl_->slots[activeSlot].hwnd : nullptr;
-    if (!impl_->shown || !allowHide || impl_->contextMenuOpen || hwnd == nullptr) {
+    if (!impl_->shown || !allowHide || hwnd == nullptr) {
         if (impl_->cursorHidden) {
             impl_->resetCursorIdle(activeSlot, true);
         }
@@ -1137,235 +1090,6 @@ int WindowHost::findTopmostHostAtPoint(
         return -1;
     }
     return -1;
-}
-
-MenuAction WindowHost::showContextMenu(
-        const int activeSlot, const int screenX, const int screenY, const ContextMenuState& s) {
-    if (activeSlot < 0 || activeSlot >= 2) return MenuAction::None;
-    HWND hwnd = impl_->slots[activeSlot].hwnd;
-    if (hwnd == nullptr) return MenuAction::None;
-
-    const UINT itemFlags = MF_STRING | (s.hasItem ? MF_ENABLED : MF_GRAYED);
-    const UINT fileFlags = MF_STRING | (s.hasImage ? MF_ENABLED : MF_GRAYED);
-    const UINT copyImageFlags = MF_STRING | (s.canCopyImage ? MF_ENABLED : MF_GRAYED);
-    const UINT infoFlags = MF_STRING | (s.hasImage ? MF_ENABLED : MF_GRAYED) |
-            (s.infoOpen ? MF_CHECKED : MF_UNCHECKED);
-    const UINT favFlags = MF_STRING | (s.hasImage ? MF_ENABLED : MF_GRAYED) |
-            (s.isFavorite ? MF_CHECKED : MF_UNCHECKED);
-    const UINT folderFavFlags = MF_STRING | (s.hasFolderFavorites ? MF_ENABLED : MF_GRAYED);
-    const UINT favFilterFlags = MF_STRING |
-            ((s.thumbnailMode && (s.hasFolderFavorites || s.favoritesFilterActive)) ? MF_ENABLED : MF_GRAYED) |
-            (s.favoritesFilterActive ? MF_CHECKED : MF_UNCHECKED);
-    const UINT checkDupFlags = MF_STRING | (s.canCheckDuplicates ? MF_ENABLED : MF_GRAYED);
-    const UINT thumbFlags = MF_STRING | (s.hasThumbItems ? MF_ENABLED : MF_GRAYED) |
-            (s.thumbnailMode ? MF_CHECKED : MF_UNCHECKED);
-    const UINT minimalFlags = MF_STRING | (s.thumbnailMode ? MF_ENABLED : MF_GRAYED) |
-            (s.thumbnailMode && s.minimalMode ? MF_CHECKED : MF_UNCHECKED);
-    const UINT filenamesFlags = MF_STRING | (s.thumbnailMode ? MF_ENABLED : MF_GRAYED) |
-            (s.thumbnailMode && s.showFilenames ? MF_CHECKED : MF_UNCHECKED);
-    const UINT parentFlags = MF_STRING | (s.hasParentFolder ? MF_ENABLED : MF_GRAYED);
-    const UINT blackBgFlags = MF_STRING | (s.blackBackgroundEnabled ? MF_ENABLED : MF_GRAYED) |
-            (s.blackBackgroundChecked ? MF_CHECKED : MF_UNCHECKED);
-    const UINT hudFlags = MF_STRING | (s.hudPinned ? MF_CHECKED : MF_UNCHECKED);
-    const UINT sizePopupFlags = MF_POPUP | (s.hasFolderImages ? MF_ENABLED : MF_GRAYED);
-    const UINT transformPopupFlags = MF_POPUP | (s.canTransform ? MF_ENABLED : MF_GRAYED);
-    const UINT slideshowPopupFlags = MF_POPUP | (s.hasFolderImages ? MF_ENABLED : MF_GRAYED);
-    const UINT resetZoomFlags = MF_STRING | (s.isZoomed ? MF_ENABLED : MF_GRAYED);
-
-    const UINT activeSizeCmd = (s.activeSizeMode == 1)
-            ? CMD_SIZE_FULLSCREEN
-            : (s.activeSizeMode == 2 ? CMD_SIZE_ACTUAL : CMD_SIZE_FIT80);
-    const UINT activeSortCmd = (s.activeSortMode == 0) ? CMD_SORT_LAST_MODIFIED : CMD_SORT_NAME;
-    const UINT activeIntervalCmd = (s.slideshowIntervalMs <= 2500) ? CMD_SLIDESHOW_2S
-            : (s.slideshowIntervalMs <= 5000 ? CMD_SLIDESHOW_4S
-            : (s.slideshowIntervalMs <= 8000 ? CMD_SLIDESHOW_6S : CMD_SLIDESHOW_10S));
-
-    win32_internal::UniqueMenu menu(CreatePopupMenu());
-    if (!menu) return MenuAction::None;
-
-    AppendMenuW(menu.get(), itemFlags, CMD_COPY_FILENAME, L"Copy Filename");
-    AppendMenuW(menu.get(), itemFlags, CMD_COPY_PATH, L"Copy Path\tCtrl+Shift+C");
-    AppendMenuW(menu.get(), copyImageFlags, CMD_COPY_IMAGE, L"Copy Image\tCtrl+C");
-    AppendMenuW(menu.get(), itemFlags, CMD_OPEN_FOLDER, L"Open in System Explorer");
-    AppendMenuW(menu.get(), (s.selectedCount > 1) ? (MF_STRING | MF_GRAYED) : itemFlags, CMD_RENAME, L"Rename...\tF2");
-    AppendMenuW(menu.get(), infoFlags, CMD_IMAGE_INFO, L"Image Info\tI");
-    const std::wstring deleteLabel = (s.selectedCount > 1)
-            ? L"Delete " + std::to_wstring(s.selectedCount) + L" Items\tDel" : L"Delete\tDel";
-    AppendMenuW(menu.get(), itemFlags, CMD_DELETE, deleteLabel.c_str());
-    AppendMenuW(menu.get(), checkDupFlags, CMD_CHECK_DUPLICATES, L"Check for Duplicates");
-    AppendMenuW(menu.get(), MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu.get(), favFlags, CMD_TOGGLE_FAVORITE, L"Favorite\tSpace");
-    AppendMenuW(menu.get(), folderFavFlags, CMD_PREV_FAVORITE, L"Previous Favorite\t[");
-    AppendMenuW(menu.get(), folderFavFlags, CMD_NEXT_FAVORITE, L"Next Favorite\t]");
-    AppendMenuW(menu.get(), favFilterFlags, CMD_FAVORITES_FILTER, L"Favorites Only\tF");
-    AppendMenuW(menu.get(), folderFavFlags, CMD_MOVE_FAVORITES, L"Move Favorites\tM");
-    AppendMenuW(menu.get(), MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu.get(), thumbFlags, CMD_THUMBNAILS, L"Thumbnails\tT");
-    AppendMenuW(menu.get(), minimalFlags, CMD_TOGGLE_MINIMAL_MODE, L"Minimal Mode\tN");
-    AppendMenuW(menu.get(), filenamesFlags, CMD_TOGGLE_FILENAMES, L"Show Filenames\tC");
-    AppendMenuW(menu.get(), parentFlags, CMD_PARENT_FOLDER, L"Parent Folder\tBackspace");
-    if (win32_internal::UniqueMenu sizeMenu(CreatePopupMenu()); sizeMenu) {
-        AppendMenuW(sizeMenu.get(), MF_STRING, CMD_SIZE_FIT80, L"Fit 80%");
-        AppendMenuW(sizeMenu.get(), MF_STRING, CMD_SIZE_FULLSCREEN, L"Fullscreen");
-        AppendMenuW(sizeMenu.get(), MF_STRING, CMD_SIZE_ACTUAL, L"Actual Size");
-        AppendMenuW(sizeMenu.get(), MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(sizeMenu.get(), resetZoomFlags, CMD_RESET_ZOOM, L"Reset Zoom\t0");
-        if (!s.thumbnailMode) {
-            CheckMenuRadioItem(sizeMenu.get(), CMD_SIZE_FIT80, CMD_SIZE_ACTUAL, activeSizeCmd, MF_BYCOMMAND);
-        }
-        if (AppendMenuW(menu.get(), sizePopupFlags, reinterpret_cast<UINT_PTR>(sizeMenu.get()), L"View Size\tF11")) {
-            (void)sizeMenu.release();
-        }
-    }
-    if (win32_internal::UniqueMenu transformMenu(CreatePopupMenu()); transformMenu) {
-        AppendMenuW(transformMenu.get(), MF_STRING, CMD_ROTATE_CW, L"Rotate 90\x00B0 CW\tR");
-        AppendMenuW(transformMenu.get(), MF_STRING, CMD_ROTATE_CCW, L"Rotate 90\x00B0 CCW\tShift+R");
-        AppendMenuW(transformMenu.get(), MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(transformMenu.get(), MF_STRING, CMD_FLIP_H, L"Flip Horizontal\tH");
-        AppendMenuW(transformMenu.get(), MF_STRING, CMD_FLIP_V, L"Flip Vertical\tV");
-        if (AppendMenuW(menu.get(), transformPopupFlags, reinterpret_cast<UINT_PTR>(transformMenu.get()), L"Transform")) {
-            (void)transformMenu.release();
-        }
-    }
-    if (s.isAnimated && !s.thumbnailMode) {
-        AppendMenuW(menu.get(), MF_STRING, CMD_ANIM_PLAY_PAUSE,
-                s.animPaused ? L"Resume Animation\tK" : L"Pause Animation\tK");
-    }
-    if (win32_internal::UniqueMenu slideMenu(CreatePopupMenu()); slideMenu) {
-        AppendMenuW(slideMenu.get(), MF_STRING | (s.slideshowActive ? MF_CHECKED : MF_UNCHECKED),
-                CMD_SLIDESHOW_TOGGLE, s.slideshowActive ? L"Stop Slideshow\tP" : L"Start Slideshow\tP");
-        AppendMenuW(slideMenu.get(), MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(slideMenu.get(), MF_STRING, CMD_SLIDESHOW_2S, L"2 Seconds");
-        AppendMenuW(slideMenu.get(), MF_STRING, CMD_SLIDESHOW_4S, L"4 Seconds");
-        AppendMenuW(slideMenu.get(), MF_STRING, CMD_SLIDESHOW_6S, L"6 Seconds");
-        AppendMenuW(slideMenu.get(), MF_STRING, CMD_SLIDESHOW_10S, L"10 Seconds");
-        CheckMenuRadioItem(slideMenu.get(), CMD_SLIDESHOW_2S, CMD_SLIDESHOW_10S, activeIntervalCmd, MF_BYCOMMAND);
-        AppendMenuW(slideMenu.get(), MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(slideMenu.get(), MF_STRING | (s.slideshowShuffle ? MF_CHECKED : MF_UNCHECKED),
-                CMD_SLIDESHOW_SHUFFLE, L"Shuffle");
-        if (AppendMenuW(menu.get(), slideshowPopupFlags, reinterpret_cast<UINT_PTR>(slideMenu.get()), L"Slideshow\tP")) {
-            (void)slideMenu.release();
-        }
-    }
-    AppendMenuW(menu.get(), blackBgFlags, CMD_BLACK_BACKGROUND, L"Black Background\tB");
-    AppendMenuW(menu.get(), hudFlags, CMD_TOGGLE_HUD, L"Status Overlay\tTab");
-    if (win32_internal::UniqueMenu sortMenu(CreatePopupMenu()); sortMenu) {
-        AppendMenuW(sortMenu.get(), MF_STRING, CMD_SORT_LAST_MODIFIED, L"Last Modified");
-        AppendMenuW(sortMenu.get(), MF_STRING, CMD_SORT_NAME, L"Name");
-        CheckMenuRadioItem(sortMenu.get(), CMD_SORT_LAST_MODIFIED, CMD_SORT_NAME, activeSortCmd, MF_BYCOMMAND);
-        AppendMenuW(sortMenu.get(), MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(sortMenu.get(), MF_STRING, CMD_SORT_ASCENDING, L"Ascending");
-        AppendMenuW(sortMenu.get(), MF_STRING, CMD_SORT_DESCENDING, L"Descending");
-        CheckMenuRadioItem(sortMenu.get(), CMD_SORT_ASCENDING, CMD_SORT_DESCENDING,
-                s.sortAscending ? CMD_SORT_ASCENDING : CMD_SORT_DESCENDING, MF_BYCOMMAND);
-        if (AppendMenuW(menu.get(), MF_POPUP, reinterpret_cast<UINT_PTR>(sortMenu.get()), L"Sort\tS")) {
-            (void)sortMenu.release();
-        }
-    }
-    AppendMenuW(menu.get(), MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu.get(), MF_STRING, CMD_QUIT, L"Quit\tAlt+F4");
-
-    impl_->contextMenuOpen = true;
-    impl_->resetCursorIdle(activeSlot, true);
-    SetForegroundWindow(hwnd);
-    const UINT chosen = static_cast<UINT>(TrackPopupMenu(
-            menu.get(), TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_LEFTALIGN | TPM_TOPALIGN,
-            screenX, screenY, 0, hwnd, nullptr));
-    menu.reset();
-    impl_->contextMenuOpen = false;
-    impl_->resetCursorIdle(activeSlot, true);
-
-    switch (chosen) {
-        case CMD_COPY_FILENAME: return MenuAction::CopyFilename;
-        case CMD_COPY_PATH: return MenuAction::CopyPath;
-        case CMD_COPY_IMAGE: return MenuAction::CopyImage;
-        case CMD_OPEN_FOLDER: return MenuAction::OpenFolder;
-        case CMD_RENAME: return MenuAction::Rename;
-        case CMD_IMAGE_INFO: return MenuAction::ImageInfo;
-        case CMD_DELETE: return MenuAction::Delete;
-        case CMD_CHECK_DUPLICATES: return MenuAction::CheckDuplicates;
-        case CMD_TOGGLE_FAVORITE: return MenuAction::ToggleFavorite;
-        case CMD_PREV_FAVORITE: return MenuAction::PrevFavorite;
-        case CMD_NEXT_FAVORITE: return MenuAction::NextFavorite;
-        case CMD_FAVORITES_FILTER: return MenuAction::FavoritesFilter;
-        case CMD_MOVE_FAVORITES: return MenuAction::MoveFavorites;
-        case CMD_THUMBNAILS: return MenuAction::Thumbnails;
-        case CMD_TOGGLE_MINIMAL_MODE: return MenuAction::ToggleMinimalMode;
-        case CMD_TOGGLE_FILENAMES: return MenuAction::ToggleFilenames;
-        case CMD_PARENT_FOLDER: return MenuAction::ParentFolder;
-        case CMD_SIZE_FIT80: return MenuAction::SizeFit80;
-        case CMD_SIZE_FULLSCREEN: return MenuAction::SizeFullscreen;
-        case CMD_SIZE_ACTUAL: return MenuAction::SizeActual;
-        case CMD_RESET_ZOOM: return MenuAction::ResetZoom;
-        case CMD_ROTATE_CW: return MenuAction::RotateCW;
-        case CMD_ROTATE_CCW: return MenuAction::RotateCCW;
-        case CMD_FLIP_H: return MenuAction::FlipHorizontal;
-        case CMD_FLIP_V: return MenuAction::FlipVertical;
-        case CMD_BLACK_BACKGROUND: return MenuAction::BlackBackground;
-        case CMD_TOGGLE_HUD: return MenuAction::ToggleHud;
-        case CMD_ANIM_PLAY_PAUSE: return MenuAction::AnimPlayPause;
-        case CMD_SLIDESHOW_TOGGLE: return MenuAction::SlideshowToggle;
-        case CMD_SLIDESHOW_2S: return MenuAction::SlideshowInterval2s;
-        case CMD_SLIDESHOW_4S: return MenuAction::SlideshowInterval4s;
-        case CMD_SLIDESHOW_6S: return MenuAction::SlideshowInterval6s;
-        case CMD_SLIDESHOW_10S: return MenuAction::SlideshowInterval10s;
-        case CMD_SLIDESHOW_SHUFFLE: return MenuAction::SlideshowShuffle;
-        case CMD_SORT_LAST_MODIFIED: return MenuAction::SortLastModified;
-        case CMD_SORT_NAME: return MenuAction::SortName;
-        case CMD_SORT_ASCENDING: return MenuAction::SortAscending;
-        case CMD_SORT_DESCENDING: return MenuAction::SortDescending;
-        case CMD_QUIT: return MenuAction::Quit;
-        default: return MenuAction::None;
-    }
-}
-
-MenuAction WindowHost::showFolderContextMenu(
-        const int activeSlot, const int screenX, const int screenY, const FolderContextMenuState& s) {
-    if (activeSlot < 0 || activeSlot >= 2) return MenuAction::None;
-    HWND hwnd = impl_->slots[activeSlot].hwnd;
-    if (hwnd == nullptr) return MenuAction::None;
-
-    win32_internal::UniqueMenu menu(CreatePopupMenu());
-    if (!menu) return MenuAction::None;
-
-    AppendMenuW(menu.get(), MF_STRING, CMD_OPEN_IN_NEW_WINDOW, L"Open Folder");
-    AppendMenuW(menu.get(), MF_STRING, CMD_OPEN_IN_NEW_TAB, L"Open in New Tab");
-    AppendMenuW(menu.get(), MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu.get(), MF_STRING, CMD_COPY_FILENAME, L"Copy Folder Name");
-    AppendMenuW(menu.get(), MF_STRING, CMD_COPY_PATH, L"Copy Path");
-    if (s.canRename || s.canDelete) {
-        AppendMenuW(menu.get(), MF_SEPARATOR, 0, nullptr);
-        const UINT renameFlags = MF_STRING | ((s.canRename && s.selectedCount <= 1) ? MF_ENABLED : MF_GRAYED);
-        const UINT deleteFlags = MF_STRING | (s.canDelete ? MF_ENABLED : MF_GRAYED);
-        AppendMenuW(menu.get(), renameFlags, CMD_RENAME, L"Rename...\tF2");
-        const std::wstring deleteLabel = (s.selectedCount > 1)
-                ? L"Delete " + std::to_wstring(s.selectedCount) + L" Items\tDel"
-                : L"Delete\tDel";
-        AppendMenuW(menu.get(), deleteFlags, CMD_DELETE, deleteLabel.c_str());
-    }
-    AppendMenuW(menu.get(), MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu.get(), MF_STRING, CMD_OPEN_FOLDER, L"Open in System Explorer");
-
-    impl_->contextMenuOpen = true;
-    impl_->resetCursorIdle(activeSlot, true);
-    SetForegroundWindow(hwnd);
-    const UINT chosen = static_cast<UINT>(TrackPopupMenu(
-            menu.get(), TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_LEFTALIGN | TPM_TOPALIGN,
-            screenX, screenY, 0, hwnd, nullptr));
-    menu.reset();
-    impl_->contextMenuOpen = false;
-    impl_->resetCursorIdle(activeSlot, true);
-
-    switch (chosen) {
-        case CMD_OPEN_IN_NEW_WINDOW: return MenuAction::OpenInNewWindow;
-        case CMD_OPEN_IN_NEW_TAB: return MenuAction::OpenInNewTab;
-        case CMD_COPY_FILENAME: return MenuAction::CopyFilename;
-        case CMD_COPY_PATH: return MenuAction::CopyPath;
-        case CMD_RENAME: return MenuAction::Rename;
-        case CMD_DELETE: return MenuAction::Delete;
-        case CMD_OPEN_FOLDER: return MenuAction::OpenFolder;
-        default: return MenuAction::None;
-    }
 }
 
 bool WindowHost::isMetadataWindowOpen() const {

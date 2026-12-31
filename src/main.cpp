@@ -364,9 +364,9 @@ std::unique_ptr<ExplorerWindow> createWindowApp(
     app.viewSizeMode = (savedSettings.viewSizeMode == 1) ? ViewSizeMode::Fullscreen
             : (savedSettings.viewSizeMode == 2 ? ViewSizeMode::Actual : ViewSizeMode::Fit80);
     app.blackBackground = savedSettings.blackBackground;
-    app.slideshowIntervalMs = savedSettings.slideshowIntervalMs;
-    app.slideshowShuffle = savedSettings.slideshowShuffle;
-    app.hudPinned = savedSettings.hudPinned;
+    app.slideshow.setIntervalMs(savedSettings.slideshowIntervalMs);
+    app.slideshow.setShuffle(savedSettings.slideshowShuffle);
+    app.hudOverlay.setPinned(savedSettings.hudPinned);
     app.explorerChromeVisible = savedSettings.explorerChromeVisible;
     app.thumbCaptionsVisible = savedSettings.thumbCaptionsVisible;
     app.thumbGalleryMode = savedSettings.thumbGalleryMode;
@@ -380,11 +380,11 @@ std::unique_ptr<ExplorerWindow> createWindowApp(
 
     platform::WindowHostCallbacks hostCallbacks;
     hostCallbacks.isMonitorBackdropActive = [&app]() { return app.useMonitorBackdropWindow(); };
-    hostCallbacks.isThumbnailMode = [&app]() { return app.thumbnailMode || app.modalActive || app.contextMenu.isOpen(); };
+    hostCallbacks.isThumbnailMode = [&app]() { return app.thumbnailMode || app.overlays.wantsClientHitTest(app); };
     hostCallbacks.isImageZoomed = [&app]() { return app.isImageZoomed(); };
     hostCallbacks.isTransferInProgress = [&app]() { return app.transferInProgress; };
     hostCallbacks.hitTestExplorerChrome = [&app](const int x, const int y) {
-        if (app.modalActive || app.contextMenu.isOpen()) return platform::ChromeHit::Client;
+        if (app.overlays.wantsClientHitTest(app)) return platform::ChromeHit::Client;
         return hitTestExplorerWindowChrome(app.explorerRegions, app.explorerState,
                 static_cast<float>(x), static_cast<float>(y));
     };
@@ -522,8 +522,7 @@ std::unique_ptr<ExplorerWindow> createWindowApp(
 
     app.starMaterialInstance = shared.starMaterial->createInstance();
 
-    app.hudMaterialInstance = shared.hudMaterial->createInstance();
-    app.hudMaterialInstance->setParameter("opacity", 1.0f);
+    app.hudOverlay.init(shared.hudMaterial->createInstance());
     app.favorites.load();
     app.invalidateFavoritesCache();
     app.prefetcher.start(app.folderIndex);
@@ -1174,13 +1173,13 @@ void run(StartupTarget target) {
                 if (w.thumbnailMode && shared.mediaArt.hasPendingOrCompletedWork()) {
                     waitSeconds = std::min(waitSeconds, 0.025);
                 }
-                if (w.thumbnailMode && (w.videoPreviewActive || w.videoPreviewPending)) {
-                    waitSeconds = std::min(waitSeconds, w.videoPreviewActive ? 0.008 : 0.025);
+                if (w.thumbnailMode && w.hoverPreview.isBusy()) {
+                    waitSeconds = std::min(waitSeconds, w.hoverPreview.isActive() ? 0.008 : 0.025);
                 }
-                if (!w.thumbnailMode && !w.animPaused &&
-                    w.activeAnimation.has_value() && w.activeAnimation->isAnimated()) {
+                if (!w.thumbnailMode && !w.animPlayer.isPaused() && w.animPlayer.isAnimated()) {
                     const auto now = std::chrono::steady_clock::now();
-                    const auto remMs = std::chrono::duration_cast<std::chrono::milliseconds>(w.nextAnimFrameTime - now).count();
+                    const auto remMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            w.animPlayer.nextFrameTime() - now).count();
                     waitSeconds = std::min(waitSeconds, std::max(0.004, static_cast<double>(remMs) * 0.001));
                 }
                 if (w.hasActiveToast()) {

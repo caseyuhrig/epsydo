@@ -182,11 +182,11 @@ void ExplorerViewMode::onScroll(ExplorerWindow& app, double, const double yoffse
                 WindowCommandKind::AdjustThumbSize, (yoffset > 0.0) ? 24 : -24));
         return;
     }
-    if (app.videoPreviewActive && app.videoPreviewIsAudio && app.hoverPreviewStream && app.shared != nullptr) {
+    if (app.hoverPreview.isActive() && app.hoverPreview.isAudio() && app.shared != nullptr) {
         const int step = (yoffset > 0.0) ? 5 : -5;
         const int nextVol = std::clamp(app.shared->audioHoverVolume + step, 0, 100);
         app.shared->setAudioHoverVolume(nextVol);
-        app.hoverPreviewStream->setVolume(static_cast<float>(nextVol) / 100.0f);
+        app.hoverPreview.adjustAudioVolume(static_cast<float>(nextVol) / 100.0f);
         const std::string volMsg = (nextVol == 0)
                 ? "Muted (0%)"
                 : (std::to_string(nextVol) + "%");
@@ -406,7 +406,7 @@ void ExplorerViewMode::onKey(ExplorerWindow& app, const int key, int, const int 
                 app.cancelTabDrag();
             } else if (app.windowHost.isMetadataWindowOpen()) {
                 app.closeMetadataWindow();
-            } else if (app.slideshowActive) {
+            } else if (app.slideshow.isActive()) {
                 app.stopSlideshow(true);
             } else {
                 app.closeRequested = true;
@@ -481,9 +481,9 @@ void ExplorerWindow::applyFolderSettings(const std::filesystem::path& dirPath) {
     if ((blackBackground || fullscreen) && activeWindow() != nullptr) {
         fullscreenMonitor = monitorForWindow(activeWindow());
     }
-    slideshowIntervalMs = std::clamp(s.slideshowIntervalMs, 500, 60000);
-    slideshowShuffle = s.slideshowShuffle;
-    hudPinned = s.hudPinned;
+    slideshow.setIntervalMs(s.slideshowIntervalMs);
+    slideshow.setShuffle(s.slideshowShuffle);
+    hudOverlay.setPinned(s.hudPinned);
     explorerChromeVisible = s.explorerChromeVisible;
     thumbCaptionsVisible = s.thumbCaptionsVisible;
     thumbGalleryMode = s.thumbGalleryMode;
@@ -523,16 +523,7 @@ void ExplorerWindow::showToast(
         const int holdMs,
         const bool playChime) {
     if (title.empty() && message.empty()) return;
-    const bool updateInPlace = toastActive && !playChime && toastTitle == title;
-    toastTitle = title;
-    toastMessage = message;
-    toastTone = tone;
-    toastActive = true;
-    toastElapsedMs = updateInPlace ? std::min(toastElapsedMs, TOAST_FADE_IN_MS) : 0;
-    toastHoldMs = std::max(500, holdMs);
-    toastLastTick = std::chrono::steady_clock::now();
-    toastHovered = false;
-    toastCloseHovered = false;
+    overlays.toast.show(title, message, tone, holdMs, playChime);
     uiDirty = true;
     needsRender = true;
     if (playChime) {
@@ -541,88 +532,18 @@ void ExplorerWindow::showToast(
 }
 
 void ExplorerWindow::dismissToast() {
-    if (!toastActive && toastTitle.empty() && toastMessage.empty()) return;
-    toastActive = false;
-    toastTitle.clear();
-    toastMessage.clear();
-    toastElapsedMs = 0;
-    toastLayout = {};
-    toastHovered = false;
-    toastCloseHovered = false;
+    if (!overlays.toast.isActive()) return;
+    overlays.toast.dismiss();
     uiDirty = true;
     needsRender = true;
 }
 
 bool ExplorerWindow::isToastAnimating() const {
-    if (!hasActiveToast() || modalActive) return false;
-    if (toastElapsedMs < TOAST_FADE_IN_MS) return true;
-    if (!toastHovered && toastElapsedMs >= TOAST_FADE_IN_MS + toastHoldMs) return true;
-    return false;
-}
-
-void ExplorerWindow::currentToastAnim(const float dpi, float& outOpacity, float& outYOffsetPx) const {
-    outOpacity = 0.0f;
-    outYOffsetPx = 0.0f;
-    if (!hasActiveToast()) return;
-
-    if (toastElapsedMs < TOAST_FADE_IN_MS) {
-        const float t = std::clamp(
-                static_cast<float>(toastElapsedMs) / static_cast<float>(TOAST_FADE_IN_MS), 0.0f, 1.0f);
-        const float inv = 1.0f - t;
-        const float eased = 1.0f - inv * inv * inv;  // Cubic ease-out rise
-        outOpacity = std::max(0.02f, eased);
-        outYOffsetPx = (1.0f - eased) * 24.0f * dpi;
-        return;
-    }
-
-    const int64_t fadeOutStart = TOAST_FADE_IN_MS + toastHoldMs;
-    if (toastElapsedMs < fadeOutStart) {
-        outOpacity = 1.0f;
-        outYOffsetPx = 0.0f;
-        return;
-    }
-
-    const float t = std::clamp(
-            static_cast<float>(toastElapsedMs - fadeOutStart) / static_cast<float>(TOAST_FADE_OUT_MS),
-            0.0f, 1.0f);
-    const float easeIn = t * t;  // Smooth drop & fade back down
-    outOpacity = std::clamp(1.0f - easeIn, 0.0f, 1.0f);
-    outYOffsetPx = easeIn * 20.0f * dpi;
+    return overlays.toast.isAnimating(modalActive);
 }
 
 void ExplorerWindow::tickToastTimer() {
-    if (!hasActiveToast()) return;
-    const auto now = std::chrono::steady_clock::now();
-    const int64_t dtMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - toastLastTick).count();
-    toastLastTick = now;
-    if (modalActive || dtMs <= 0) return;
-
-    const int64_t fadeOutStart = TOAST_FADE_IN_MS + toastHoldMs;
-    const int64_t totalMs = fadeOutStart + TOAST_FADE_OUT_MS;
-    const int64_t prevElapsed = toastElapsedMs;
-
-    if (toastHovered) {
-        // Allow fade-in to finish while hovered, and snap back to full opacity if hovered during fade-out.
-        if (toastElapsedMs < TOAST_FADE_IN_MS) {
-            toastElapsedMs = std::min(TOAST_FADE_IN_MS, toastElapsedMs + dtMs);
-            uiDirty = true;
-            needsRender = true;
-        } else if (toastElapsedMs >= fadeOutStart) {
-            toastElapsedMs = std::max<int64_t>(TOAST_FADE_IN_MS, fadeOutStart - 1);
-            uiDirty = true;
-            needsRender = true;
-        }
-        return;
-    }
-
-    toastElapsedMs += dtMs;
-    if (toastElapsedMs >= totalMs) {
-        dismissToast();
-        return;
-    }
-    const bool wasAnimating = (prevElapsed < TOAST_FADE_IN_MS) || (prevElapsed >= fadeOutStart);
-    const bool nowAnimating = (toastElapsedMs < TOAST_FADE_IN_MS) || (toastElapsedMs >= fadeOutStart);
-    if (wasAnimating || nowAnimating) {
+    if (overlays.toast.tick(modalActive)) {
         uiDirty = true;
         needsRender = true;
     }
@@ -1594,9 +1515,9 @@ void ExplorerWindow::tickActiveModalAndTasks() {
 
 void ExplorerWindow::rebuildExplorerUiMesh(const int fbWidth, const int fbHeight, const bool alreadyPrepared) {
     if (engine == nullptr || scene == nullptr) return;
-    if (!thumbnailMode && !modalActive && !hasActiveToast() && !contextMenu.isOpen()) {
+    if (!thumbnailMode && !overlays.anyVisible(*this)) {
         uiMesh.hide(scene);
-        toastLayout = {};
+        overlays.clearLayouts();
         modalLayout = {};
         uiDirty = false;
         return;
@@ -1629,66 +1550,7 @@ void ExplorerWindow::rebuildExplorerUiMesh(const int fbWidth, const int fbHeight
             explorerState.visibleSelectedTiles = currentSelectedTiles;
             buildExplorerUiMesh(explorerRegions, explorerTheme, explorerState, uiFont, vertices, indices);
         }
-        if (hasActiveToast() && !modalActive) {
-            ToastNotification tn;
-            tn.tone = toastTone;
-            tn.title = toastTitle;
-            tn.message = toastMessage;
-            currentToastAnim(dpi, tn.opacity, tn.yOffsetPx);
-            tn.closeHovered = toastCloseHovered;
-            const float toastAreaLeft = (thumbnailMode && explorerChromeVisible && explorerRegions.gridRect.valid())
-                    ? explorerRegions.gridRect.x0
-                    : 0.0f;
-            const float toastAreaRight = (thumbnailMode && explorerChromeVisible && explorerRegions.gridRect.valid())
-                    ? explorerRegions.gridRect.x1
-                    : static_cast<float>(uiW);
-            const float bottomMarginPx = (thumbnailMode && explorerChromeVisible && explorerRegions.statusBar.valid())
-                    ? (explorerRegions.statusBar.height() + 18.0f * dpi)
-                    : (22.0f * dpi);
-            const ToastLayout localLayout = computeToastLayout(
-                    uiW, uiH, dpi, toastAreaLeft, toastAreaRight, bottomMarginPx, tn, uiFont);
-            appendToastNotificationMesh(
-                    uiW, uiH, dpi, localLayout, tn, uiFont, vertices, indices);
-            toastLayout = localLayout;
-            toastLayout.card.x0 += static_cast<float>(uiOffX);
-            toastLayout.card.y0 += static_cast<float>(uiOffY);
-            toastLayout.card.x1 += static_cast<float>(uiOffX);
-            toastLayout.card.y1 += static_cast<float>(uiOffY);
-            toastLayout.closeBtn.x0 += static_cast<float>(uiOffX);
-            toastLayout.closeBtn.y0 += static_cast<float>(uiOffY);
-            toastLayout.closeBtn.x1 += static_cast<float>(uiOffX);
-            toastLayout.closeBtn.y1 += static_cast<float>(uiOffY);
-        } else {
-            toastLayout = {};
-        }
-        if (contextMenu.isOpen() && !modalActive) {
-            UiMeshBuilder menuMb(uiW, uiH, vertices, indices);
-            contextMenu.renderVulkan(menuMb, uiFont, explorerTheme, uiW, uiH, dpi);
-        }
-        if (modalActive) {
-            const ModalDialogLayout localModal = computeModalDialogLayout(uiW, uiH, dpi, modalState, uiFont);
-            appendModalDialogMesh(localModal, explorerTheme, modalState, uiFont, vertices, indices);
-            modalLayout = localModal;
-            if (uiOffX != 0 || uiOffY != 0) {
-                const auto offsetRect = [uiOffX, uiOffY](UiRect& r) {
-                    if (!r.valid()) return;
-                    r.x0 += static_cast<float>(uiOffX);
-                    r.y0 += static_cast<float>(uiOffY);
-                    r.x1 += static_cast<float>(uiOffX);
-                    r.y1 += static_cast<float>(uiOffY);
-                };
-                offsetRect(modalLayout.card);
-                offsetRect(modalLayout.footer);
-                offsetRect(modalLayout.bannerArea);
-                offsetRect(modalLayout.contentArea);
-                offsetRect(modalLayout.inputBox);
-                offsetRect(modalLayout.progressTrack);
-                offsetRect(modalLayout.cancelBtn);
-                offsetRect(modalLayout.confirmBtn);
-            }
-        } else {
-            modalLayout = {};
-        }
+        overlays.appendMeshes(*this, uiOffX, uiOffY, uiW, uiH, dpi, uiFont, vertices, indices);
         if (uiFont.atlasGeneration() == genBefore) {
             break;
         }
@@ -2232,202 +2094,18 @@ void ExplorerWindow::stopVideoPreview() {
     if (shared != nullptr) {
         shared->flushAudioHoverVolumeIfDue(/*force=*/true);
     }
-    const bool wasVisual = videoPreviewActive && videoPreviewHasFrame;
-    if (hoverPreviewStream) {
-        hoverPreviewStream->stop();
-        hoverPreviewStream.reset();
-    }
-    videoPreviewPending = false;
-    videoPreviewActive = false;
-    videoPreviewHasFrame = false;
-    videoPreviewIsAudio = false;
-    videoPreviewFileIndex = SIZE_MAX;
-    videoPreviewPath.clear();
-    videoPreviewW = 0;
-    videoPreviewH = 0;
-    if (wasVisual) {
+    if (hoverPreview.stop()) {
         thumbGridDirty = true;
         needsRender = true;
     }
 }
 
 void ExplorerWindow::updateVideoHoverTarget(const int hitIndex) {
-    if (!thumbnailMode || modalActive || openDropdown != ExplorerDropdownKind::None ||
-        contextMenu.isOpen() ||
-        tabDragging || tearOffDragActive ||
-        navSplitterDragging || navScrollbarDragging || gridScrollbarDragging ||
-        hitIndex < 0) {
-        if (videoPreviewPending || videoPreviewActive) {
-            stopVideoPreview();
-        }
-        return;
-    }
-    int curSX = 0, curSY = 0;
-    if (!platform::cursorScreenPos(curSX, curSY) ||
-        !windowHost.isSlotTopmostAtScreenPoint(activeSlot, curSX, curSY)) {
-        if (videoPreviewPending || videoPreviewActive) {
-            stopVideoPreview();
-        }
-        return;
-    }
-    const size_t idx = static_cast<size_t>(hitIndex);
-    if (idx >= thumbFiles.size() || isThumbDirectory(idx)) {
-        if (videoPreviewPending || videoPreviewActive) {
-            stopVideoPreview();
-        }
-        return;
-    }
-    const bool isVid = isSupportedVideoExtension(thumbFiles[idx]);
-    const bool isAud = !isVid && isSupportedAudioExtension(thumbFiles[idx]);
-    if (!isVid && !isAud) {
-        if (videoPreviewPending || videoPreviewActive) {
-            stopVideoPreview();
-        }
-        return;
-    }
-    // Don't start video hover playback on tiles currently showing a vertical movie/show poster.
-    // Non-movie videos (including generated clips with their own embedded frame) keep playing on hover.
-    if (isVid && useMoviePosters) {
-        if (const auto slotIt = thumbFileToSlot.find(idx); slotIt != thumbFileToSlot.end()) {
-            const ThumbGpuSlot& gs = thumbGpuSlots[slotIt->second];
-            if (gs.occupied && gs.folderGeneration == thumbFolderGen && gs.isMoviePoster) {
-                if (videoPreviewPending || videoPreviewActive) {
-                    stopVideoPreview();
-                }
-                return;
-            }
-        }
-    }
-    // Only play audible audio previews while the epsydo window is focused.
-    if (isAud && (activeWindow() == nullptr ||
-            glfwGetWindowAttrib(activeWindow(), GLFW_FOCUSED) != GLFW_TRUE)) {
-        if (videoPreviewPending || videoPreviewActive) {
-            stopVideoPreview();
-        }
-        return;
-    }
-    if ((videoPreviewPending || videoPreviewActive) &&
-        videoPreviewFileIndex == idx &&
-        videoPreviewPath == thumbFiles[idx]) {
-        return;
-    }
-    stopVideoPreview();
-    videoPreviewPending = true;
-    videoPreviewIsAudio = isAud;
-    videoPreviewFileIndex = idx;
-    videoPreviewPath = thumbFiles[idx];
-    videoHoverStartTime = std::chrono::steady_clock::now();
+    hoverPreview.updateTarget(*this, hitIndex);
 }
 
 void ExplorerWindow::tickVideoPreview() {
-    if (shared != nullptr) {
-        shared->flushAudioHoverVolumeIfDue(/*force=*/false);
-    }
-    if (!thumbnailMode || modalActive || openDropdown != ExplorerDropdownKind::None ||
-        tabDragging || tearOffDragActive ||
-        navSplitterDragging || navScrollbarDragging || gridScrollbarDragging) {
-        if (videoPreviewPending || videoPreviewActive) {
-            stopVideoPreview();
-        }
-        return;
-    }
-    if (videoPreviewPending || videoPreviewActive) {
-        int curSX = 0, curSY = 0, curCX = 0, curCY = 0;
-        if (!platform::cursorScreenPos(curSX, curSY) ||
-            !windowHost.isSlotTopmostAtScreenPoint(activeSlot, curSX, curSY) ||
-            !windowHost.screenToClient(activeSlot, curSX, curSY, curCX, curCY)) {
-            stopVideoPreview();
-            return;
-        }
-        const ExplorerHitResult uiHit = hitTestExplorerUi(
-                explorerRegions, explorerState, static_cast<float>(curCX), static_cast<float>(curCY));
-        const int hit = (uiHit.action == ExplorerActionId::GridArea) ? hitTestThumbnail(curCX, curCY) : -1;
-        updateVideoHoverTarget(hit);
-        if (!videoPreviewPending && !videoPreviewActive) {
-            return;
-        }
-    }
-
-    if (videoPreviewPending) {
-        const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-                std::chrono::steady_clock::now() - videoHoverStartTime).count();
-        const int64_t dwellMs = videoPreviewIsAudio ? 220 : 180;
-        if (elapsedMs < dwellMs) return;
-
-        bool started = false;
-        if (videoPreviewIsAudio) {
-            auto stream = std::make_unique<media::AudioPreviewStream>();
-            const float vol01 = (shared != nullptr)
-                    ? (static_cast<float>(shared->audioHoverVolume) / 100.0f)
-                    : (static_cast<float>(SettingsConfig::kDefaultAudioHoverVolume) / 100.0f);
-            if (stream->start(videoPreviewPath, /*frameDim=*/384, /*fps=*/30, vol01)) {
-                hoverPreviewStream = std::move(stream);
-                started = true;
-            }
-        } else {
-            const int maxDim = ThumbCache::MAX_THUMB_DIM;
-            int targetW = maxDim & ~1;
-            int targetH = std::max(32, ((maxDim * 9) / 16) & ~1);
-            if (const auto slotIt = thumbFileToSlot.find(videoPreviewFileIndex); slotIt != thumbFileToSlot.end()) {
-                const ThumbGpuSlot& gs = thumbGpuSlots[slotIt->second];
-                if (gs.isFullFrameThumb && gs.width > 0 && gs.height > 0) {
-                    const double scale = std::min(1.0,
-                            static_cast<double>(maxDim) / static_cast<double>(std::max(gs.width, gs.height)));
-                    targetW = std::clamp(static_cast<int>(std::lround(gs.width * scale)) & ~1, 32, ThumbCache::MAX_THUMB_DIM);
-                    targetH = std::clamp(static_cast<int>(std::lround(gs.height * scale)) & ~1, 32, ThumbCache::MAX_THUMB_DIM);
-                }
-            }
-            auto stream = std::make_unique<media::VideoPreviewStream>();
-            if (stream->start(videoPreviewPath, targetW, targetH, 24)) {
-                hoverPreviewStream = std::move(stream);
-                started = true;
-            }
-        }
-        if (started) {
-            videoPreviewPending = false;
-            videoPreviewActive = true;
-            videoPreviewHasFrame = false;
-        } else {
-            stopVideoPreview();
-        }
-        return;
-    }
-
-    if (videoPreviewActive) {
-        if (!hoverPreviewStream) {
-            stopVideoPreview();
-            return;
-        }
-        int fw = 0, fh = 0;
-        if (hoverPreviewStream->takeLatestFrame(videoPreviewFrameScratch, fw, fh)) {
-            if (thumbArrayTexture != nullptr &&
-                fw > 0 && fh > 0 &&
-                fw <= ThumbCache::MAX_THUMB_DIM && fh <= ThumbCache::MAX_THUMB_DIM) {
-                auto mips = ThumbCache::buildMipChain(
-                        videoPreviewFrameScratch.data(), fw, fh,
-                        /*opaqueEdgeClamp=*/!videoPreviewIsAudio);
-                const size_t uploadLevels = std::min<size_t>(mips.size(), THUMB_TEXTURE_MIP_LEVELS);
-                for (uint8_t level = 0; level < uploadLevels; level++) {
-                    ThumbMipLevel& m = mips[level];
-                    if (m.width <= 0 || m.height <= 0 || m.rgba.empty()) continue;
-                    thumbArrayTexture->setImage(*engine, level,
-                            0, 0, THUMB_VIDEO_PREVIEW_LAYER,
-                            static_cast<uint32_t>(m.width), static_cast<uint32_t>(m.height), 1,
-                            pixelBufferFromVector(std::move(m.rgba),
-                                    filament::Texture::Format::RGBA, filament::Texture::Type::UBYTE));
-                }
-                if (!videoPreviewHasFrame || videoPreviewW != fw || videoPreviewH != fh) {
-                    videoPreviewHasFrame = true;
-                    videoPreviewW = fw;
-                    videoPreviewH = fh;
-                    thumbGridDirty = true;
-                }
-                needsRender = true;
-            }
-        } else if (!hoverPreviewStream->isRunning()) {
-            stopVideoPreview();
-        }
-    }
+    hoverPreview.tick(*this);
 }
 
 void ExplorerWindow::scrollNavToThumbTop(const float desiredThumbY0) {
@@ -2548,8 +2226,7 @@ void ExplorerWindow::rebuildThumbGridMesh(const int fbWidth, const int fbHeight)
                 const bool failed = thumbFailedIndices.find(idx) != thumbFailedIndices.end();
                 const auto slotIt = thumbFileToSlot.find(idx);
                 const bool loaded = (slotIt != thumbFileToSlot.end());
-                const bool useVideoPreview = (videoPreviewActive && videoPreviewHasFrame &&
-                        idx == videoPreviewFileIndex && videoPreviewW > 0 && videoPreviewH > 0);
+                const bool useVideoPreview = hoverPreview.hasFrameFor(idx);
                 const bool isNonImage = isThumbDirectory(idx) || !FolderIndex::isSupportedImageExtension(thumbFiles[idx]);
                 bool bottomLight = !explorerTheme.darkMode;
 
@@ -2582,9 +2259,9 @@ void ExplorerWindow::rebuildThumbGridMesh(const int fbWidth, const int fbHeight)
                     const float originY = isPacked
                             ? static_cast<float>(ThumbGpuSlot::quadOriginY(ThumbGpuSlot::quadOf(slotIdx)))
                             : 0.0f;
-                    const int srcW = useVideoPreview ? videoPreviewW : thumbGpuSlots[slotIdx].width;
-                    const int srcH = useVideoPreview ? videoPreviewH : thumbGpuSlots[slotIdx].height;
-                    const bool isSlotFullFrame = useVideoPreview ? !videoPreviewIsAudio : thumbGpuSlots[slotIdx].isFullFrameThumb;
+                    const int srcW = useVideoPreview ? hoverPreview.frameWidth() : thumbGpuSlots[slotIdx].width;
+                    const int srcH = useVideoPreview ? hoverPreview.frameHeight() : thumbGpuSlots[slotIdx].height;
+                    const bool isSlotFullFrame = useVideoPreview ? !hoverPreview.isAudio() : thumbGpuSlots[slotIdx].isFullFrameThumb;
                     const bool slotBottomIsLight = loaded ? thumbGpuSlots[slotIt->second].bottomIsLight : false;
                     bottomLight = !explorerTheme.darkMode;
                     if (srcW > 0 && srcH > 0) {
@@ -3190,11 +2867,7 @@ void ExplorerWindow::syncThumbFilesFromFolderIndex(
     if (const std::optional<size_t> selected = activeThumbIndex(); focusMoved && selected.has_value()) {
         thumbSelected = *selected;  // The old focus is gone, so move to something that is still selected.
     }
-    if (thumbSelected < thumbFiles.size()) {
-        updateWindowTitle(thumbFiles[thumbSelected]);
-    } else {
-        updateWindowTitle(activeFolderPath());
-    }
+    updateWindowTitle(activeFolderPath());
 }
 
 void ExplorerWindow::applySortOrder(const FolderSortOrder order, const std::optional<bool> ascending) {
@@ -3706,15 +3379,9 @@ void ExplorerWindow::setOpenDropdown(const ExplorerDropdownKind kind) {
 }
 
 void ExplorerWindow::closeContextMenu() {
-    const bool wasOpen = contextMenu.isOpen() || !contextMenuPaths.empty() || !contextMenuFolderTarget.empty();
-    contextMenu.close();
-    contextMenuPaths.clear();
-    contextMenuFolderTarget.clear();
-    contextMenuSingleIsFolder = false;
-    contextMenuFromNavOrBreadcrumb = false;
-    if (!wasOpen) return;
+    if (!overlays.contextMenu.close()) return;
     windowHost.setCursorShape(activeSlot, platform::CursorShape::Arrow);
-    if (!thumbnailMode && !modalActive && !hasActiveToast() && scene != nullptr) {
+    if (!thumbnailMode && !overlays.anyVisible(*this) && scene != nullptr) {
         uiMesh.hide(scene);
     }
     uiDirty = true;
@@ -4041,7 +3708,9 @@ void ExplorerWindow::selectThumbnailIndex(const size_t newIndex, const bool scro
         case SelectMode::AddRange: thumbSelection.selectRange(thumbFiles, thumbSelected, true); break;
         case SelectMode::FocusOnly: break;
     }
-    updateWindowTitle(thumbFiles[thumbSelected]);
+    if (windowHost.isMetadataWindowOpen()) {
+        refreshMetadataWindow();
+    }
     if (scrollToShow) {
         ensureSelectedThumbVisible(active().viewportWidth, active().viewportHeight);
         thumbQueueDirty = true;

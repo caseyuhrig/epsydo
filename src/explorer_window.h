@@ -8,8 +8,10 @@
 #include "filament_helpers.h"
 #include "folder_index.h"
 #include "folder_watcher.h"
+#include "hover_preview.h"
 #include "image_io.h"
 #include "image_prefetcher.h"
+#include "image_view_helpers.h"
 #include "item_selection.h"
 #include "media_decode.h"
 #include "modal_dialog.h"
@@ -20,6 +22,7 @@
 #include "toast_overlay.h"
 #include "ui_font.h"
 #include "ui_menu.h"
+#include "ui_overlay.h"
 #include "ui_text_input.h"
 #include "view_mode.h"
 
@@ -109,30 +112,11 @@ struct ExplorerWindow {
     DynamicRenderableMesh<QuadVertex, uint32_t> starMesh;
     bool starDirty = true;
 
-    // HUD pinned status overlay rendering resources.
-    filament::MaterialInstance* hudMaterialInstance = nullptr;
-    filament::Texture* hudTexture = nullptr;
-    DynamicRenderableMesh<QuadVertex, uint16_t> hudMesh;
-    bool hudPinned = false;
-    std::string lastRenderedHudText;
-    int lastHudPillW = 0;
-    int lastHudVpW = 0;
-    int lastHudVpH = 0;
-    float lastHudOpacity = -1.0f;
+    // HUD pinned status overlay controller.
+    HudOverlay hudOverlay;
 
-    // Styled Vulkan toast notification state.
-    static constexpr int64_t TOAST_FADE_IN_MS = 220;
-    static constexpr int64_t TOAST_FADE_OUT_MS = 260;
-    std::string toastTitle;
-    std::string toastMessage;
-    ModalTone toastTone = ModalTone::Info;
-    bool toastActive = false;
-    int64_t toastElapsedMs = 0;
-    int64_t toastHoldMs = 2000;
-    std::chrono::steady_clock::time_point toastLastTick{};
-    ToastLayout toastLayout{};
-    bool toastHovered = false;
-    bool toastCloseHovered = false;
+    // Non-blocking popup overlay stack (Toast -> ContextMenu -> Modal).
+    UiOverlayStack overlays;
 
     // Image view transform (Zoom & Pan + non-destructive Rotate & Flip).
     double zoomLevel = 1.0;
@@ -145,19 +129,9 @@ struct ExplorerWindow {
     bool viewFlipH = false;
     bool viewFlipV = false;
 
-    // Animated GIF / WebP playback state.
-    std::optional<LoadedAnimation> activeAnimation;
-    size_t animFrameIndex = 0;
-    bool animPaused = false;
-    std::chrono::steady_clock::time_point nextAnimFrameTime{};
-
-    // Slideshow state.
-    bool slideshowActive = false;
-    int slideshowIntervalMs = 4000;
-    bool slideshowShuffle = false;
-    std::chrono::steady_clock::time_point nextSlideshowTime{};
-    std::vector<std::filesystem::path> slideshowOrder;
-    size_t slideshowPos = 0;
+    // Animated GIF / WebP playback & slideshow controllers.
+    AnimationPlayer animPlayer;
+    SlideshowController slideshow;
 
     // Explorer UI overlay rendering resources.
     ExplorerTheme explorerTheme;
@@ -240,11 +214,6 @@ struct ExplorerWindow {
     std::chrono::steady_clock::time_point modalCaretEpoch{};
     bool lastModalCaretVisible = true;
     std::unique_ptr<ActiveProgressTask> activeProgressTask;
-    UiMenu contextMenu;
-    std::vector<std::filesystem::path> contextMenuPaths;
-    std::filesystem::path contextMenuFolderTarget;
-    bool contextMenuSingleIsFolder = false;
-    bool contextMenuFromNavOrBreadcrumb = false;
 
     struct AsyncFilterJob {
         std::atomic<bool> cancel{false};
@@ -320,18 +289,8 @@ struct ExplorerWindow {
     size_t lastClickedThumb = static_cast<size_t>(-1);
     std::chrono::steady_clock::time_point lastClickTime{};
 
-    // Hover-to-play video (silent) and audio (synced waveOut + flowing FFT waveform) preview state.
-    std::unique_ptr<media::MediaPreviewStream> hoverPreviewStream;
-    std::vector<uint8_t> videoPreviewFrameScratch;
-    bool videoPreviewPending = false;
-    bool videoPreviewActive = false;
-    bool videoPreviewHasFrame = false;
-    bool videoPreviewIsAudio = false;
-    size_t videoPreviewFileIndex = SIZE_MAX;
-    std::filesystem::path videoPreviewPath;
-    std::chrono::steady_clock::time_point videoHoverStartTime{};
-    int videoPreviewW = 0;
-    int videoPreviewH = 0;
+    // Hover-to-play video (silent) and audio (synced waveOut + flowing FFT waveform) preview controller.
+    HoverPreviewPlayer hoverPreview;
 
     int imageWidth = 0;
     int imageHeight = 0;
@@ -405,7 +364,7 @@ struct ExplorerWindow {
 
     void updateCursorAutoHide() {
         windowHost.updateCursorAutoHide(
-                activeSlot, !thumbnailMode && !modalActive && !toastHovered && !contextMenu.isOpen());
+                activeSlot, !thumbnailMode && !overlays.blocksCursorAutoHide(*this));
     }
 
     bool useMonitorBackdropWindow() const {
@@ -432,7 +391,7 @@ struct ExplorerWindow {
     }
 
     bool hasActiveToast() const {
-        return toastActive && (!toastTitle.empty() || !toastMessage.empty());
+        return overlays.toast.isActive();
     }
 
     bool hasFavoritesInFolder() const {
@@ -482,7 +441,6 @@ struct ExplorerWindow {
     void setSlideshowInterval(int ms);
     void toggleSlideshowShuffle();
     void advanceSlideshowIfDue();
-    void uploadAnimationFrame(size_t frameIdx);
     void advanceAnimationIfDue();
     void toggleAnimPause();
     void stepAnimationFrame(int delta);
@@ -538,7 +496,6 @@ struct ExplorerWindow {
             bool playChime = true);
     void dismissToast();
     bool isToastAnimating() const;
-    void currentToastAnim(float dpi, float& outOpacity, float& outYOffsetPx) const;
     void tickToastTimer();
     void adjustThumbCellSize(int deltaPx);
     void toggleFavoritesFilter();

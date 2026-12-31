@@ -438,11 +438,9 @@ void ExplorerWindow::moveFavorites() {
         return;
     }
 
-    windowHost.setContextMenuOpen(true);
     resetCursorIdle(true);
     const std::optional<std::filesystem::path> destOpt =
             platform::pickFolderDialog(activeWindow(), "Move Favorites", "Move");
-    windowHost.setContextMenuOpen(false);
     resetCursorIdle(true);
     if (!destOpt.has_value() || destOpt->empty()) return;
 

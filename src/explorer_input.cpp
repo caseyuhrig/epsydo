@@ -560,12 +560,12 @@ void ExplorerWindow::showContextMenu(const int screenX, const int screenY) {
     req.blackBackgroundChecked = blackBackground;
     req.isZoomed = !thumbnailMode && !showingEmptyMessage && hasLoadedImage && std::abs(zoomLevel - 1.0) > 0.01;
     req.canTransform = !thumbnailMode && !showingEmptyMessage && hasLoadedImage;
-    req.hudPinned = hudPinned;
-    req.isAnimated = activeAnimation.has_value() && activeAnimation->isAnimated();
-    req.animPaused = animPaused;
-    req.slideshowActive = slideshowActive;
-    req.slideshowIntervalMs = slideshowIntervalMs;
-    req.slideshowShuffle = slideshowShuffle;
+    req.hudPinned = hudOverlay.isPinned();
+    req.isAnimated = animPlayer.isAnimated();
+    req.animPaused = animPlayer.isPaused();
+    req.slideshowActive = slideshow.isActive();
+    req.slideshowIntervalMs = slideshow.intervalMs();
+    req.slideshowShuffle = slideshow.isShuffled();
     req.activeSizeMode = (viewSizeMode == ViewSizeMode::Fullscreen)
             ? 1
             : (viewSizeMode == ViewSizeMode::Actual ? 2 : 0);
@@ -575,19 +575,21 @@ void ExplorerWindow::showContextMenu(const int screenX, const int screenY) {
     UiMenuModel model = ExplorerContextMenu::build(req);
     if (model.items.empty()) return;
 
-    contextMenuPaths = req.selectedPaths;
-    contextMenuFolderTarget = folderTarget;
-    contextMenuSingleIsFolder = req.singleIsFolder;
-    contextMenuFromNavOrBreadcrumb = req.fromNavOrBreadcrumb;
-
     int uiOffX = 0, uiOffY = 0, uiW = 1, uiH = 1;
     contextMenuUiBounds(uiOffX, uiOffY, uiW, uiH);
     const float anchorX = static_cast<float>(clientX - uiOffX);
     const float anchorY = static_cast<float>(clientY - uiOffY);
 
     ensureUiResourcesInitialized();
-    contextMenu.open(std::move(model), anchorX, anchorY);
-    contextMenu.layout(uiW, uiH, currentDpiScale(), uiFontForWindow());
+    overlays.contextMenu.open(
+            std::move(model),
+            anchorX,
+            anchorY,
+            std::move(req.selectedPaths),
+            std::move(folderTarget),
+            req.singleIsFolder,
+            req.fromNavOrBreadcrumb);
+    overlays.contextMenu.layout(uiW, uiH, currentDpiScale(), uiFontForWindow());
     resetCursorIdle(true);
     windowHost.setCursorShape(activeSlot, platform::CursorShape::Arrow);
     uiDirty = true;
@@ -595,10 +597,10 @@ void ExplorerWindow::showContextMenu(const int screenX, const int screenY) {
 }
 
 void ExplorerWindow::executeContextMenuAction(const ExplorerContextAction act) {
-    const std::vector<std::filesystem::path> targetPaths = contextMenuPaths;
-    const std::filesystem::path folderTarget = contextMenuFolderTarget;
-    const bool singleIsFolder = contextMenuSingleIsFolder;
-    const bool fromNavOrBreadcrumb = contextMenuFromNavOrBreadcrumb;
+    const std::vector<std::filesystem::path> targetPaths = overlays.contextMenu.targetPaths();
+    const std::filesystem::path folderTarget = overlays.contextMenu.folderTarget();
+    const bool singleIsFolder = overlays.contextMenu.singleIsFolder();
+    const bool fromNavOrBreadcrumb = overlays.contextMenu.fromNavOrBreadcrumb();
     closeContextMenu();
 
     switch (act) {
@@ -1010,9 +1012,8 @@ void ExplorerWindow::processPendingCommands() {
             case WindowCommandKind::StepImage:
                 if (!thumbnailMode && cmd.intArg != 0) {
                     navigateFolder(cmd.intArg);
-                    if (slideshowActive) {
-                        nextSlideshowTime = std::chrono::steady_clock::now() +
-                                std::chrono::milliseconds(slideshowIntervalMs);
+                    if (slideshow.isActive()) {
+                        slideshow.resetTimer();
                     }
                 }
                 break;
@@ -1037,9 +1038,8 @@ size_t searchByteIndexForX(ExplorerWindow& app, const float clientX) {
 void onChar(GLFWwindow* window, const unsigned int codepoint) {
     auto* app = static_cast<ExplorerWindow*>(glfwGetWindowUserPointer(window));
     if (app == nullptr) return;
-    const bool modalInput = app->modalActive && app->modalState.config.hasInput;
-    const bool searchInput = !app->modalActive && app->thumbnailMode && app->searchFocused;
-    if (!modalInput && !searchInput) return;
+    if (app->overlays.dispatchChar(*app, codepoint)) return;
+    if (!app->thumbnailMode || !app->searchFocused) return;
     if (codepoint < 32u || codepoint == 127u) return;
 
     std::string utf8;
@@ -1059,18 +1059,12 @@ void onChar(GLFWwindow* window, const unsigned int codepoint) {
         utf8.push_back(static_cast<char>(0x80u | (codepoint & 0x3Fu)));
     }
     if (!utf8.empty()) {
-        if (modalInput) {
-            app->modalState.insertUtf8(utf8);
-            app->uiDirty = true;
-            app->needsRender = true;
-        } else if (searchInput) {
-            if (codepoint == '/' && std::exchange(app->ignoreNextSearchSlash, false)) {
-                return;
-            }
-            if (app->searchInput.insertUtf8(utf8)) {
-                app->searchCaretEpoch = std::chrono::steady_clock::now();
-                app->applyActiveFiltersAndRefresh(true);
-            }
+        if (codepoint == '/' && std::exchange(app->ignoreNextSearchSlash, false)) {
+            return;
+        }
+        if (app->searchInput.insertUtf8(utf8)) {
+            app->searchCaretEpoch = std::chrono::steady_clock::now();
+            app->applyActiveFiltersAndRefresh(true);
         }
     }
 }
@@ -1078,107 +1072,7 @@ void onChar(GLFWwindow* window, const unsigned int codepoint) {
 void onKey(GLFWwindow* window, const int key, const int scancode, const int action, const int mods) {
     auto* app = static_cast<ExplorerWindow*>(glfwGetWindowUserPointer(window));
     if (app == nullptr) return;
-
-    if (app->modalActive) {
-        if (action != GLFW_PRESS && action != GLFW_REPEAT) return;
-        const bool shift = (mods & GLFW_MOD_SHIFT) != 0;
-        const bool ctrl = (mods & GLFW_MOD_CONTROL) != 0 && (mods & (GLFW_MOD_ALT | GLFW_MOD_SUPER)) == 0;
-        if (action == GLFW_PRESS) {
-            if (key == GLFW_KEY_ESCAPE) {
-                if (app->modalState.config.isProgress) {
-                    if (!app->modalState.progressCanceling) {
-                        app->modalState.progressCanceling = true;
-                        app->uiDirty = true;
-                        app->needsRender = true;
-                    }
-                } else {
-                    app->modalState.accepted = false;
-                    app->modalState.finished = true;
-                }
-                return;
-            }
-            if (key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER) {
-                app->tryConfirmActiveModal();
-                return;
-            }
-            if (key == GLFW_KEY_SPACE && app->modalState.hasCheckbox() && !app->modalState.config.hasInput) {
-                app->modalState.toggleCheckbox();
-                app->uiDirty = true;
-                app->needsRender = true;
-                return;
-            }
-        }
-        if (app->modalState.config.hasInput) {
-            if (ctrl && key == GLFW_KEY_A) {
-                app->modalState.selectAll();
-            } else if (ctrl && key == GLFW_KEY_C) {
-                if (app->modalState.hasSelection()) {
-                    platform::copyTextToClipboard(window, app->modalState.selectedText());
-                }
-            } else if (ctrl && key == GLFW_KEY_X) {
-                if (app->modalState.hasSelection()) {
-                    platform::copyTextToClipboard(window, app->modalState.selectedText());
-                    app->modalState.deleteSelection();
-                }
-            } else if (ctrl && key == GLFW_KEY_V) {
-                if (const char* clip = glfwGetClipboardString(window); clip != nullptr && *clip != '\0') {
-                    std::string clean;
-                    for (const char* p = clip; *p != '\0'; ++p) {
-                        if (*p == '\r' || *p == '\n') break;
-                        clean.push_back(*p);
-                    }
-                    app->modalState.insertUtf8(clean);
-                }
-            } else if (key == GLFW_KEY_BACKSPACE) {
-                app->modalState.backspace();
-            } else if (key == GLFW_KEY_DELETE) {
-                app->modalState.deleteForward();
-            } else if (key == GLFW_KEY_LEFT) {
-                app->modalState.moveLeft(shift);
-            } else if (key == GLFW_KEY_RIGHT) {
-                app->modalState.moveRight(shift);
-            } else if (key == GLFW_KEY_HOME) {
-                app->modalState.moveHome(shift);
-            } else if (key == GLFW_KEY_END) {
-                app->modalState.moveEnd(shift);
-            }
-            app->uiDirty = true;
-            app->needsRender = true;
-        }
-        return;
-    }
-
-    if (app->contextMenu.isOpen()) {
-        if (action == GLFW_PRESS || action == GLFW_REPEAT) {
-            UiMenuKey mk = UiMenuKey::None;
-            switch (key) {
-                case GLFW_KEY_UP: mk = UiMenuKey::Up; break;
-                case GLFW_KEY_DOWN: mk = UiMenuKey::Down; break;
-                case GLFW_KEY_LEFT: mk = UiMenuKey::Left; break;
-                case GLFW_KEY_RIGHT: mk = UiMenuKey::Right; break;
-                case GLFW_KEY_ENTER:
-                case GLFW_KEY_KP_ENTER: mk = UiMenuKey::Enter; break;
-                case GLFW_KEY_ESCAPE: mk = UiMenuKey::Escape; break;
-                default: break;
-            }
-            if (mk != UiMenuKey::None) {
-                int uiOffX = 0, uiOffY = 0, uiW = 1, uiH = 1;
-                app->contextMenuUiBounds(uiOffX, uiOffY, uiW, uiH);
-                const UiMenu::ClickResult res = app->contextMenu.onKey(
-                        mk, uiW, uiH, app->currentDpiScale(), app->uiFontForWindow());
-                if (res.invokedActionId != 0) {
-                    app->executeContextMenuAction(static_cast<ExplorerContextAction>(res.invokedActionId));
-                } else if (res.closed) {
-                    app->closeContextMenu();
-                } else if (res.consumed) {
-                    app->uiDirty = true;
-                    app->needsRender = true;
-                }
-            }
-        }
-        return;
-    }
-
+    if (app->overlays.dispatchKey(*app, key, scancode, action, mods)) return;
     if (app->transferInProgress) return;
     app->activeViewMode().onKey(*app, key, scancode, action, mods);
 }
@@ -1187,83 +1081,10 @@ void onMouseButton(GLFWwindow* window, const int button, const int action, const
     auto* app = static_cast<ExplorerWindow*>(glfwGetWindowUserPointer(window));
     if (app == nullptr || window != app->activeWindow()) return;
 
-    if (app->modalActive) {
-        if (button != GLFW_MOUSE_BUTTON_LEFT) return;
-        double cx = 0.0, cy = 0.0;
-        glfwGetCursorPos(window, &cx, &cy);
-        const ModalHitId hit = hitTestModalDialog(
-                app->modalLayout, app->modalState, static_cast<float>(cx), static_cast<float>(cy));
-        if (action == GLFW_PRESS) {
-            if (hit == ModalHitId::InputBox && app->modalState.config.hasInput) {
-                const size_t pos = app->modalState.byteIndexForInputX(
-                        app->modalLayout, app->uiFontForWindow(), static_cast<float>(cx));
-                app->modalState.clearSelectionTo(pos);
-                app->modalState.draggingSelection = true;
-            } else if (hit == ModalHitId::CancelButton || hit == ModalHitId::ConfirmButton || hit == ModalHitId::Checkbox) {
-                app->modalState.pressed = hit;
-            }
-            app->uiDirty = true;
-            app->needsRender = true;
-        } else if (action == GLFW_RELEASE) {
-            app->modalState.draggingSelection = false;
-            const ModalHitId pressed = std::exchange(app->modalState.pressed, ModalHitId::None);
-            app->uiDirty = true;
-            app->needsRender = true;
-            if (pressed == hit) {
-                if (hit == ModalHitId::CancelButton) {
-                    if (app->modalState.config.isProgress) {
-                        app->modalState.progressCanceling = true;
-                    } else {
-                        app->modalState.accepted = false;
-                        app->modalState.finished = true;
-                    }
-                } else if (hit == ModalHitId::ConfirmButton) {
-                    app->tryConfirmActiveModal();
-                } else if (hit == ModalHitId::Checkbox) {
-                    app->modalState.toggleCheckbox();
-                }
-            }
-        }
-        return;
-    }
-
-    if (app->contextMenu.isOpen()) {
-        if (button == GLFW_MOUSE_BUTTON_RIGHT) {
-            // Let WM_CONTEXTMENU open a fresh menu at the new click location.
-            return;
-        }
-        double cx = 0.0, cy = 0.0;
-        glfwGetCursorPos(window, &cx, &cy);
-        int uiOffX = 0, uiOffY = 0, uiW = 1, uiH = 1;
-        app->contextMenuUiBounds(uiOffX, uiOffY, uiW, uiH);
-        const UiMenu::ClickResult res = app->contextMenu.onMouseButton(
-                static_cast<float>(cx - uiOffX),
-                static_cast<float>(cy - uiOffY),
-                button == GLFW_MOUSE_BUTTON_LEFT,
-                action == GLFW_PRESS,
-                uiW, uiH, app->currentDpiScale(), app->uiFontForWindow());
-        if (res.invokedActionId != 0) {
-            app->executeContextMenuAction(static_cast<ExplorerContextAction>(res.invokedActionId));
-        } else if (res.closed) {
-            app->closeContextMenu();
-        } else if (res.consumed) {
-            app->uiDirty = true;
-            app->needsRender = true;
-        }
-        return;
-    }
-
+    double cx = 0.0, cy = 0.0;
+    glfwGetCursorPos(window, &cx, &cy);
+    if (app->overlays.dispatchMouseButton(*app, button, action, mods, cx, cy)) return;
     if (app->transferInProgress) return;
-
-    if (button == GLFW_MOUSE_BUTTON_LEFT && action == GLFW_PRESS &&
-        app->hasActiveToast() && app->toastLayout.card.valid()) {
-        double cx = 0.0, cy = 0.0;
-        glfwGetCursorPos(window, &cx, &cy);
-        if (app->toastLayout.card.contains(static_cast<float>(cx), static_cast<float>(cy))) {
-            app->dismissToast();
-            return;
-        }
-    }
 
     if (!app->thumbnailMode) {
         if (button == GLFW_MOUSE_BUTTON_MIDDLE && action == GLFW_PRESS) {
@@ -1272,7 +1093,8 @@ void onMouseButton(GLFWwindow* window, const int button, const int action, const
         }
         if (button == GLFW_MOUSE_BUTTON_LEFT) {
             if (action == GLFW_PRESS && app->isImageZoomed()) {
-                glfwGetCursorPos(window, &app->panLastCursorX, &app->panLastCursorY);
+                app->panLastCursorX = cx;
+                app->panLastCursorY = cy;
                 app->panningImage = true;
             } else if (action == GLFW_RELEASE) {
                 app->panningImage = false;
@@ -1281,9 +1103,6 @@ void onMouseButton(GLFWwindow* window, const int button, const int action, const
         return;
     }
 
-    double cx = 0.0;
-    double cy = 0.0;
-    glfwGetCursorPos(window, &cx, &cy);
     const bool middleClick = (button == GLFW_MOUSE_BUTTON_MIDDLE);
 
     if ((button == GLFW_MOUSE_BUTTON_LEFT || button == GLFW_MOUSE_BUTTON_MIDDLE) && action == GLFW_RELEASE) {
@@ -1534,67 +1353,7 @@ void onCursorPos(GLFWwindow* window, const double xpos, const double ypos) {
     auto* app = static_cast<ExplorerWindow*>(glfwGetWindowUserPointer(window));
     if (app == nullptr || window != app->activeWindow()) return;
 
-    if (app->modalActive) {
-        if (app->modalState.draggingSelection && app->modalState.config.hasInput) {
-            if (glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) != GLFW_PRESS) {
-                app->modalState.draggingSelection = false;
-            } else {
-                app->modalState.caretPos = app->modalState.byteIndexForInputX(
-                        app->modalLayout, app->uiFontForWindow(), static_cast<float>(xpos));
-                app->modalState.resetBlink();
-                app->uiDirty = true;
-                app->needsRender = true;
-                return;
-            }
-        }
-        const ModalHitId hit = hitTestModalDialog(
-                app->modalLayout, app->modalState, static_cast<float>(xpos), static_cast<float>(ypos));
-        if (hit != app->modalState.hovered) {
-            app->modalState.hovered = hit;
-            app->uiDirty = true;
-            app->needsRender = true;
-        }
-        const platform::CursorShape shape =
-                (hit == ModalHitId::CancelButton || hit == ModalHitId::ConfirmButton || hit == ModalHitId::Checkbox)
-                        ? platform::CursorShape::Hand
-                        : platform::CursorShape::Arrow;
-        app->windowHost.setCursorShape(app->activeSlot, shape);
-        return;
-    }
-
-    if (app->contextMenu.isOpen()) {
-        int uiOffX = 0, uiOffY = 0, uiW = 1, uiH = 1;
-        app->contextMenuUiBounds(uiOffX, uiOffY, uiW, uiH);
-        if (app->contextMenu.onMouseMove(
-                    static_cast<float>(xpos - uiOffX),
-                    static_cast<float>(ypos - uiOffY),
-                    uiW, uiH, app->currentDpiScale(), app->uiFontForWindow())) {
-            app->uiDirty = true;
-            app->needsRender = true;
-        }
-        app->windowHost.setCursorShape(app->activeSlot, platform::CursorShape::Arrow);
-        return;
-    }
-
-    if (app->hasActiveToast() && app->toastLayout.card.valid()) {
-        const float mx = static_cast<float>(xpos);
-        const float my = static_cast<float>(ypos);
-        const bool overCard = app->toastLayout.card.contains(mx, my);
-        const bool overClose = app->toastLayout.closeBtn.contains(mx, my);
-        if (overCard != app->toastHovered || overClose != app->toastCloseHovered) {
-            app->toastHovered = overCard;
-            app->toastCloseHovered = overClose;
-            app->uiDirty = true;
-            app->needsRender = true;
-        }
-        if (overCard) {
-            app->windowHost.setCursorShape(app->activeSlot, platform::CursorShape::Hand);
-            return;
-        }
-    } else if (app->toastHovered || app->toastCloseHovered) {
-        app->toastHovered = false;
-        app->toastCloseHovered = false;
-    }
+    if (app->overlays.dispatchCursorPos(*app, xpos, ypos)) return;
 
     if (app->thumbnailMode) {
         if (app->searchDragSelecting) {
@@ -1810,14 +1569,11 @@ void onCursorPos(GLFWwindow* window, const double xpos, const double ypos) {
 
 void onScroll(GLFWwindow* window, const double xoffset, const double yoffset) {
     auto* app = static_cast<ExplorerWindow*>(glfwGetWindowUserPointer(window));
-    if (app == nullptr || app->modalActive || app->transferInProgress ||
+    if (app == nullptr || app->transferInProgress ||
         window != app->activeWindow() || yoffset == 0.0) {
         return;
     }
-    if (app->contextMenu.isOpen()) {
-        app->closeContextMenu();
-        return;
-    }
+    if (app->overlays.dispatchScroll(*app, xoffset, yoffset)) return;
     app->activeViewMode().onScroll(*app, xoffset, yoffset);
 }
 

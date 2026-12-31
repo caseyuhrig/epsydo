@@ -54,88 +54,6 @@ struct MoveProgressCallbacks {
     std::atomic<int>* subProgress0To1000 = nullptr;
 };
 
-enum class MenuAction {
-    None,
-    CopyFilename,
-    CopyPath,
-    CopyImage,
-    OpenFolder,
-    OpenInNewWindow,
-    OpenInNewTab,
-    Rename,
-    ImageInfo,
-    Delete,
-    CheckDuplicates,
-    ToggleFavorite,
-    PrevFavorite,
-    NextFavorite,
-    MoveFavorites,
-    FavoritesFilter,
-    Thumbnails,
-    ToggleMinimalMode,
-    ToggleFilenames,
-    ParentFolder,
-    SizeFit80,
-    SizeFullscreen,
-    SizeActual,
-    ResetZoom,
-    RotateCW,
-    RotateCCW,
-    FlipHorizontal,
-    FlipVertical,
-    BlackBackground,
-    ToggleHud,
-    AnimPlayPause,
-    SlideshowToggle,
-    SlideshowInterval2s,
-    SlideshowInterval4s,
-    SlideshowInterval6s,
-    SlideshowInterval10s,
-    SlideshowShuffle,
-    SortLastModified,
-    SortName,
-    SortAscending,
-    SortDescending,
-    Quit,
-};
-
-struct ContextMenuState {
-    bool hasItem = false;
-    size_t selectedCount = 0;  // More than 1 when the menu is for several items.
-    bool hasImage = false;
-    bool canCopyImage = false;
-    bool infoOpen = false;
-    bool isFavorite = false;
-    bool hasFolderFavorites = false;
-    bool favoritesFilterActive = false;
-    bool hasThumbItems = false;
-    bool hasFolderImages = false;
-    bool canCheckDuplicates = false;
-    bool thumbnailMode = false;
-    bool minimalMode = false;
-    bool showFilenames = true;
-    bool hasParentFolder = false;
-    bool blackBackgroundEnabled = false;
-    bool blackBackgroundChecked = false;
-    bool isZoomed = false;
-    bool canTransform = false;
-    bool hudPinned = false;
-    bool isAnimated = false;
-    bool animPaused = false;
-    bool slideshowActive = false;
-    int slideshowIntervalMs = 4000;
-    bool slideshowShuffle = false;
-    int activeSizeMode = 0;  // 0 = Fit80, 1 = Fullscreen, 2 = Actual
-    int activeSortMode = 0;  // 0 = LastModified, 1 = Name
-    bool sortAscending = false;
-};
-
-struct FolderContextMenuState {
-    bool canRename = false;
-    bool canDelete = false;
-    size_t selectedCount = 0;  // More than 1 when several items are selected.
-};
-
 enum class CursorShape {
     Arrow,
     Hand,
@@ -414,7 +332,6 @@ public:
     Rect monitorWorkAreaForSlot(int slotIndex) const;
     int doubleClickTimeMs() const;
 
-    void setContextMenuOpen(bool open);
     void setCursorShape(int activeSlot, CursorShape shape);
     void resetCursorIdle(int activeSlot, bool unhide = true);
     void updateCursorAutoHide(int activeSlot, bool allowHide);
@@ -432,8 +349,6 @@ public:
             const std::vector<const WindowHost*>& candidates,
             const WindowHost* excludeHost,
             int screenX, int screenY);
-    MenuAction showContextMenu(int activeSlot, int screenX, int screenY, const ContextMenuState& state);
-    MenuAction showFolderContextMenu(int activeSlot, int screenX, int screenY, const FolderContextMenuState& state);
 
     bool isMetadataWindowOpen() const;
     void openMetadataWindow(const Rect& monitorRect, const std::string& title, const std::string& text);

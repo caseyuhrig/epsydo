@@ -418,7 +418,6 @@ std::vector<uint8_t> renderFolderCollageRgba(const std::vector<MiniThumb>& thumb
 
 // Forward declarations for shared media extraction helpers used by both providers
 // and collectFolderMiniThumbs().
-std::vector<uint8_t> renderAudioFourierWaveformRgba(const media::AudioPcmData& pcm, int dim);
 
 struct ThumbRequestCtx {
     std::filesystem::path sourcePath;
@@ -654,7 +653,8 @@ std::vector<uint8_t> generateAudioWaveformRgba(
             audioPath, /*maxSeconds=*/3.0, /*targetSampleRate=*/16000, timeoutMs, isCancelled);
     if (cancelled() || pcm.samples.empty()) return {};
 
-    std::vector<uint8_t> waveRgba = renderAudioFourierWaveformRgba(pcm, ThumbGenerator::MAX_THUMB_DIM);
+    std::vector<uint8_t> waveRgba = audio_vis::renderFourierWaveformCardRgba(
+            pcm.samples.data(), pcm.samples.size(), pcm.sampleRate, pcm.channels, ThumbGenerator::MAX_THUMB_DIM);
     if (!waveRgba.empty() && !cancelled()) {
         writePngFileAtomic(
                 ThumbGenerator::cachePathFor(audioPath),
@@ -850,181 +850,6 @@ std::vector<MiniThumb> collectFolderMiniThumbs(
     }
 
     return out;
-}
-
-// Extracts constituent sine waves from 2 seconds of audio via FFT decomposition and renders
-// each extracted sine wave as a distinct, layered glowing curved line (1..16 discrete channels).
-std::vector<uint8_t> renderAudioFourierWaveformRgba(const media::AudioPcmData& pcm, const int dim) {
-    if (pcm.sampleRate <= 0 || pcm.channels <= 0 || pcm.samples.empty() || dim < 64) {
-        return {};
-    }
-
-    const int channels = std::clamp(pcm.channels, 1, audio_vis::kMaxChannels);
-    const size_t totalFrames = pcm.samples.size() / static_cast<size_t>(channels);
-    if (totalFrames < 64) return {};
-
-    // Pick a 2-second slice, skipping dead leading silence if the track is longer than 2 seconds.
-    const size_t targetWindowFrames = static_cast<size_t>(pcm.sampleRate) * 2u;
-    const size_t windowFrames = std::min(totalFrames, targetWindowFrames);
-    size_t startFrame = 0;
-    if (totalFrames > windowFrames) {
-        const size_t maxStart = totalFrames - windowFrames;
-        const size_t hop = std::max<size_t>(1u, static_cast<size_t>(pcm.sampleRate) / 4u);
-        for (size_t pos = 0; pos <= maxStart; pos += hop) {
-            const size_t end = std::min(totalFrames, pos + hop);
-            double sumSq = 0.0;
-            size_t count = 0;
-            for (size_t f = pos; f < end; f += 4u) {
-                for (int c = 0; c < channels; c++) {
-                    const float s = pcm.samples[f * static_cast<size_t>(channels) + static_cast<size_t>(c)];
-                    sumSq += static_cast<double>(s) * static_cast<double>(s);
-                    count++;
-                }
-            }
-            if (count > 0 && std::sqrt(sumSq / static_cast<double>(count)) > 0.012) {
-                startFrame = pos;
-                break;
-            }
-        }
-    }
-
-    constexpr size_t kFftSize = audio_vis::kFftSize;
-    constexpr size_t kHalfFft = audio_vis::kHalfFft;
-    constexpr size_t kNumSlices = audio_vis::kEnvSlices;
-
-    const auto bands = audio_vis::frequencyBandsForChannels(channels, /*liveProfile=*/false);
-    const size_t numBands = bands.size();
-    const float binHz = static_cast<float>(pcm.sampleRate) / static_cast<float>(kFftSize);
-
-    struct ExtractedSine {
-        int channel = 0;
-        size_t bandIdx = 0;
-        float freqHz = 220.0f;
-        float amplitude = 0.5f;
-        float phase = 0.0f;
-        std::vector<float> env;
-    };
-
-    audio_vis::AudioWaveformRenderer renderer(dim);
-    std::vector<ExtractedSine> sines;
-    sines.reserve(static_cast<size_t>(channels) * numBands);
-
-    std::vector<float> sliceBuf(kFftSize, 0.0f);
-    std::vector<float> sliceMag(kHalfFft, 0.0f);
-
-    for (int ch = 0; ch < channels; ch++) {
-        std::vector<float> avgMag(kHalfFft, 0.0f);
-        std::vector<float> bestSliceMag(kHalfFft, 0.0f);
-        std::vector<float> bestSlicePhase(kHalfFft, 0.0f);
-        std::vector<std::vector<float>> bandEnv(numBands, std::vector<float>(kNumSlices, 0.0f));
-
-        for (size_t s = 0; s < kNumSlices; s++) {
-            const double frac = (kNumSlices > 1)
-                    ? (static_cast<double>(s) / static_cast<double>(kNumSlices - 1))
-                    : 0.0;
-            const size_t center = startFrame + static_cast<size_t>(frac * static_cast<double>(windowFrames - 1));
-            const int64_t winStart = static_cast<int64_t>(center) - static_cast<int64_t>(kFftSize / 2);
-
-            for (size_t i = 0; i < kFftSize; i++) {
-                const int64_t idx = winStart + static_cast<int64_t>(i);
-                sliceBuf[i] = (idx >= 0 && static_cast<size_t>(idx) < totalFrames)
-                        ? pcm.samples[static_cast<size_t>(idx) * static_cast<size_t>(channels) + static_cast<size_t>(ch)]
-                        : 0.0f;
-            }
-
-            renderer.runWindowedFft(sliceBuf.data(), kFftSize);
-            const auto& re = renderer.fftRe();
-            const auto& im = renderer.fftIm();
-
-            const float invScale = 1.0f / static_cast<float>(kHalfFft);
-            for (size_t k = 1; k < kHalfFft; k++) {
-                const float m = std::hypot(re[k], im[k]) * invScale;
-                sliceMag[k] = m;
-                avgMag[k] += m;
-                if (m > bestSliceMag[k]) {
-                    bestSliceMag[k] = m;
-                    bestSlicePhase[k] = std::atan2(im[k], re[k]);
-                }
-            }
-
-            for (size_t b = 0; b < numBands; b++) {
-                const auto [k0, k1] = audio_vis::bandBinRange(bands[b], binHz, kHalfFft);
-                float peakM = 0.0f;
-                for (size_t k = k0; k <= k1; k++) {
-                    if (sliceMag[k] > peakM) peakM = sliceMag[k];
-                }
-                bandEnv[b][s] = std::log1p(peakM * 45.0f);
-            }
-        }
-
-        // Extract the dominant sine wave peak in each frequency band for this channel.
-        for (size_t b = 0; b < numBands; b++) {
-            const auto [k0, k1] = audio_vis::bandBinRange(bands[b], binHz, kHalfFft);
-            size_t peakBin = k0;
-            float peakVal = -1.0f;
-            for (size_t k = k0; k <= k1; k++) {
-                if (avgMag[k] > peakVal) {
-                    peakVal = avgMag[k];
-                    peakBin = k;
-                }
-            }
-
-            // Normalize this band's time envelope to [0..1] with gentle smoothing.
-            float envPeak = 0.05f;
-            for (float v : bandEnv[b]) envPeak = std::max(envPeak, v);
-            for (float& v : bandEnv[b]) v = std::clamp(v / envPeak, 0.0f, 1.0f);
-            std::vector<float> smoothEnv(kNumSlices);
-            smoothEnv[0] = 0.7f * bandEnv[b][0] + 0.3f * bandEnv[b][1];
-            for (size_t s = 1; s + 1 < kNumSlices; s++) {
-                smoothEnv[s] = 0.25f * bandEnv[b][s - 1] + 0.50f * bandEnv[b][s] + 0.25f * bandEnv[b][s + 1];
-            }
-            smoothEnv.back() = 0.3f * bandEnv[b][kNumSlices - 2] + 0.7f * bandEnv[b].back();
-
-            ExtractedSine sine;
-            sine.channel = ch;
-            sine.bandIdx = b;
-            sine.freqHz = std::max(30.0f, static_cast<float>(peakBin) * binHz);
-            sine.amplitude = std::log1p((peakVal / static_cast<float>(kNumSlices)) * 60.0f);
-            sine.phase = bestSlicePhase[peakBin];
-            sine.env = std::move(smoothEnv);
-            sines.push_back(std::move(sine));
-        }
-    }
-
-    // Normalize extracted sine amplitudes across all waves so the strongest tones stand tallest
-    // while fainter harmonics remain clearly visible.
-    float maxAmpVal = 0.05f;
-    for (const auto& s : sines) maxAmpVal = std::max(maxAmpVal, s.amplitude);
-    for (auto& s : sines) {
-        const float norm = std::clamp(s.amplitude / maxAmpVal, 0.0f, 1.0f);
-        s.amplitude = 0.22f + 0.78f * std::sqrt(norm);
-    }
-
-    renderer.beginFrame(dim);
-    const float densityScale = std::clamp(8.0f / static_cast<float>(std::max<size_t>(8u, sines.size())), 0.52f, 1.0f);
-    for (const ExtractedSine& s : sines) {
-        audio_vis::AudioWaveformRenderer::WaveDesc desc;
-        desc.channels = channels;
-        desc.channel = s.channel;
-        desc.bandIdx = s.bandIdx;
-        desc.numBands = numBands;
-        desc.freqHz = s.freqHz;
-        desc.phase = s.phase;
-        desc.constAmp = 0.52f * s.amplitude;
-        desc.envAmp = 0.48f * s.amplitude;
-        desc.env = s.env.data();
-        desc.envCount = s.env.size();
-        desc.intensity = (0.62f + 0.38f * s.amplitude) * (0.72f + 0.28f * densityScale);
-        desc.densityScale = densityScale;
-        desc.cyclesSlope = 11.5f;
-        desc.highFreqAtten = 0.22f;
-        desc.multiChBandOffsetScale = 0.007f;
-        renderer.drawWave(desc);
-    }
-
-    std::vector<uint8_t> rgba;
-    renderer.compositeToRgba(rgba);
-    return rgba;
 }
 
 // --- Polymorphic Thumbnail Provider Strategy Hierarchy ---

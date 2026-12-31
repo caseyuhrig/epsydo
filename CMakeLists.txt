@@ -145,6 +145,7 @@ if(WIN32)
     set(EPSYDO_PLATFORM_SOURCES
         src/platform/win32_system.cpp
         src/platform/win32_crash.cpp
+        src/platform/win32_pdf.cpp
         src/platform/win32_shell_thumbs.cpp
         src/platform/win32_shell_nav.cpp
         src/platform/win32_file_ops.cpp
@@ -179,12 +180,16 @@ add_executable(epsydo
     src/file_utils.cpp
     src/folder_index.cpp
     src/folder_watcher.cpp
+    src/hover_preview.cpp
     src/image_io.cpp
     src/image_prefetcher.cpp
+    src/image_view_helpers.cpp
     src/install.cpp
     src/item_selection.cpp
     src/logging.cpp
     src/media_art.cpp
+    src/media_art_compositor.cpp
+    src/media_art_providers.cpp
     src/media_decode.cpp
     src/metadata.cpp
     src/modal_dialog.cpp
@@ -195,6 +200,7 @@ add_executable(epsydo
     src/toast_overlay.cpp
     src/ui_font.cpp
     src/ui_menu.cpp
+    src/ui_overlay.cpp
     src/ui_text_input.cpp
     ${EPSYDO_PLATFORM_SOURCES}
     ${MATERIAL_INCLUDES}
@@ -270,6 +276,8 @@ add_executable(epsydo_tests EXCLUDE_FROM_ALL
     src/item_selection.cpp
     src/logging.cpp
     src/media_art.cpp
+    src/media_art_compositor.cpp
+    src/media_art_providers.cpp
     src/settings.cpp
     src/similar_images.cpp
     src/platform/win32_crash.cpp

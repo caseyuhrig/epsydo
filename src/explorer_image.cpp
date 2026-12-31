@@ -218,7 +218,7 @@ void ImageViewMode::onKey(ExplorerWindow& app, const int key, int, const int act
                 app.cancelTabDrag();
             } else if (app.windowHost.isMetadataWindowOpen()) {
                 app.closeMetadataWindow();
-            } else if (app.slideshowActive) {
+            } else if (app.slideshow.isActive()) {
                 app.stopSlideshow(true);
             } else if (app.launchedIntoExplorer) {
                 app.enqueueCommand(WindowCommandKind::ToggleThumbnailMode);
@@ -285,10 +285,10 @@ std::string ImageViewMode::buildPinnedHudText(ExplorerWindow& app) const {
     if (app.viewRotationQuad != 0) {
         label += "  " + std::to_string(app.viewRotationQuad * 90) + "\xC2\xB0";
     }
-    if (app.activeAnimation.has_value() && app.activeAnimation->isAnimated()) {
-        label += app.animPaused ? "  [Paused]" : "  [Anim]";
+    if (app.animPlayer.isAnimated()) {
+        label += app.animPlayer.isPaused() ? "  [Paused]" : "  [Anim]";
     }
-    if (app.slideshowActive) label += "  [Slideshow]";
+    if (app.slideshow.isActive()) label += "  [Slideshow]";
     return label;
 }
 
@@ -387,7 +387,14 @@ std::filesystem::path ExplorerWindow::activeFolderPath() const {
 
 void ExplorerWindow::updateWindowTitle(const std::filesystem::path& filePath) {
     std::string title = "epsydo";
-    if (!filePath.empty()) {
+    if (thumbnailMode) {
+        const std::filesystem::path folder = activeFolderPath();
+        const std::filesystem::path& titleTarget = !folder.empty() ? folder : filePath;
+        if (!titleTarget.empty()) {
+            const std::string name = folderDisplayName(titleTarget);
+            if (!name.empty()) title = name;
+        }
+    } else if (!filePath.empty()) {
         const std::string filename = utf8FromPath(resolveFullPathKeepLink(filePath).filename());
         if (!filename.empty()) title = filename;
     }
@@ -426,40 +433,16 @@ bool ExplorerWindow::selectFolderIndexByPath(const std::filesystem::path& path) 
 }
 
 void ExplorerWindow::stopSlideshow(const bool /*notify*/) {
-    if (!slideshowActive) return;
-    slideshowActive = false;
-    slideshowOrder.clear();
-    slideshowPos = 0;
+    slideshow.stop();
 }
 
 void ExplorerWindow::rebuildSlideshowOrder() {
-    slideshowOrder = folderIndex.allFiles();
-    slideshowPos = 0;
-    if (slideshowOrder.size() <= 1) return;
-    if (slideshowShuffle) {
-        std::random_device rd;
-        std::mt19937 rng(rd());
-        std::shuffle(slideshowOrder.begin(), slideshowOrder.end(), rng);
-        // Put current image first so the very next step advances cleanly to a new image.
-        for (size_t i = 0; i < slideshowOrder.size(); i++) {
-            if (pathsEqual(slideshowOrder[i], currentFilePath)) {
-                std::swap(slideshowOrder[0], slideshowOrder[i]);
-                break;
-            }
-        }
-    } else {
-        for (size_t i = 0; i < slideshowOrder.size(); i++) {
-            if (pathsEqual(slideshowOrder[i], currentFilePath)) {
-                slideshowPos = i;
-                break;
-            }
-        }
-    }
+    slideshow.rebuildOrder(folderIndex.allFiles(), currentFilePath);
 }
 
 void ExplorerWindow::toggleSlideshow() {
     if (showingEmptyMessage) return;
-    if (slideshowActive) {
+    if (slideshow.isActive()) {
         stopSlideshow(true);
         return;
     }
@@ -506,55 +489,38 @@ void ExplorerWindow::toggleSlideshow() {
         showToast("Slideshow Unavailable", "Need at least 2 images in this folder.", ModalTone::Warning);
         return;
     }
-    slideshowActive = true;
-    rebuildSlideshowOrder();
-    nextSlideshowTime = std::chrono::steady_clock::now() + std::chrono::milliseconds(slideshowIntervalMs);
-    const int secs = std::max(1, slideshowIntervalMs / 1000);
-    log("Slideshow: ON (" + std::to_string(secs) + "s" + (slideshowShuffle ? ", shuffle" : "") + ")");
+    slideshow.start(folderIndex.allFiles(), currentFilePath);
+    const int secs = std::max(1, slideshow.intervalMs() / 1000);
+    log("Slideshow: ON (" + std::to_string(secs) + "s" + (slideshow.isShuffled() ? ", shuffle" : "") + ")");
 }
 
 void ExplorerWindow::setSlideshowInterval(const int ms) {
-    slideshowIntervalMs = std::clamp(ms, 500, 60000);
-    if (slideshowActive) {
-        nextSlideshowTime = std::chrono::steady_clock::now() + std::chrono::milliseconds(slideshowIntervalMs);
-    }
-    const int savedInterval = slideshowIntervalMs;
+    slideshow.setIntervalMs(ms);
+    const int savedInterval = slideshow.intervalMs();
     updateFolderSettings([savedInterval](AppSettings& s) { s.slideshowIntervalMs = savedInterval; });
-    showToast("Slideshow Interval", std::to_string(slideshowIntervalMs / 1000) + " seconds per image", ModalTone::Info);
+    showToast("Slideshow Interval", std::to_string(savedInterval / 1000) + " seconds per image", ModalTone::Info);
 }
 
 void ExplorerWindow::toggleSlideshowShuffle() {
-    slideshowShuffle = !slideshowShuffle;
-    if (slideshowActive) {
+    const bool savedShuffle = slideshow.toggleShuffle();
+    if (slideshow.isActive()) {
         rebuildSlideshowOrder();
     }
-    const bool savedShuffle = slideshowShuffle;
     updateFolderSettings([savedShuffle](AppSettings& s) { s.slideshowShuffle = savedShuffle; });
-    showToast("Slideshow Shuffle", slideshowShuffle ? "Shuffle enabled" : "Shuffle disabled", ModalTone::Info);
+    showToast("Slideshow Shuffle", savedShuffle ? "Shuffle enabled" : "Shuffle disabled", ModalTone::Info);
 }
 
 void ExplorerWindow::advanceSlideshowIfDue() {
-    if (!slideshowActive || thumbnailMode || showingEmptyMessage || transferInProgress) return;
-    const auto now = std::chrono::steady_clock::now();
-    if (now < nextSlideshowTime) return;
-    nextSlideshowTime = now + std::chrono::milliseconds(slideshowIntervalMs);
+    if (!slideshow.isActive() || thumbnailMode || showingEmptyMessage || transferInProgress) return;
+    if (!slideshow.consumeDueTick()) return;
 
-    if (slideshowShuffle) {
-        if (slideshowOrder.size() <= 1) {
-            rebuildSlideshowOrder();
-            if (slideshowOrder.size() <= 1) {
-                stopSlideshow(false);
-                return;
-            }
-        }
-        for (size_t attempt = 0; attempt < slideshowOrder.size(); attempt++) {
-            slideshowPos++;
-            if (slideshowPos >= slideshowOrder.size()) {
-                rebuildSlideshowOrder();
-                slideshowPos = (slideshowOrder.size() > 1) ? 1 : 0;
-            }
-            const std::filesystem::path& nextFile = slideshowOrder[slideshowPos];
-            if (selectFolderIndexByPath(nextFile) && loadImage(nextFile, !fullscreen, false)) {
+    if (slideshow.isShuffled()) {
+        const auto allFiles = folderIndex.allFiles();
+        const size_t maxAttempts = std::max<size_t>(1, std::max(slideshow.orderSize(), allFiles.size()));
+        for (size_t attempt = 0; attempt < maxAttempts; attempt++) {
+            const auto nextFile = slideshow.nextShuffledPath(allFiles, currentFilePath);
+            if (!nextFile.has_value()) return;
+            if (selectFolderIndexByPath(*nextFile) && loadImage(*nextFile, !fullscreen, false)) {
                 return;
             }
         }
@@ -563,53 +529,23 @@ void ExplorerWindow::advanceSlideshowIfDue() {
     }
 }
 
-void ExplorerWindow::uploadAnimationFrame(const size_t frameIdx) {
-    if (!activeAnimation.has_value() || imageTexture == nullptr || engine == nullptr) return;
-    if (frameIdx >= activeAnimation->frames.size()) return;
-    const AnimationFrame& frame = activeAnimation->frames[frameIdx];
-    if (frame.rgba.empty()) return;
-
-    imageTexture->setImage(*engine, 0,
-            pixelBufferFromVector(std::vector<uint8_t>(frame.rgba),
-                    filament::Texture::Format::RGBA, filament::Texture::Type::UBYTE));
-    animFrameIndex = frameIdx;
-    needsRender = true;
-}
-
 void ExplorerWindow::advanceAnimationIfDue() {
-    if (thumbnailMode || showingEmptyMessage || animPaused || !activeAnimation.has_value() ||
-        !activeAnimation->isAnimated()) {
-        return;
+    if (thumbnailMode || showingEmptyMessage) return;
+    if (animPlayer.advanceIfDue(engine, imageTexture)) {
+        needsRender = true;
     }
-    const auto now = std::chrono::steady_clock::now();
-    if (now < nextAnimFrameTime) return;
-    const size_t nextIdx = (animFrameIndex + 1) % activeAnimation->frames.size();
-    uploadAnimationFrame(nextIdx);
-    const int delayMs = std::clamp(activeAnimation->frames[nextIdx].delayMs, 16, 10000);
-    nextAnimFrameTime = now + std::chrono::milliseconds(delayMs);
 }
 
 void ExplorerWindow::toggleAnimPause() {
-    if (thumbnailMode || showingEmptyMessage || !activeAnimation.has_value() || !activeAnimation->isAnimated()) {
-        return;
-    }
-    animPaused = !animPaused;
-    if (!animPaused) {
-        const int delayMs = std::clamp(activeAnimation->frames[animFrameIndex].delayMs, 16, 10000);
-        nextAnimFrameTime = std::chrono::steady_clock::now() + std::chrono::milliseconds(delayMs);
-    }
+    if (thumbnailMode || showingEmptyMessage) return;
+    animPlayer.togglePause();
 }
 
 void ExplorerWindow::stepAnimationFrame(const int delta) {
-    if (delta == 0 || thumbnailMode || showingEmptyMessage ||
-        !activeAnimation.has_value() || !activeAnimation->isAnimated()) {
-        return;
+    if (delta == 0 || thumbnailMode || showingEmptyMessage) return;
+    if (animPlayer.stepFrame(delta, engine, imageTexture)) {
+        needsRender = true;
     }
-    animPaused = true;
-    const auto count = static_cast<std::ptrdiff_t>(activeAnimation->frames.size());
-    std::ptrdiff_t next = (static_cast<std::ptrdiff_t>(animFrameIndex) + delta) % count;
-    if (next < 0) next += count;
-    uploadAnimationFrame(static_cast<size_t>(next));
 }
 
 void ExplorerWindow::activeImageViewportSize(const int fbWidth, const int fbHeight, int& vpLeft, int& vpTop, int& vpW, int& vpH) const {
@@ -870,123 +806,22 @@ void ExplorerWindow::flipImage(const bool horizontal) {
 }
 
 void ExplorerWindow::toggleHudPinned() {
-    hudPinned = !hudPinned;
-    const bool savedHud = hudPinned;
+    const bool savedHud = hudOverlay.togglePinned();
     updateFolderSettings([savedHud](AppSettings& s) { s.hudPinned = savedHud; });
     needsRender = true;
 }
 
 void ExplorerWindow::updateHudOverlay(const int vpW, const int vpH) {
-    if (hudMaterialInstance == nullptr || engine == nullptr || scene == nullptr || vpW <= 0 || vpH <= 0) {
-        return;
-    }
     std::string text;
     float opacity = 0.0f;
-
-    if (hudPinned) {
+    if (hudOverlay.isPinned()) {
         text = buildPinnedHudText();
         opacity = 1.0f;
     } else if (isSelectedThumbRendering()) {
         text = "Rendering thumbnail...";
         opacity = 0.92f;
     }
-
-    if (text.empty() || opacity <= 0.005f) {
-        hudMesh.hide(scene);
-        lastRenderedHudText.clear();
-        lastHudOpacity = -1.0f;
-        return;
-    }
-
-    if (text != lastRenderedHudText || vpW != lastHudVpW || vpH != lastHudVpH) {
-        const int pillH = 34;
-        const int estW = static_cast<int>(text.size()) * 9 + 36;
-        const int maxHi = std::min(760, std::max(80, vpW - 24));
-        const int pillW = std::clamp(estW, std::min(120, maxHi), maxHi);
-
-        filament::Texture* oldTex = nullptr;
-        if (hudTexture == nullptr || text != lastRenderedHudText || pillW != lastHudPillW) {
-            std::vector<uint8_t> rgba(static_cast<size_t>(pillW) * static_cast<size_t>(pillH) * 4u, 0);
-            const float radius = 10.0f;
-            for (int y = 0; y < pillH; y++) {
-                for (int x = 0; x < pillW; x++) {
-                    const float px = static_cast<float>(x) + 0.5f;
-                    const float py = static_cast<float>(y) + 0.5f;
-                    const float rx = std::max(0.0f, std::abs(px - static_cast<float>(pillW) * 0.5f) - (static_cast<float>(pillW) * 0.5f - radius));
-                    const float ry = std::max(0.0f, std::abs(py - static_cast<float>(pillH) * 0.5f) - (static_cast<float>(pillH) * 0.5f - radius));
-                    const float dist = std::sqrt(rx * rx + ry * ry) - radius;
-                    if (dist >= 0.75f) continue;
-                    const float cov = std::clamp(0.75f - dist, 0.0f, 1.0f);
-                    const bool isBorder = (dist > -1.35f);
-                    const size_t o = (static_cast<size_t>(y) * static_cast<size_t>(pillW) + static_cast<size_t>(x)) * 4u;
-                    rgba[o + 0] = isBorder ? 86 : 16;
-                    rgba[o + 1] = isBorder ? 92 : 18;
-                    rgba[o + 2] = isBorder ? 104 : 22;
-                    rgba[o + 3] = static_cast<uint8_t>(std::lround((isBorder ? 235.0f : 212.0f) * cov));
-                }
-            }
-            platform::drawCenteredTextOnRgba(
-                    rgba.data(), pillW, pillH,
-                    12, 0, pillW - 12, pillH,
-                    text, 15, false, 240, 244, 248, false);
-
-            oldTex = hudTexture;
-            hudTexture = filament::Texture::Builder()
-                    .width(static_cast<uint32_t>(pillW))
-                    .height(static_cast<uint32_t>(pillH))
-                    .levels(1)
-                    .sampler(filament::Texture::Sampler::SAMPLER_2D)
-                    .format(filament::Texture::InternalFormat::RGBA8)
-                    .build(*engine);
-            hudTexture->setImage(*engine, 0,
-                    pixelBufferFromVector(std::move(rgba),
-                            filament::Texture::Format::RGBA, filament::Texture::Type::UBYTE));
-
-            filament::TextureSampler sampler(
-                    filament::TextureSampler::MinFilter::LINEAR,
-                    filament::TextureSampler::MagFilter::LINEAR,
-                    filament::TextureSampler::WrapMode::CLAMP_TO_EDGE);
-            hudMaterialInstance->setParameter("overlay", hudTexture, sampler);
-            lastHudPillW = pillW;
-        }
-
-        const float marginBottom = 16.0f;
-        const float x0 = (static_cast<float>(vpW) - static_cast<float>(pillW)) * 0.5f;
-        const float x1 = x0 + static_cast<float>(pillW);
-        const float y1 = static_cast<float>(vpH) - marginBottom;
-        const float y0 = std::max(4.0f, y1 - static_cast<float>(pillH));
-
-        const float ndcX0 = (x0 / static_cast<float>(vpW)) * 2.0f - 1.0f;
-        const float ndcX1 = (x1 / static_cast<float>(vpW)) * 2.0f - 1.0f;
-        const float ndcY0 = 1.0f - (y0 / static_cast<float>(vpH)) * 2.0f;
-        const float ndcY1 = 1.0f - (y1 / static_cast<float>(vpH)) * 2.0f;
-
-        std::vector<QuadVertex> verts = {
-                {ndcX0, ndcY0, 0.0f, 0.0f, 0.0f},
-                {ndcX1, ndcY0, 0.0f, 1.0f, 0.0f},
-                {ndcX1, ndcY1, 0.0f, 1.0f, 1.0f},
-                {ndcX0, ndcY1, 0.0f, 0.0f, 1.0f},
-        };
-        std::vector<uint16_t> idxs = {0, 1, 2, 0, 2, 3};
-
-        hudMesh.upload(engine, scene, hudMaterialInstance,
-                std::move(verts), std::move(idxs),
-                configureQuadVertex,
-                /*priority=*/7, /*cull=*/false,
-                /*minVertexCapacity=*/4, /*minIndexCapacity=*/6);
-        if (oldTex != nullptr) {
-            engine->flushAndWait();
-            engine->destroy(oldTex);
-        }
-        lastRenderedHudText = text;
-        lastHudVpW = vpW;
-        lastHudVpH = vpH;
-    }
-
-    if (std::abs(opacity - lastHudOpacity) > 0.005f) {
-        hudMaterialInstance->setParameter("opacity", opacity);
-        lastHudOpacity = opacity;
-    }
+    hudOverlay.update(engine, scene, text, opacity, vpW, vpH);
 }
 
 void ExplorerWindow::applyExplorerRoundedCorners() {
@@ -1113,7 +948,7 @@ void ExplorerWindow::setSceneMode(const bool showThumbnails) {
     } else {
         thumbGridMesh.hide(scene);
         uiMesh.hide(scene);
-        if (hasActiveToast() || modalActive || contextMenu.isOpen()) {
+        if (overlays.anyVisible(*this)) {
             uiDirty = true;
         }
         if ((hasLoadedImage || showingEmptyMessage) && !quadInScene) {
@@ -1319,7 +1154,7 @@ bool ExplorerWindow::renderSlot(WindowSlot& slot, const bool waitForPresent, con
 
     if (fbWidth != slot.viewportWidth || fbHeight != slot.viewportHeight) {
         updateSlotLayout(slot, fbWidth, fbHeight);
-        if (!thumbnailMode && (modalActive || hasActiveToast() || contextMenu.isOpen() || uiMesh.visibleInScene)) {
+        if (!thumbnailMode && (overlays.anyVisible(*this) || uiMesh.visibleInScene)) {
             rebuildExplorerUiMesh(fbWidth, fbHeight);
         }
     } else {
@@ -1328,7 +1163,7 @@ bool ExplorerWindow::renderSlot(WindowSlot& slot, const bool waitForPresent, con
             if (thumbQueueDirty) scheduleVisibleThumbnails(fbWidth, fbHeight);
             if (thumbGridDirty) rebuildThumbGridMesh(fbWidth, fbHeight);
             if (uiDirty) rebuildExplorerUiMesh(fbWidth, fbHeight, /*alreadyPrepared=*/true);
-        } else if (!thumbnailMode && (modalActive || hasActiveToast() || contextMenu.isOpen() || uiMesh.visibleInScene) && uiDirty) {
+        } else if (!thumbnailMode && (overlays.anyVisible(*this) || uiMesh.visibleInScene) && uiDirty) {
             rebuildExplorerUiMesh(fbWidth, fbHeight);
         }
         if (starDirty) {
@@ -1390,7 +1225,7 @@ bool ExplorerWindow::swapToStandby(const WindowRect& targetRect, const std::opti
         windowHost.clearClipRegion(back.index, false);
     }
     updateSlotLayout(back, targetRect.width, targetRect.height);
-    if (!thumbnailMode && (toastActive || modalActive || contextMenu.isOpen())) {
+    if (!thumbnailMode && overlays.anyVisible(*this)) {
         uiDirty = true;
     }
     bool flushed = renderSlot(back, /*waitForPresent=*/true, /*revealIfFirst=*/false);
@@ -1455,13 +1290,7 @@ void ExplorerWindow::uploadDecodedImage(LoadedImage& decoded, const std::string&
     imageHeight = decoded.height;
     hasLoadedImage = true;
     resetImageTransform();
-    activeAnimation = std::move(decoded.animation);
-    animFrameIndex = 0;
-    animPaused = false;
-    if (activeAnimation.has_value() && activeAnimation->isAnimated()) {
-        const int delayMs = std::clamp(activeAnimation->frames[0].delayMs, 16, 10000);
-        nextAnimFrameTime = std::chrono::steady_clock::now() + std::chrono::milliseconds(delayMs);
-    }
+    animPlayer.setAnimation(std::move(decoded.animation));
     setSceneMode(false);
 
     bool flushed = false;
@@ -1513,8 +1342,8 @@ void ExplorerWindow::uploadDecodedImage(LoadedImage& decoded, const std::string&
     }
 
     std::string loadMsg = "Loaded image: " + label + " (" + std::to_string(imageWidth) + "x" + std::to_string(imageHeight);
-    if (activeAnimation.has_value() && activeAnimation->isAnimated()) {
-        loadMsg += ", animated " + std::to_string(activeAnimation->frames.size()) + " frames";
+    if (animPlayer.isAnimated()) {
+        loadMsg += ", animated " + std::to_string(animPlayer.frameCount()) + " frames";
     }
     loadMsg += ")";
     log(loadMsg);
@@ -1809,12 +1638,8 @@ void ExplorerWindow::showEmptyFolderMessage() {
     showingEmptyMessage = true;
     thumbnailMode = false;
     fullscreen = false;
-    slideshowActive = false;
-    slideshowOrder.clear();
-    slideshowPos = 0;
-    activeAnimation.reset();
-    animFrameIndex = 0;
-    animPaused = false;
+    slideshow.stop();
+    animPlayer.clear();
     currentFilePath.clear();
     thumbFiles.clear();
     thumbFilenamesUtf8.clear();
@@ -1959,7 +1784,7 @@ void ExplorerWindow::destroy() {
         activeProgressTask.reset();
     }
     transferInProgress = false;
-    contextMenu.close();
+    overlays.contextMenu.close();
     modalActive = false;
     modalValidator = nullptr;
     modalOnComplete = nullptr;
@@ -1988,15 +1813,7 @@ void ExplorerWindow::destroy() {
         boundUiFontDpiKey = 0;
         boundUiFontTexture = nullptr;
         boundUiFontGen = 0;
-        hudMesh.destroy(engine, scene);
-        if (hudTexture != nullptr) {
-            engine->destroy(hudTexture);
-            hudTexture = nullptr;
-        }
-        if (hudMaterialInstance != nullptr) {
-            engine->destroy(hudMaterialInstance);
-            hudMaterialInstance = nullptr;
-        }
+        hudOverlay.destroy(engine, scene);
         starMesh.destroy(engine, scene);
         if (starMaterialInstance != nullptr) {
             engine->destroy(starMaterialInstance);
