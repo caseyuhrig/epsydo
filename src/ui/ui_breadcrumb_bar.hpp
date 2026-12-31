@@ -1,6 +1,8 @@
 #pragma once
 
+#include "ui/layout_manager.hpp"
 #include "ui/theme.hpp"
+#include "ui/ui_control.hpp"
 #include "ui/ui_font.hpp"
 #include "ui/ui_primitives.hpp"
 
@@ -50,22 +52,30 @@ private:
     std::vector<Segment> segments_;
 };
 
-std::vector<UiRect> computeUiBreadcrumbRects(
-        const UiRect& pillRect,
-        float dpiScale,
-        const IUiBreadcrumbModel& model,
-        UiFontAtlas& font);
+class UiBreadcrumbBar;
 
-int hitTestUiBreadcrumbs(
-        const std::vector<UiRect>& segmentRects,
-        float px, float py);
+class BreadcrumbBarLayout final : public ExplicitLayout {
+public:
+    explicit BreadcrumbBarLayout(UiBreadcrumbBar& bar) : bar_(bar) {}
 
-void drawUiBreadcrumbBar(
-        UiMeshBuilder& mb,
-        UiFontAtlas& font,
-        const Theme& theme,
-        float dpiScale,
-        const UiRect& pillRect,
-        const IUiBreadcrumbModel& model,
-        const std::vector<UiRect>& segmentRects,
-        int hoveredSegmentIndex);
+protected:
+    void computeExplicit(const LayoutContext& ctx) override;
+
+private:
+    UiBreadcrumbBar& bar_;
+};
+
+class UiBreadcrumbBar : public UiControl {
+public:
+    UiBreadcrumbBar();
+    ~UiBreadcrumbBar() override = default;
+
+    const IUiBreadcrumbModel* model = nullptr;
+    int hoveredSegmentIndex = -1;
+    std::vector<UiRect> segmentRects;
+
+    int hitTestSegment(float px, float py) const;
+
+protected:
+    void renderSelf(UiMeshBuilder& mb, const UiRenderContext& ctx) override;
+};

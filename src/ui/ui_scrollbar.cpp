@@ -3,7 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
-#include <utility>
+#include <memory>
 
 void ScrollbarLayout::computeExplicit(const LayoutContext& ctx) {
     scrollbar_.clear();
@@ -38,8 +38,9 @@ void ScrollbarLayout::computeExplicit(const LayoutContext& ctx) {
     scrollbar_.thumb = {x0, ty0, x1, ty0 + thumbH};
 }
 
-UiScrollbar::UiScrollbar()
-        : layoutManager_(std::make_unique<ScrollbarLayout>(*this)) {}
+UiScrollbar::UiScrollbar() {
+    setLayoutManager(std::make_unique<ScrollbarLayout>(*this));
+}
 
 void UiScrollbar::clear() {
     up = {};
@@ -48,24 +49,11 @@ void UiScrollbar::clear() {
     thumb = {};
 }
 
-void UiScrollbar::setLayoutManager(std::unique_ptr<LayoutManager> lm) {
-    layoutManager_ = std::move(lm);
-    if (layoutManager_ != nullptr) {
-        layoutManager_->invalidate();
-    }
-}
-
 void UiScrollbar::setScrollMetrics(
         const double curScrollY, const double curMaxScrollY, const double curViewportH) {
     scrollY = curScrollY;
     maxScrollY = curMaxScrollY;
     viewportH = curViewportH;
-}
-
-void UiScrollbar::layout(const LayoutContext& ctx) {
-    if (layoutManager_ != nullptr) {
-        layoutManager_->layout(ctx);
-    }
 }
 
 void UiScrollbar::compute(
@@ -78,11 +66,16 @@ void UiScrollbar::compute(
     layout(ctx);
 }
 
-UiScrollbarPart UiScrollbar::hitTest(const float px, const float py) const {
+UiScrollbarPart UiScrollbar::hitTestPart(const float px, const float py) const {
+    if (!visible()) return UiScrollbarPart::None;
     if (up.valid() && up.contains(px, py)) return UiScrollbarPart::Up;
     if (down.valid() && down.contains(px, py)) return UiScrollbarPart::Down;
     if (track.valid() && track.contains(px, py)) return UiScrollbarPart::Track;
     return UiScrollbarPart::None;
+}
+
+UiControl* UiScrollbar::hitTest(const float px, const float py) {
+    return (hitTestPart(px, py) != UiScrollbarPart::None) ? this : nullptr;
 }
 
 double UiScrollbar::scrollForThumbTop(const float desiredThumbY0, const double curMaxScrollY) const {
@@ -107,9 +100,9 @@ bool UiScrollbar::beginDrag(
 
 void UiScrollbar::draw(
         UiMeshBuilder& mb, UiFontAtlas& font, const Theme& theme,
-        const float dpiScale, const bool dragging, const UiScrollbarPart hoveredPart) const {
+        const float dpiScale, const bool isDragging, const UiScrollbarPart hovPart) const {
     if (!valid()) return;
-    const bool hot = dragging || hoveredPart != UiScrollbarPart::None;
+    const bool hot = isDragging || hovPart != UiScrollbarPart::None;
     const ThemeColor sbCol = hot ? theme.scrollbarThumbHover : theme.scrollbarThumb;
     const float pillW = hot ? dip(5.0f, dpiScale) : dip(3.0f, dpiScale);
     const float cx = (thumb.x0 + thumb.x1) * 0.5f;
@@ -120,8 +113,12 @@ void UiScrollbar::draw(
     const float upCy = (up.y0 + up.y1) * 0.5f;
     const float dnCx = (down.x0 + down.x1) * 0.5f;
     const float dnCy = (down.y0 + down.y1) * 0.5f;
-    const ThemeColor upCol = (hoveredPart == UiScrollbarPart::Up) ? theme.textPrimary : sbCol;
-    const ThemeColor dnCol = (hoveredPart == UiScrollbarPart::Down) ? theme.textPrimary : sbCol;
+    const ThemeColor upCol = (hovPart == UiScrollbarPart::Up) ? theme.textPrimary : sbCol;
+    const ThemeColor dnCol = (hovPart == UiScrollbarPart::Down) ? theme.textPrimary : sbCol;
     drawUiIcon(mb, font, UiIcon::ScrollUp, dip(7.5f, dpiScale), upCx, upCy, upCol, dpiScale);
     drawUiIcon(mb, font, UiIcon::ScrollDown, dip(7.5f, dpiScale), dnCx, dnCy, dnCol, dpiScale);
+}
+
+void UiScrollbar::renderSelf(UiMeshBuilder& mb, const UiRenderContext& ctx) {
+    draw(mb, ctx.font, ctx.theme, ctx.dpiScale, dragging, hoveredPart);
 }

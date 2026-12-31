@@ -144,7 +144,7 @@ bool tryFindDockTarget(
                 dragging.tearOffLeftSourceTabBar = true;
             } else {
                 const float dpi = std::max(1.0f, src->explorerRegions.dpiScale);
-                const UiRect& tb = src->explorerRegions.titleBar;
+                const UiRect& tb = src->controls.tabBar.bounds();
                 const bool stillNearSrcBar = tb.valid() &&
                         sx >= tb.x0 - std::round(14.0f * dpi) &&
                         sx <= tb.x1 + std::round(14.0f * dpi) &&
@@ -164,7 +164,7 @@ bool tryFindDockTarget(
     for (const auto& wp : dragging.shared->windows) {
         if (!wp || wp.get() == &dragging || wp->closeRequested || !wp->shown) continue;
         if (!wp->thumbnailMode || !wp->explorerChromeVisible || wp->modals.isActive()) continue;
-        if (!wp->explorerRegions.titleBar.valid()) continue;
+        if (!wp->controls.tabBar.bounds().valid()) continue;
         candApps.push_back(wp.get());
         candHosts.push_back(&wp->windowHost);
     }
@@ -184,9 +184,9 @@ bool tryFindDockTarget(
         return false;
     }
     const float dpi = std::max(1.0f, target->explorerRegions.dpiScale);
-    const UiRect& tb = target->explorerRegions.titleBar;
-    const float rightLimit = target->explorerRegions.btnMinimize.valid()
-            ? target->explorerRegions.btnMinimize.x0
+    const UiRect& tb = target->controls.tabBar.bounds();
+    const float rightLimit = target->controls.tabBar.btnMinimize.valid()
+            ? target->controls.tabBar.btnMinimize.x0
             : tb.x1;
     const bool inTabDropBox =
             tx >= tb.x0 && tx <= rightLimit &&
@@ -211,8 +211,9 @@ void dockWindowIntoTarget(SharedRuntime& shared, PendingDock&& req) {
 
     // Find the exact tab insertion index based on the cursor's X position in the target tab bar.
     size_t insertIdx = target->explorerTabs.size();
-    for (size_t i = 0; i < target->explorerRegions.tabRects.size() && i < target->explorerTabs.size(); i++) {
-        const UiRect& tr = target->explorerRegions.tabRects[i];
+    const auto& targetTabRects = target->controls.tabBar.tabRects;
+    for (size_t i = 0; i < targetTabRects.size() && i < target->explorerTabs.size(); i++) {
+        const UiRect& tr = targetTabRects[i];
         if (static_cast<float>(req.targetClientX) < (tr.x0 + tr.x1) * 0.5f) {
             insertIdx = i;
             break;
@@ -322,8 +323,8 @@ void dockWindowIntoTarget(SharedRuntime& shared, PendingDock&& req) {
     // If the user is still holding the mouse button down, seamlessly continue dragging the tab
     // inside the target tab bar so they can slide it left/right or pull it right back out!
     if (req.continueDragging && platform::isPrimaryMouseButtonDown() &&
-        insertIdx < target->explorerRegions.tabRects.size()) {
-        const UiRect& tabR = target->explorerRegions.tabRects[insertIdx];
+        insertIdx < target->controls.tabBar.tabRects.size()) {
+        const UiRect& tabR = target->controls.tabBar.tabRects[insertIdx];
         int anchorX = req.targetClientX;
         int anchorY = req.targetClientY;
         int screenX = 0, screenY = 0;

@@ -2,31 +2,30 @@
 
 #include <algorithm>
 #include <cmath>
+#include <memory>
 
-UiToolbarLayout computeUiToolbarLayout(
-        const UiRect& barRect,
-        const float dpiScale,
-        UiFontAtlas& font,
-        const std::vector<UiToolbarButtonSpec>& specs) {
-    UiToolbarLayout l;
-    if (!barRect.valid()) return l;
+void ToolbarLayout::computeExplicit(const LayoutContext& ctx) {
+    toolbar_.buttons.clear();
+    toolbar_.separatorsX.clear();
+    if (!ctx.bounds.valid() || ctx.font == nullptr) return;
 
-    const float s = dpiScale;
+    const UiRect& barRect = ctx.bounds;
+    const float s = ctx.dpiScale;
     const float btnH = dip(28.0f, s);
     const float cy = (barRect.y0 + barRect.y1) * 0.5f;
     const float padX = dip(10.0f, s);
     const float gap = dip(4.0f, s);
-    const float iconPad = font.hasIconFont() ? dip(18.0f, s) : 0.0f;
+    const float iconPad = ctx.font->hasIconFont() ? dip(18.0f, s) : 0.0f;
     const float chevPad = dip(15.0f, s);
 
     auto measureBtnWidth = [&](const UiToolbarButtonSpec& sp) -> float {
-        const float textW = font.measureText(sp.label, UiFontSize::Regular).width;
+        const float textW = ctx.font->measureText(sp.label, UiFontSize::Regular).width;
         return dip(18.0f, s) + (sp.icon != UiIcon::None ? iconPad : 0.0f) + textW + (sp.hasChevron ? chevPad : 0.0f);
     };
 
     float rightReserve = padX;
     bool hasRightButtons = false;
-    for (const auto& sp : specs) {
+    for (const auto& sp : toolbar_.specs) {
         if (!sp.isSeparator && sp.alignRight) {
             rightReserve += measureBtnWidth(sp) + gap;
             hasRightButtons = true;
@@ -37,18 +36,18 @@ UiToolbarLayout computeUiToolbarLayout(
             : (barRect.x1 - padX);
 
     float cx = barRect.x0 + padX;
-    for (const auto& sp : specs) {
+    for (const auto& sp : toolbar_.specs) {
         if (sp.alignRight) continue;
         if (sp.isSeparator) {
             if (cx + dip(12.0f, s) > leftMaxX) continue;
             cx += dip(3.0f, s);
-            l.separatorsX.push_back(std::round(cx));
+            toolbar_.separatorsX.push_back(std::round(cx));
             cx += dip(7.0f, s);
             continue;
         }
         const float w = measureBtnWidth(sp);
         if (cx + w > leftMaxX) continue;
-        l.buttons.push_back({
+        toolbar_.buttons.push_back({
             sp.actionId, sp.label, sp.icon,
             {cx, cy - btnH * 0.5f, cx + w, cy + btnH * 0.5f},
             sp.active, sp.enabled, sp.hasChevron
@@ -57,69 +56,74 @@ UiToolbarLayout computeUiToolbarLayout(
     }
 
     float rx = barRect.x1 - padX;
-    for (auto it = specs.rbegin(); it != specs.rend(); ++it) {
+    for (auto it = toolbar_.specs.rbegin(); it != toolbar_.specs.rend(); ++it) {
         const auto& sp = *it;
         if (sp.isSeparator || !sp.alignRight) continue;
         const float w = measureBtnWidth(sp);
         if (rx - w <= cx) break;
-        l.buttons.push_back({
+        toolbar_.buttons.push_back({
             sp.actionId, sp.label, sp.icon,
             {rx - w, cy - btnH * 0.5f, rx, cy + btnH * 0.5f},
             sp.active, sp.enabled, sp.hasChevron
         });
         rx -= w + gap;
     }
-
-    return l;
 }
 
-int hitTestUiToolbar(const UiToolbarLayout& layout, const float px, const float py) {
-    for (size_t i = 0; i < layout.buttons.size(); i++) {
-        if (layout.buttons[i].enabled && layout.buttons[i].rect.contains(px, py)) {
+UiToolbar::UiToolbar() {
+    setSizeHint({0.0f, 40.0f});
+    setLayoutManager(std::make_unique<ToolbarLayout>(*this));
+}
+
+int UiToolbar::hitTestButton(const float px, const float py) const {
+    if (!visible() || !bounds().valid()) return -1;
+    for (size_t i = 0; i < buttons.size(); i++) {
+        if (buttons[i].enabled && buttons[i].rect.contains(px, py)) {
             return static_cast<int>(i);
         }
     }
     return -1;
 }
 
-void drawUiToolbar(
-        UiMeshBuilder& mb,
-        UiFontAtlas& font,
-        const Theme& theme,
-        const float dpiScale,
-        const UiRect& barRect,
-        const UiToolbarLayout& layout,
-        const int hoveredButtonIndex) {
-    if (!barRect.valid()) return;
-    const float s = dpiScale;
+UiRect UiToolbar::buttonRectForAction(const int actionId) const {
+    for (const auto& btn : buttons) {
+        if (btn.actionId == actionId) return btn.rect;
+    }
+    return {};
+}
 
-    for (const float sx : layout.separatorsX) {
-        mb.rect(sx, barRect.y0 + dip(10.0f, s), sx + 1.0f, barRect.y1 - dip(10.0f, s), theme.separator);
+void UiToolbar::renderSelf(UiMeshBuilder& mb, const UiRenderContext& ctx) {
+    const UiRect& barRect = bounds();
+    if (!barRect.valid()) return;
+    const float s = ctx.dpiScale;
+
+    for (const float sx : separatorsX) {
+        mb.rect(sx, barRect.y0 + dip(10.0f, s), sx + 1.0f, barRect.y1 - dip(10.0f, s), ctx.theme.separator);
     }
 
-    for (size_t i = 0; i < layout.buttons.size(); i++) {
-        const auto& btn = layout.buttons[i];
-        const bool hov = btn.enabled && hoveredButtonIndex == static_cast<int>(i);
+    for (size_t i = 0; i < buttons.size(); i++) {
+        const auto& btn = buttons[i];
+        const bool hov = btn.enabled && hoveredIndex == static_cast<int>(i);
         if (btn.active) {
-            mb.rect(btn.rect, theme.itemSelected, dip(4.0f, s));
+            mb.rect(btn.rect, ctx.theme.itemSelected, dip(4.0f, s));
         } else if (hov) {
-            mb.rect(btn.rect, theme.itemHover, dip(4.0f, s));
+            mb.rect(btn.rect, ctx.theme.itemHover, dip(4.0f, s));
         }
-        const ThemeColor tc = !btn.enabled ? theme.textDisabled : theme.textPrimary;
-        const ThemeColor ic = !btn.enabled ? theme.textDisabled
-                : (btn.active ? theme.accent : theme.iconDefault);
+        const ThemeColor tc = !btn.enabled ? ctx.theme.textDisabled : ctx.theme.textPrimary;
+        const ThemeColor ic = !btn.enabled ? ctx.theme.textDisabled
+                : (btn.active ? ctx.theme.accent : ctx.theme.iconDefault);
         float tx = btn.rect.x0 + dip(9.0f, s);
         const float btnCy = (btn.rect.y0 + btn.rect.y1) * 0.5f;
-        if (btn.icon != UiIcon::None && font.hasIconFont()) {
-            drawUiIcon(mb, font, btn.icon, dip(13.5f, s), tx + dip(6.0f, s), btnCy, ic, s);
+        if (btn.icon != UiIcon::None && ctx.font.hasIconFont()) {
+            drawUiIcon(mb, ctx.font, btn.icon, dip(13.5f, s), tx + dip(6.0f, s), btnCy, ic, s);
             tx += dip(18.0f, s);
         }
-        mb.text(font, btn.label, UiFontSize::Regular,
+        mb.text(ctx.font, btn.label, UiFontSize::Regular,
                 tx, btn.rect.y0, btn.rect.height(), true, tc, &btn.rect);
         if (btn.hasChevron) {
             const float chevCx = btn.rect.x1 - dip(10.0f, s);
-            drawUiIcon(mb, font, UiIcon::ChevronDown, dip(8.5f, s), chevCx, btnCy + dip(0.5f, s),
-                    btn.enabled ? theme.iconMuted : theme.textDisabled, s);
+            drawUiIcon(mb, ctx.font, UiIcon::ChevronDown, dip(8.5f, s), chevCx, btnCy + dip(0.5f, s),
+                    btn.enabled ? ctx.theme.iconMuted : ctx.theme.textDisabled, s);
         }
     }
 }

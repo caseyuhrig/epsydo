@@ -1,6 +1,8 @@
 #pragma once
 
+#include "ui/layout_manager.hpp"
 #include "ui/theme.hpp"
+#include "ui/ui_control.hpp"
 #include "ui/ui_font.hpp"
 #include "ui/ui_icons.hpp"
 #include "ui/ui_primitives.hpp"
@@ -31,27 +33,35 @@ struct UiToolbarButton {
     bool hasChevron = false;
 };
 
-struct UiToolbarLayout {
-    std::vector<UiToolbarButton> buttons;
-    std::vector<float> separatorsX;
+class UiToolbar;
+
+class ToolbarLayout final : public ExplicitLayout {
+public:
+    explicit ToolbarLayout(UiToolbar& toolbar) : toolbar_(toolbar) {}
+
+protected:
+    void computeExplicit(const LayoutContext& ctx) override;
+
+private:
+    UiToolbar& toolbar_;
 };
 
-UiToolbarLayout computeUiToolbarLayout(
-        const UiRect& barRect,
-        float dpiScale,
-        UiFontAtlas& font,
-        const std::vector<UiToolbarButtonSpec>& specs);
+class UiToolbar : public UiControl {
+public:
+    UiToolbar();
+    ~UiToolbar() override = default;
 
-int hitTestUiToolbar(const UiToolbarLayout& layout, float px, float py);
+    std::vector<UiToolbarButtonSpec> specs;
+    std::vector<UiToolbarButton> buttons;
+    std::vector<float> separatorsX;
+    int hoveredIndex = -1;
 
-void drawUiToolbar(
-        UiMeshBuilder& mb,
-        UiFontAtlas& font,
-        const Theme& theme,
-        float dpiScale,
-        const UiRect& barRect,
-        const UiToolbarLayout& layout,
-        int hoveredButtonIndex);
+    int hitTestButton(float px, float py) const;
+    UiRect buttonRectForAction(int actionId) const;
+
+protected:
+    void renderSelf(UiMeshBuilder& mb, const UiRenderContext& ctx) override;
+};
 
 void drawUiIconButton(
         UiMeshBuilder& mb,

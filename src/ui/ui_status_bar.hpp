@@ -1,27 +1,50 @@
 #pragma once
 
+#include "ui/layout_manager.hpp"
 #include "ui/theme.hpp"
+#include "ui/ui_control.hpp"
 #include "ui/ui_font.hpp"
 #include "ui/ui_primitives.hpp"
 
 #include <string>
 
-// Generic bottom status bar control (left/right status text + optional trailing "-" / "+" zoom controls).
-struct UiStatusBarLayout {
-    UiRect minusBtn;
-    UiRect plusBtn;
+enum class UiStatusBarPart {
+    None,
+    Minus,
+    Plus,
 };
 
-UiStatusBarLayout computeUiStatusBarLayout(const UiRect& statusBar, float dpiScale);
+class UiStatusBar;
 
-void drawUiStatusBar(
-        UiMeshBuilder& mb,
-        UiFontAtlas& font,
-        const Theme& theme,
-        float dpiScale,
-        const UiRect& statusBar,
-        const UiStatusBarLayout& layout,
-        const std::string& leftText,
-        const std::string& rightText,
-        bool minusHovered,
-        bool plusHovered);
+class StatusBarLayout final : public ExplicitLayout {
+public:
+    explicit StatusBarLayout(UiStatusBar& statusBar) : statusBar_(statusBar) {}
+
+protected:
+    void computeExplicit(const LayoutContext& ctx) override;
+
+private:
+    UiStatusBar& statusBar_;
+};
+
+// Generic bottom status bar control (left/right status text + optional trailing "-" / "+" zoom buttons).
+class UiStatusBar : public UiControl {
+public:
+    UiStatusBar();
+    ~UiStatusBar() override = default;
+
+    std::string leftText;
+    std::string rightText;
+    bool showZoomButtons = true;
+    bool minusHovered = false;
+    bool plusHovered = false;
+
+    // Computed button rects.
+    UiRect minusBtn;
+    UiRect plusBtn;
+
+    UiStatusBarPart hitTestPart(float px, float py) const;
+
+protected:
+    void renderSelf(UiMeshBuilder& mb, const UiRenderContext& ctx) override;
+};

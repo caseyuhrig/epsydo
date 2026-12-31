@@ -20,7 +20,7 @@ namespace {
 
 size_t searchByteIndexForX(ExplorerWindow& app, const float clientX) {
     const float s = std::max(1.0f, app.explorerRegions.dpiScale);
-    const UiRect& pill = app.explorerRegions.searchPill;
+    const UiRect& pill = app.controls.searchBox.bounds();
     if (!pill.valid()) return app.filters.searchInput.text.size();
     const float textX = pill.x0 + dip(EXPLORER_SEARCH_PAD_LEFT_DIP, s);
     const float textRight = pill.x1 - dip(EXPLORER_SEARCH_PAD_RIGHT_DIP, s);
@@ -216,15 +216,16 @@ void onMouseButton(GLFWwindow* window, const int button, const int action, const
         return;
     }
     if (uiHit.action == ExplorerActionId::NavScrollbar && !middleClick) {
+        UiTreeView& navTree = *app->controls.navTree;
         if (uiHit.scrollbarPart == UiScrollbarPart::Up || uiHit.scrollbarPart == UiScrollbarPart::Down) {
-            const float step = std::max(28.0f, app->explorerRegions.navRowHeight * 3.0f);
+            const float step = std::max(28.0f, navTree.rowHeight * 3.0f);
             const float delta = (uiHit.scrollbarPart == UiScrollbarPart::Up) ? -step : step;
-            app->navScrollY = std::clamp(app->navScrollY + delta, 0.0f, app->explorerRegions.navMaxScrollY);
+            app->navScrollY = std::clamp(app->navScrollY + delta, 0.0f, navTree.maxScrollY);
         } else {
             app->navScrollbarDragging = true;
             double jumpScrollY = 0.0;
-            if (app->navScrollbar.beginDrag(
-                        static_cast<float>(cy), app->explorerRegions.navMaxScrollY,
+            if (navTree.scrollbar.beginDrag(
+                        static_cast<float>(cy), navTree.maxScrollY,
                         app->navScrollbarDragOffsetY, jumpScrollY)) {
                 app->navScrollY = static_cast<float>(jumpScrollY);
             }
@@ -243,7 +244,7 @@ void onMouseButton(GLFWwindow* window, const int button, const int action, const
         } else {
             app->gridScrollbarDragging = true;
             double jumpScrollY = 0.0;
-            if (app->gridScrollbar.beginDrag(
+            if (app->controls.gridScrollbar.beginDrag(
                         static_cast<float>(cy), app->explorerState.gridMaxScrollY,
                         app->gridScrollbarDragOffsetY, jumpScrollY)) {
                 app->thumbScrollY = jumpScrollY;
@@ -266,9 +267,9 @@ void onMouseButton(GLFWwindow* window, const int button, const int action, const
             app->tabDragStartY = static_cast<float>(cy);
             app->tabDragOffsetX = 0.0f;
             app->tabDragDetachThresholdDip = 10.0f;
-            if (app->tabDragIndex < app->explorerRegions.tabRects.size()) {
+            if (app->tabDragIndex < app->controls.tabBar.tabRects.size()) {
                 app->tabDragGrabOffsetX = std::clamp(
-                        static_cast<float>(cx) - app->explorerRegions.tabRects[app->tabDragIndex].x0,
+                        static_cast<float>(cx) - app->controls.tabBar.tabRects[app->tabDragIndex].x0,
                         16.0f, 180.0f);
             } else {
                 app->tabDragGrabOffsetX = 60.0f;
@@ -386,7 +387,7 @@ void onCursorPos(GLFWwindow* window, const double xpos, const double ypos) {
             }
 
             const float dpi = std::max(1.0f, app->explorerRegions.dpiScale);
-            const UiRect& tb = app->explorerRegions.titleBar;
+            const UiRect& tb = app->controls.tabBar.bounds();
             // If this tab just snapped in from slightly below/above the tab bar and the cursor
             // moves into the tab bar interior, re-anchor tabDragStartY so entering from an edge
             // never immediately re-triggers tear-off.
@@ -411,12 +412,13 @@ void onCursorPos(GLFWwindow* window, const double xpos, const double ypos) {
                 return;
             }
 
-            if (app->tabDragIndex < app->explorerRegions.tabRects.size()) {
+            const auto& tabRects = app->controls.tabBar.tabRects;
+            if (app->tabDragIndex < tabRects.size()) {
                 app->tabDragOffsetX = mx - app->tabDragStartX;
-                const UiRect& curTabR = app->explorerRegions.tabRects[app->tabDragIndex];
+                const UiRect& curTabR = tabRects[app->tabDragIndex];
                 const float draggedCenter = (curTabR.x0 + curTabR.x1) * 0.5f + app->tabDragOffsetX;
                 if (app->tabDragIndex > 0) {
-                    const UiRect& leftR = app->explorerRegions.tabRects[app->tabDragIndex - 1];
+                    const UiRect& leftR = tabRects[app->tabDragIndex - 1];
                     if (draggedCenter < (leftR.x0 + leftR.x1) * 0.5f) {
                         const float pitch = curTabR.x0 - leftR.x0;
                         std::swap(app->explorerTabs[app->tabDragIndex], app->explorerTabs[app->tabDragIndex - 1]);
@@ -427,8 +429,8 @@ void onCursorPos(GLFWwindow* window, const double xpos, const double ypos) {
                     }
                 }
                 if (app->tabDragIndex + 1 < app->explorerTabs.size() &&
-                    app->tabDragIndex + 1 < app->explorerRegions.tabRects.size()) {
-                    const UiRect& rightR = app->explorerRegions.tabRects[app->tabDragIndex + 1];
+                    app->tabDragIndex + 1 < tabRects.size()) {
+                    const UiRect& rightR = tabRects[app->tabDragIndex + 1];
                     if (draggedCenter > (rightR.x0 + rightR.x1) * 0.5f) {
                         const float pitch = rightR.x0 - curTabR.x0;
                         std::swap(app->explorerTabs[app->tabDragIndex], app->explorerTabs[app->tabDragIndex + 1]);

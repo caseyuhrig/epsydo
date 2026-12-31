@@ -1,6 +1,8 @@
 #pragma once
 
+#include "ui/layout_manager.hpp"
 #include "ui/theme.hpp"
+#include "ui/ui_control.hpp"
 #include "ui/ui_font.hpp"
 #include "ui/ui_primitives.hpp"
 
@@ -24,13 +26,35 @@ struct UiSearchBoxView {
     bool clearHovered = false;
 };
 
-UiRect computeUiSearchClearRect(const UiRect& pillRect, float dpiScale, bool hasText);
+enum class UiSearchBoxPart {
+    None,
+    Box,
+    Clear,
+};
 
-void drawUiSearchBox(
-        UiMeshBuilder& mb,
-        UiFontAtlas& font,
-        const Theme& theme,
-        float dpiScale,
-        const UiRect& pillRect,
-        const UiRect& clearRect,
-        const UiSearchBoxView& view);
+class UiSearchBox;
+
+class SearchBoxLayout final : public ExplicitLayout {
+public:
+    explicit SearchBoxLayout(UiSearchBox& box) : box_(box) {}
+
+protected:
+    void computeExplicit(const LayoutContext& ctx) override;
+
+private:
+    UiSearchBox& box_;
+};
+
+class UiSearchBox : public UiControl {
+public:
+    UiSearchBox();
+    ~UiSearchBox() override = default;
+
+    UiSearchBoxView view;
+    UiRect clearRect;
+
+    UiSearchBoxPart hitTestPart(float px, float py) const;
+
+protected:
+    void renderSelf(UiMeshBuilder& mb, const UiRenderContext& ctx) override;
+};

@@ -2,10 +2,9 @@
 
 #include "ui/layout_manager.hpp"
 #include "ui/theme.hpp"
+#include "ui/ui_control.hpp"
 #include "ui/ui_font.hpp"
 #include "ui/ui_primitives.hpp"
-
-#include <memory>
 
 enum class UiScrollbarPart {
     None,
@@ -14,7 +13,7 @@ enum class UiScrollbarPart {
     Track,
 };
 
-struct UiScrollbar;
+class UiScrollbar;
 
 // Default explicit layout for a slim Windows 11-style vertical scrollbar
 // (up/down arrow buttons + track + proportionally sized thumb).
@@ -29,20 +28,21 @@ private:
     UiScrollbar& scrollbar_;
 };
 
-// Reusable slim Windows 11-style vertical scrollbar (up/down arrows + rounded thumb,
-// no track fill) with pluggable LayoutManager, hit-testing, drag math, and Vulkan rendering.
-struct UiScrollbar {
+// Reusable slim Windows 11-style vertical scrollbar control (up/down arrows + rounded thumb,
+// no track fill) inheriting UiControl with pluggable LayoutManager, hit-testing, and drag math.
+class UiScrollbar : public UiControl {
+public:
     UiScrollbar();
-    ~UiScrollbar() = default;
-    UiScrollbar(const UiScrollbar&) = delete;
-    UiScrollbar& operator=(const UiScrollbar&) = delete;
-    UiScrollbar(UiScrollbar&&) = delete;
-    UiScrollbar& operator=(UiScrollbar&&) = delete;
+    ~UiScrollbar() override = default;
 
     // Input scroll metrics consumed by the active LayoutManager.
     double scrollY = 0.0;
     double maxScrollY = 0.0;
     double viewportH = 1.0;
+
+    // Interactive visual state used by renderSelf().
+    bool dragging = false;
+    UiScrollbarPart hoveredPart = UiScrollbarPart::None;
 
     // Computed interactive sub-part rects.
     UiRect up;
@@ -53,17 +53,14 @@ struct UiScrollbar {
     bool valid() const { return track.valid() && thumb.valid(); }
     void clear();
 
-    void setLayoutManager(std::unique_ptr<LayoutManager> lm);
-    LayoutManager* getLayoutManager() const { return layoutManager_.get(); }
-
     void setScrollMetrics(double curScrollY, double curMaxScrollY, double curViewportH);
-    void layout(const LayoutContext& ctx);
 
-    // Convenience helper: updates scroll metrics and runs the active LayoutManager.
+    // Convenience helper: updates scroll metrics and runs UiControl::layout().
     void compute(const UiRect& container, float dpiScale,
                  double curScrollY, double curMaxScrollY, double curViewportH);
 
-    UiScrollbarPart hitTest(float px, float py) const;
+    UiScrollbarPart hitTestPart(float px, float py) const;
+    UiControl* hitTest(float px, float py) override;
 
     // Converts a desired thumb top coordinate into a clamped scroll offset in [0, maxScrollY].
     double scrollForThumbTop(float desiredThumbY0, double curMaxScrollY) const;
@@ -73,8 +70,8 @@ struct UiScrollbar {
     bool beginDrag(float mouseY, double curMaxScrollY, float& outDragOffsetY, double& outJumpScrollY) const;
 
     void draw(UiMeshBuilder& mb, UiFontAtlas& font, const Theme& theme,
-              float dpiScale, bool dragging, UiScrollbarPart hoveredPart) const;
+              float dpiScale, bool isDragging, UiScrollbarPart hovPart) const;
 
-private:
-    std::unique_ptr<LayoutManager> layoutManager_;
+protected:
+    void renderSelf(UiMeshBuilder& mb, const UiRenderContext& ctx) override;
 };

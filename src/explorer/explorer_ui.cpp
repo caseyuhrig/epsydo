@@ -107,11 +107,11 @@ std::vector<UiDropdownItem> buildDropdownItems(const ExplorerUiState& state) {
 void ExplorerLayout::computeExplicit(const LayoutContext& ctx) {
     ExplorerRegions& r = regions_;
     const ExplorerUiState& state = state_;
+    ExplorerControls& c = controls_;
     r = {};
-    r.navScrollbar = &navScrollbar_;
-    r.gridScrollbar = &gridScrollbar_;
-    navScrollbar_.clear();
-    gridScrollbar_.clear();
+    r.controls = &c;
+    c.gridScrollbar.clear();
+
     if (ctx.theme == nullptr || ctx.font == nullptr) return;
     const Theme& theme = *ctx.theme;
     UiFontAtlas& font = *ctx.font;
@@ -127,47 +127,59 @@ void ExplorerLayout::computeExplicit(const LayoutContext& ctx) {
     const float fw = static_cast<float>(fbWidth);
     const float fh = static_cast<float>(fbHeight);
 
+    auto makeSubCtx = [&](const UiRect& rect) {
+        LayoutContext sub;
+        sub.bounds = rect;
+        sub.dpiScale = r.dpiScale;
+        sub.theme = &theme;
+        sub.font = &font;
+        return sub;
+    };
+
     if (!state.chromeVisible) {
+        c.tabBar.setVisible(false);
+        c.tabBar.layout(makeSubCtx({}));
+        c.breadcrumbBar.setVisible(false);
+        c.breadcrumbBar.layout(makeSubCtx({}));
+        c.searchBox.setVisible(false);
+        c.searchBox.layout(makeSubCtx({}));
+        c.commandToolbar.setVisible(false);
+        c.commandToolbar.layout(makeSubCtx({}));
+        c.bodySplit.setVisible(false);
+        c.bodySplit.layout(makeSubCtx({}));
+        c.statusBar.setVisible(false);
+        c.statusBar.layout(makeSubCtx({}));
+
         r.gridRect = {b, b, std::max(b, fw - b), std::max(b, fh - b)};
-        gridScrollbar_.compute(r.gridRect, r.dpiScale, state.gridScrollY, state.gridMaxScrollY, state.gridViewportH);
+        c.gridScrollbar.compute(r.gridRect, r.dpiScale, state.gridScrollY, state.gridMaxScrollY, state.gridViewportH);
         return;
     }
+
+    c.tabBar.setVisible(true);
+    c.breadcrumbBar.setVisible(true);
+    c.commandToolbar.setVisible(true);
+    c.bodySplit.setVisible(true);
+    c.statusBar.setVisible(true);
 
     const float titleH = dip(38.0f, r.dpiScale);
     const float addrH = dip(44.0f, r.dpiScale);
     const float cmdH = dip(40.0f, r.dpiScale);
     const float statusH = dip(26.0f, r.dpiScale);
 
-    r.titleBar = {b, b, fw - b, b + titleH};
-    r.addressBar = {b, r.titleBar.y1, fw - b, r.titleBar.y1 + addrH};
-    r.commandBar = {b, r.addressBar.y1 + 1.0f, fw - b, r.addressBar.y1 + 1.0f + cmdH};
-    r.statusBar = {b, std::max(r.commandBar.y1 + 1.0f, fh - b - statusH), fw - b, fh - b};
+    const UiRect titleBarRect{b, b, fw - b, b + titleH};
+    r.addressBar = {b, titleBarRect.y1, fw - b, titleBarRect.y1 + addrH};
+    const UiRect commandBarRect{b, r.addressBar.y1 + 1.0f, fw - b, r.addressBar.y1 + 1.0f + cmdH};
+    const UiRect statusBarRect{b, std::max(commandBarRect.y1 + 1.0f, fh - b - statusH), fw - b, fh - b};
 
-    const float bodyTop = r.commandBar.y1 + 1.0f;
-    const float bodyBottom = std::max(bodyTop, r.statusBar.y0);
+    const float bodyTop = commandBarRect.y1 + 1.0f;
+    const float bodyBottom = std::max(bodyTop, statusBarRect.y0);
+    const UiRect bodyRect{b, bodyTop, fw - b, bodyBottom};
 
-    const float maxNavW = std::max(dip(140.0f, r.dpiScale), fw * 0.45f);
-    const float navW = std::clamp(dip(static_cast<float>(state.navPaneWidthDip), r.dpiScale),
-            dip(140.0f, r.dpiScale), maxNavW);
-    if (fw >= dip(420.0f, r.dpiScale)) {
-        r.navPane = {b, bodyTop, b + navW, bodyBottom};
-        const float splitHalf = dip(3.0f, r.dpiScale);
-        r.navSplitter = {r.navPane.x1 - splitHalf, bodyTop, r.navPane.x1 + splitHalf, bodyBottom};
-        r.gridRect = {r.navPane.x1 + 1.0f, bodyTop, fw - b, bodyBottom};
-    } else {
-        r.gridRect = {b, bodyTop, fw - b, bodyBottom};
-    }
+    // Title bar control (tabs + "+" + window caption buttons).
+    c.tabBar.model = &state.tabs;
+    c.tabBar.layout(makeSubCtx(titleBarRect));
 
-    // Title bar tabs + "+" button + window caption buttons.
-    const UiTabBarLayout tabLayout = computeUiTabBarLayout(r.titleBar, r.dpiScale, state.tabs);
-    r.tabRects = tabLayout.tabRects;
-    r.tabCloseRects = tabLayout.tabCloseRects;
-    r.newTabRect = tabLayout.newTabRect;
-    r.btnMinimize = tabLayout.btnMinimize;
-    r.btnMaximize = tabLayout.btnMaximize;
-    r.btnClose = tabLayout.btnClose;
-
-    // Address bar: Back, Forward, Up, Refresh + Breadcrumb Pill + Search Pill.
+    // Address bar: nav buttons + UiBreadcrumbBar + UiSearchBox.
     const float navBtnSz = dip(34.0f, r.dpiScale);
     const float navBtnGap = dip(2.0f, r.dpiScale);
     const float addrCy = (r.addressBar.y0 + r.addressBar.y1) * 0.5f;
@@ -188,23 +200,29 @@ void ExplorerLayout::computeExplicit(const LayoutContext& ctx) {
     const float searchW = showSearch
             ? std::clamp(r.addressBar.width() * 0.22f, dip(170.0f, r.dpiScale), dip(260.0f, r.dpiScale))
             : 0.0f;
+    c.searchBox.setVisible(showSearch);
+    c.searchBox.view.text = state.searchQuery;
     if (showSearch) {
-        r.searchPill = {
+        const UiRect searchRect{
             r.addressBar.x1 - pillPad - searchW, addrCy - pillH * 0.5f,
             r.addressBar.x1 - pillPad, addrCy + pillH * 0.5f
         };
-        r.searchClearRect = computeUiSearchClearRect(r.searchPill, r.dpiScale, !state.searchQuery.empty());
+        c.searchBox.layout(makeSubCtx(searchRect));
+    } else {
+        c.searchBox.layout(makeSubCtx({}));
     }
-    const float addrPillRight = showSearch ? (r.searchPill.x0 - dip(8.0f, r.dpiScale)) : (r.addressBar.x1 - pillPad);
-    r.addressPill = {
+
+    const float addrPillRight = showSearch ? (c.searchBox.bounds().x0 - dip(8.0f, r.dpiScale)) : (r.addressBar.x1 - pillPad);
+    const UiRect crumbRect{
         ax + dip(6.0f, r.dpiScale), addrCy - pillH * 0.5f,
         std::max(ax + dip(60.0f, r.dpiScale), addrPillRight), addrCy + pillH * 0.5f
     };
-    r.breadcrumbRects = computeUiBreadcrumbRects(
-            r.addressPill, r.dpiScale, state.breadcrumbs, font);
+    c.breadcrumbBar.model = &state.breadcrumbs;
+    c.breadcrumbBar.layout(makeSubCtx(crumbRect));
 
     // Command bar toolbar & active dropdown menu.
-    r.commandToolbar = computeUiToolbarLayout(r.commandBar, r.dpiScale, font, buildCommandToolbarSpecs(state));
+    c.commandToolbar.specs = buildCommandToolbarSpecs(state);
+    c.commandToolbar.layout(makeSubCtx(commandBarRect));
     if (state.openDropdown != ExplorerDropdownKind::None) {
         ExplorerActionId anchorAct = ExplorerActionId::None;
         if (state.openDropdown == ExplorerDropdownKind::Sort) anchorAct = ExplorerActionId::CmdSortMenu;
@@ -212,13 +230,7 @@ void ExplorerLayout::computeExplicit(const LayoutContext& ctx) {
         else if (state.openDropdown == ExplorerDropdownKind::Filter) anchorAct = ExplorerActionId::CmdFilterMenu;
         else if (state.openDropdown == ExplorerDropdownKind::Tools) anchorAct = ExplorerActionId::CmdToolsMenu;
 
-        UiRect anchorRect{};
-        for (const auto& btn : r.commandToolbar.buttons) {
-            if (btn.actionId == static_cast<int>(anchorAct)) {
-                anchorRect = btn.rect;
-                break;
-            }
-        }
+        const UiRect anchorRect = c.commandToolbar.buttonRectForAction(static_cast<int>(anchorAct));
         if (anchorRect.valid()) {
             const float minW = (state.openDropdown == ExplorerDropdownKind::Filter) ? 256.0f : 196.0f;
             r.dropdown = computeUiDropdownLayout(
@@ -226,32 +238,33 @@ void ExplorerLayout::computeExplicit(const LayoutContext& ctx) {
         }
     }
 
-    // Navigation pane scroll metrics.
-    r.navRowHeight = dip(28.0f, r.dpiScale);
-    if (r.navPane.valid()) {
-        const float contentH = static_cast<float>(state.navRows.size()) * r.navRowHeight + dip(12.0f, r.dpiScale);
-        r.navMaxScrollY = std::max(0.0f, contentH - r.navPane.height());
-        navScrollbar_.compute(r.navPane, r.dpiScale, state.navScrollY, r.navMaxScrollY, r.navPane.height());
-    }
+    // Body split pane (UiTreeView | splitter | gridArea).
+    c.bodySplit.splitLayout().splitPosDip = static_cast<float>(state.navPaneWidthDip);
+    c.bodySplit.splitLayout().minFirstDip = 140.0f;
+    c.bodySplit.splitLayout().maxFirstFraction = 0.45f;
+    c.bodySplit.splitLayout().collapseBelowDip = 420.0f;
+    c.navTree->rows = &state.navRows;
+    c.navTree->scrollY = state.navScrollY;
+    c.bodySplit.layout(makeSubCtx(bodyRect));
+    r.gridRect = c.gridArea->bounds();
 
-    // Main thumbnail grid scrollbar metrics.
-    gridScrollbar_.compute(r.gridRect, r.dpiScale, state.gridScrollY, state.gridMaxScrollY, state.gridViewportH);
+    // Main thumbnail grid scrollbar.
+    c.gridScrollbar.compute(r.gridRect, r.dpiScale, state.gridScrollY, state.gridMaxScrollY, state.gridViewportH);
 
-    // Status bar trailing zoom controls.
-    const UiStatusBarLayout sbLayout = computeUiStatusBarLayout(r.statusBar, r.dpiScale);
-    r.statusThumbMinus = sbLayout.minusBtn;
-    r.statusThumbPlus = sbLayout.plusBtn;
+    // Status bar.
+    c.statusBar.layout(makeSubCtx(statusBarRect));
 }
 
 ExplorerHitResult hitTestExplorerUi(
         const ExplorerRegions& r,
         const ExplorerUiState& state,
         const float px, const float py) {
+    const ExplorerControls* c = r.controls;
+    if (c == nullptr) return {};
+
     if (!state.chromeVisible) {
-        if (r.gridScrollbar != nullptr) {
-            if (const UiScrollbarPart part = r.gridScrollbar->hitTest(px, py); part != UiScrollbarPart::None) {
-                return {ExplorerActionId::GridScrollbar, -1, 0, part};
-            }
+        if (const UiScrollbarPart part = c->gridScrollbar.hitTestPart(px, py); part != UiScrollbarPart::None) {
+            return {ExplorerActionId::GridScrollbar, -1, 0, part};
         }
         if (r.gridRect.contains(px, py)) {
             return {ExplorerActionId::GridArea, -1, 0};
@@ -271,9 +284,8 @@ ExplorerHitResult hitTestExplorerUi(
         if (ddHit.kind == UiDropdownHit::Kind::Backdrop) {
             return {ExplorerActionId::DropdownBackdrop, -1, 0};
         }
-        // Allow hovering/clicking toolbar dropdown triggers to switch or toggle menus.
-        if (const int btnIdx = hitTestUiToolbar(r.commandToolbar, px, py); btnIdx >= 0) {
-            const auto act = static_cast<ExplorerActionId>(r.commandToolbar.buttons[static_cast<size_t>(btnIdx)].actionId);
+        if (const int btnIdx = c->commandToolbar.hitTestButton(px, py); btnIdx >= 0) {
+            const auto act = static_cast<ExplorerActionId>(c->commandToolbar.buttons[static_cast<size_t>(btnIdx)].actionId);
             if (act == ExplorerActionId::CmdSortMenu || act == ExplorerActionId::CmdViewMenu ||
                 act == ExplorerActionId::CmdFilterMenu || act == ExplorerActionId::CmdToolsMenu) {
                 return {act, btnIdx, 0};
@@ -282,73 +294,65 @@ ExplorerHitResult hitTestExplorerUi(
         return {ExplorerActionId::DropdownDismiss, -1, 0};
     }
 
-    // Caption buttons & tabs.
-    if (r.btnClose.contains(px, py)) return {ExplorerActionId::CaptionClose, -1, 0};
-    if (r.btnMaximize.contains(px, py)) return {ExplorerActionId::CaptionMaximize, -1, 0};
-    if (r.btnMinimize.contains(px, py)) return {ExplorerActionId::CaptionMinimize, -1, 0};
-    for (size_t i = 0; i < r.tabRects.size(); i++) {
-        if (i < r.tabCloseRects.size() && r.tabCloseRects[i].contains(px, py)) {
-            return {ExplorerActionId::TabClose, static_cast<int>(i), 0};
-        }
-        if (r.tabRects[i].contains(px, py)) {
-            return {ExplorerActionId::TabSelect, static_cast<int>(i), 0};
+    // Title bar (caption buttons, tabs, "+", drag strip).
+    if (const UiTabBarHit tabHit = c->tabBar.hitTestPart(px, py); tabHit.kind != UiTabBarHit::Kind::None) {
+        switch (tabHit.kind) {
+            case UiTabBarHit::Kind::Close: return {ExplorerActionId::CaptionClose, -1, 0};
+            case UiTabBarHit::Kind::Maximize: return {ExplorerActionId::CaptionMaximize, -1, 0};
+            case UiTabBarHit::Kind::Minimize: return {ExplorerActionId::CaptionMinimize, -1, 0};
+            case UiTabBarHit::Kind::TabClose: return {ExplorerActionId::TabClose, tabHit.tabIndex, 0};
+            case UiTabBarHit::Kind::Tab: return {ExplorerActionId::TabSelect, tabHit.tabIndex, 0};
+            case UiTabBarHit::Kind::NewTab: return {ExplorerActionId::TabNew, -1, 0};
+            case UiTabBarHit::Kind::DragArea: return {ExplorerActionId::CaptionDrag, -1, 0};
+            case UiTabBarHit::Kind::None: break;
         }
     }
-    if (r.newTabRect.contains(px, py)) return {ExplorerActionId::TabNew, -1, 0};
-    if (r.titleBar.contains(px, py)) return {ExplorerActionId::CaptionDrag, -1, 0};
 
     // Address bar.
     if (r.btnBack.contains(px, py)) return {ExplorerActionId::NavBack, -1, 0};
     if (r.btnForward.contains(px, py)) return {ExplorerActionId::NavForward, -1, 0};
     if (r.btnUp.contains(px, py)) return {ExplorerActionId::NavUp, -1, 0};
     if (r.btnRefresh.contains(px, py)) return {ExplorerActionId::NavRefresh, -1, 0};
-    if (const int crumbIdx = hitTestUiBreadcrumbs(r.breadcrumbRects, px, py); crumbIdx >= 0) {
+    if (const int crumbIdx = c->breadcrumbBar.hitTestSegment(px, py); crumbIdx >= 0) {
         return {ExplorerActionId::BreadcrumbClick, crumbIdx, 0};
     }
-    if (r.searchClearRect.valid() && r.searchClearRect.contains(px, py)) {
-        return {ExplorerActionId::SearchClear, -1, 0};
-    }
-    if (r.searchPill.valid() && r.searchPill.contains(px, py)) {
-        return {ExplorerActionId::SearchBoxClick, -1, 0};
+    if (const UiSearchBoxPart sbPart = c->searchBox.hitTestPart(px, py); sbPart != UiSearchBoxPart::None) {
+        return {sbPart == UiSearchBoxPart::Clear ? ExplorerActionId::SearchClear : ExplorerActionId::SearchBoxClick, -1, 0};
     }
 
     // Command bar.
-    if (const int btnIdx = hitTestUiToolbar(r.commandToolbar, px, py); btnIdx >= 0) {
-        return {static_cast<ExplorerActionId>(r.commandToolbar.buttons[static_cast<size_t>(btnIdx)].actionId),
+    if (const int btnIdx = c->commandToolbar.hitTestButton(px, py); btnIdx >= 0) {
+        return {static_cast<ExplorerActionId>(c->commandToolbar.buttons[static_cast<size_t>(btnIdx)].actionId),
                 btnIdx, 0};
     }
 
-    // Splitter & scrollbars.
-    if (r.navSplitter.valid() && r.navSplitter.contains(px, py)) {
+    // Split pane divider takes priority at navTree/grid boundary.
+    if (c->bodySplit.hitTestSplitter(px, py)) {
         return {ExplorerActionId::NavSplitter, -1, 0};
     }
-    if (r.navScrollbar != nullptr) {
-        if (const UiScrollbarPart part = r.navScrollbar->hitTest(px, py); part != UiScrollbarPart::None) {
-            return {ExplorerActionId::NavScrollbar, -1, 0, part};
-        }
-    }
-    if (r.gridScrollbar != nullptr) {
-        if (const UiScrollbarPart part = r.gridScrollbar->hitTest(px, py); part != UiScrollbarPart::None) {
-            return {ExplorerActionId::GridScrollbar, -1, 0, part};
-        }
+
+    // Main thumbnail grid scrollbar.
+    if (const UiScrollbarPart part = c->gridScrollbar.hitTestPart(px, py); part != UiScrollbarPart::None) {
+        return {ExplorerActionId::GridScrollbar, -1, 0, part};
     }
 
-    // Navigation tree rows.
-    if (r.navPane.valid() && r.navPane.contains(px, py)) {
-        const UiTreeHit treeHit = hitTestUiTreeView(
-                r.navPane, r.dpiScale, r.navRowHeight, state.navScrollY, state.navRows, px, py);
+    // Navigation tree (scrollbar + rows).
+    if (const UiTreeHit treeHit = c->navTree->hitTestPart(px, py); treeHit.kind != UiTreeHit::Kind::None) {
+        if (treeHit.kind == UiTreeHit::Kind::Scrollbar) {
+            return {ExplorerActionId::NavScrollbar, -1, 0, treeHit.scrollbarPart};
+        }
         if (treeHit.kind == UiTreeHit::Kind::ToggleExpand) {
             return {ExplorerActionId::NavTreeToggleExpand, treeHit.rowIndex, treeHit.nodeId};
         }
         if (treeHit.kind == UiTreeHit::Kind::Activate) {
             return {ExplorerActionId::NavTreeActivate, treeHit.rowIndex, treeHit.nodeId};
         }
-        return {};
     }
 
     // Status bar & grid area.
-    if (r.statusThumbMinus.contains(px, py)) return {ExplorerActionId::CmdThumbSmaller, -1, 0};
-    if (r.statusThumbPlus.contains(px, py)) return {ExplorerActionId::CmdThumbLarger, -1, 0};
+    if (const UiStatusBarPart sbPart = c->statusBar.hitTestPart(px, py); sbPart != UiStatusBarPart::None) {
+        return {sbPart == UiStatusBarPart::Minus ? ExplorerActionId::CmdThumbSmaller : ExplorerActionId::CmdThumbLarger, -1, 0};
+    }
     if (r.gridRect.contains(px, py)) return {ExplorerActionId::GridArea, -1, 0};
     return {};
 }
@@ -379,57 +383,47 @@ void buildExplorerUiMesh(
         std::vector<uint32_t>& outIndices) {
     outVertices.clear();
     outIndices.clear();
-    if (r.fbWidth <= 0 || r.fbHeight <= 0) return;
+    ExplorerControls* c = r.controls;
+    if (r.fbWidth <= 0 || r.fbHeight <= 0 || c == nullptr) return;
     outVertices.reserve(2048);
     outIndices.reserve(3072);
 
     UiMeshBuilder mb(r.fbWidth, r.fbHeight, outVertices, outIndices);
     const float s = r.dpiScale;
+    const UiRenderContext rctx{font, theme, s};
 
     if (state.chromeVisible) {
         // 1. Background bands & 1px dividers (gridRect stays transparent for the GPU thumbnail grid).
-        mb.rect(r.titleBar, theme.titleBarBg);
+        mb.rect(c->tabBar.bounds(), theme.titleBarBg);
         mb.rect(r.addressBar, theme.activeTabBg);
-        mb.rect(r.commandBar, theme.commandBarBg);
-        if (r.navPane.valid()) {
-            mb.rect(r.navPane, theme.navPaneBg);
+        mb.rect(c->commandToolbar.bounds(), theme.commandBarBg);
+        if (c->navTree->bounds().valid()) {
+            mb.rect(c->navTree->bounds(), theme.navPaneBg);
         }
-        mb.rect(r.statusBar, theme.statusBarBg);
+        mb.rect(c->statusBar.bounds(), theme.statusBarBg);
 
         mb.rect(r.addressBar.x0, r.addressBar.y1, r.addressBar.x1, r.addressBar.y1 + 1.0f, theme.separator);
-        mb.rect(r.commandBar.x0, r.commandBar.y1, r.commandBar.x1, r.commandBar.y1 + 1.0f, theme.separator);
-        if (r.navPane.valid()) {
-            mb.rect(r.navPane.x1, r.navPane.y0, r.navPane.x1 + 1.0f, r.navPane.y1, theme.subtleDivider);
-        }
+        mb.rect(c->commandToolbar.bounds().x0, c->commandToolbar.bounds().y1,
+                c->commandToolbar.bounds().x1, c->commandToolbar.bounds().y1 + 1.0f, theme.separator);
 
-        // 2. Title bar (tabs, "+", and window caption buttons).
-        {
-            UiTabBarLayout tabLayout;
-            tabLayout.tabRects = r.tabRects;
-            tabLayout.tabCloseRects = r.tabCloseRects;
-            tabLayout.newTabRect = r.newTabRect;
-            tabLayout.btnMinimize = r.btnMinimize;
-            tabLayout.btnMaximize = r.btnMaximize;
-            tabLayout.btnClose = r.btnClose;
+        // 2. Title bar (UiTabBar).
+        c->tabBar.model = &state.tabs;
+        c->tabBar.visual = {};
+        c->tabBar.visual.maximized = state.maximized;
+        c->tabBar.visual.hoveredTabIndex = (state.hovered.action == ExplorerActionId::TabSelect) ? state.hovered.index : -1;
+        c->tabBar.visual.hoveredCloseTabIndex = (state.hovered.action == ExplorerActionId::TabClose) ? state.hovered.index : -1;
+        c->tabBar.visual.newTabHovered = (state.hovered.action == ExplorerActionId::TabNew);
+        c->tabBar.visual.minHovered = (state.hovered.action == ExplorerActionId::CaptionMinimize);
+        c->tabBar.visual.minPressed = (state.pressed.action == ExplorerActionId::CaptionMinimize);
+        c->tabBar.visual.maxHovered = (state.hovered.action == ExplorerActionId::CaptionMaximize);
+        c->tabBar.visual.maxPressed = (state.pressed.action == ExplorerActionId::CaptionMaximize);
+        c->tabBar.visual.closeHovered = (state.hovered.action == ExplorerActionId::CaptionClose);
+        c->tabBar.visual.closePressed = (state.pressed.action == ExplorerActionId::CaptionClose);
+        c->tabBar.visual.draggingTabIndex = state.draggingTabIndex;
+        c->tabBar.visual.draggingTabOffsetX = state.draggingTabOffsetX;
+        c->tabBar.render(mb, rctx);
 
-            UiTabBarVisualState tabVisual;
-            tabVisual.maximized = state.maximized;
-            tabVisual.hoveredTabIndex = (state.hovered.action == ExplorerActionId::TabSelect) ? state.hovered.index : -1;
-            tabVisual.hoveredCloseTabIndex = (state.hovered.action == ExplorerActionId::TabClose) ? state.hovered.index : -1;
-            tabVisual.newTabHovered = (state.hovered.action == ExplorerActionId::TabNew);
-            tabVisual.minHovered = (state.hovered.action == ExplorerActionId::CaptionMinimize);
-            tabVisual.minPressed = (state.pressed.action == ExplorerActionId::CaptionMinimize);
-            tabVisual.maxHovered = (state.hovered.action == ExplorerActionId::CaptionMaximize);
-            tabVisual.maxPressed = (state.pressed.action == ExplorerActionId::CaptionMaximize);
-            tabVisual.closeHovered = (state.hovered.action == ExplorerActionId::CaptionClose);
-            tabVisual.closePressed = (state.pressed.action == ExplorerActionId::CaptionClose);
-            tabVisual.draggingTabIndex = state.draggingTabIndex;
-            tabVisual.draggingTabOffsetX = state.draggingTabOffsetX;
-
-            drawUiTabBar(mb, font, theme, s, tabLayout, state.tabs, tabVisual);
-        }
-
-        // 3. Address bar (nav buttons, breadcrumb pill, search box).
+        // 3. Address bar (nav buttons, UiBreadcrumbBar, UiSearchBox).
         drawUiIconButton(mb, font, theme, s, r.btnBack, state.canGoBack,
                 state.hovered.action == ExplorerActionId::NavBack, UiIcon::ArrowLeft);
         drawUiIconButton(mb, font, theme, s, r.btnForward, state.canGoForward,
@@ -439,66 +433,56 @@ void buildExplorerUiMesh(
         drawUiIconButton(mb, font, theme, s, r.btnRefresh, true,
                 state.hovered.action == ExplorerActionId::NavRefresh, UiIcon::Refresh);
 
-        drawUiBreadcrumbBar(
-                mb, font, theme, s, r.addressPill,
-                state.breadcrumbs,
-                r.breadcrumbRects,
-                (state.hovered.action == ExplorerActionId::BreadcrumbClick) ? state.hovered.index : -1);
+        c->breadcrumbBar.model = &state.breadcrumbs;
+        c->breadcrumbBar.hoveredSegmentIndex =
+                (state.hovered.action == ExplorerActionId::BreadcrumbClick) ? state.hovered.index : -1;
+        c->breadcrumbBar.render(mb, rctx);
 
-        if (r.searchPill.valid()) {
-            UiSearchBoxView searchBox;
-            searchBox.text = state.searchQuery;
-            searchBox.placeholder = "Filter " + (state.activeFolderName.empty() ? "folder" : state.activeFolderName) + " (Ctrl+F)";
-            searchBox.focusedHint = "Type to filter...";
-            searchBox.focused = state.searchFocused;
-            searchBox.caretPos = state.searchCaretPos;
-            searchBox.selAnchor = state.searchSelAnchor;
-            searchBox.caretVisible = state.searchCaretVisible;
-            searchBox.clearHovered = (state.hovered.action == ExplorerActionId::SearchClear);
-            drawUiSearchBox(mb, font, theme, s, r.searchPill, r.searchClearRect, searchBox);
-        }
+        c->searchBox.view.text = state.searchQuery;
+        c->searchBox.view.placeholder = "Filter " + (state.activeFolderName.empty() ? "folder" : state.activeFolderName) + " (Ctrl+F)";
+        c->searchBox.view.focusedHint = "Type to filter...";
+        c->searchBox.view.focused = state.searchFocused;
+        c->searchBox.view.caretPos = state.searchCaretPos;
+        c->searchBox.view.selAnchor = state.searchSelAnchor;
+        c->searchBox.view.caretVisible = state.searchCaretVisible;
+        c->searchBox.view.clearHovered = (state.hovered.action == ExplorerActionId::SearchClear);
+        c->searchBox.render(mb, rctx);
 
-        // 4. Command bar toolbar.
-        int hoveredCmdIdx = -1;
+        // 4. Command bar (UiToolbar).
+        c->commandToolbar.hoveredIndex = -1;
         if (state.hovered.index >= 0 &&
-            static_cast<size_t>(state.hovered.index) < r.commandToolbar.buttons.size() &&
-            r.commandToolbar.buttons[static_cast<size_t>(state.hovered.index)].actionId ==
+            static_cast<size_t>(state.hovered.index) < c->commandToolbar.buttons.size() &&
+            c->commandToolbar.buttons[static_cast<size_t>(state.hovered.index)].actionId ==
                     static_cast<int>(state.hovered.action)) {
-            hoveredCmdIdx = state.hovered.index;
+            c->commandToolbar.hoveredIndex = state.hovered.index;
         }
-        drawUiToolbar(mb, font, theme, s, r.commandBar, r.commandToolbar, hoveredCmdIdx);
+        c->commandToolbar.render(mb, rctx);
 
-        // 5. Left navigation tree.
-        if (r.navPane.valid() && r.navScrollbar != nullptr) {
-            const int hoveredNavRow =
-                    (state.hovered.action == ExplorerActionId::NavTreeActivate ||
-                     state.hovered.action == ExplorerActionId::NavTreeToggleExpand)
-                    ? state.hovered.index : -1;
-            drawUiTreeView(
-                    mb, font, theme, s,
-                    r.navPane, r.navRowHeight, state.navScrollY,
-                    state.navRows, hoveredNavRow,
-                    *r.navScrollbar, state.navScrollbarDragging,
-                    state.hovered.action == ExplorerActionId::NavScrollbar
-                            ? state.hovered.scrollbarPart : UiScrollbarPart::None);
-        }
+        // 5. Split pane (1px divider + UiTreeView + its owned UiScrollbar).
+        c->navTree->rows = &state.navRows;
+        c->navTree->scrollY = state.navScrollY;
+        c->navTree->hoveredRowIndex =
+                (state.hovered.action == ExplorerActionId::NavTreeActivate ||
+                 state.hovered.action == ExplorerActionId::NavTreeToggleExpand)
+                ? state.hovered.index : -1;
+        c->navTree->scrollbar.dragging = state.navScrollbarDragging;
+        c->navTree->scrollbar.hoveredPart = (state.hovered.action == ExplorerActionId::NavScrollbar)
+                ? state.hovered.scrollbarPart : UiScrollbarPart::None;
+        c->bodySplit.render(mb, rctx);
 
-        // 6. Status bar.
-        drawUiStatusBar(
-                mb, font, theme, s,
-                r.statusBar,
-                UiStatusBarLayout{r.statusThumbMinus, r.statusThumbPlus},
-                state.statusLeftText, state.statusRightText,
-                state.hovered.action == ExplorerActionId::CmdThumbSmaller,
-                state.hovered.action == ExplorerActionId::CmdThumbLarger);
+        // 6. Status bar (UiStatusBar).
+        c->statusBar.leftText = state.statusLeftText;
+        c->statusBar.rightText = state.statusRightText;
+        c->statusBar.minusHovered = (state.hovered.action == ExplorerActionId::CmdThumbSmaller);
+        c->statusBar.plusHovered = (state.hovered.action == ExplorerActionId::CmdThumbLarger);
+        c->statusBar.render(mb, rctx);
     }
 
     // 7. Grid scrollbar & thumbnail tile overlays (drawn in both Explorer and Minimal modes).
-    if (r.gridScrollbar != nullptr) {
-        r.gridScrollbar->draw(mb, font, theme, s, state.gridScrollbarDragging,
-                state.hovered.action == ExplorerActionId::GridScrollbar
-                        ? state.hovered.scrollbarPart : UiScrollbarPart::None);
-    }
+    c->gridScrollbar.dragging = state.gridScrollbarDragging;
+    c->gridScrollbar.hoveredPart = (state.hovered.action == ExplorerActionId::GridScrollbar)
+            ? state.hovered.scrollbarPart : UiScrollbarPart::None;
+    c->gridScrollbar.render(mb, rctx);
 
     drawExplorerTileOverlays(
             mb, font, theme, s, r.gridRect, state.thumbCellSize,

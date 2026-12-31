@@ -200,12 +200,11 @@ struct ExplorerWindow : public IUiWindowHost {
     std::vector<ExplorerTab> explorerTabs;
     size_t activeTabIndex = 0;
     std::vector<NavTreeItem> navRoots;
-    UiScrollbar navScrollbar;
-    UiScrollbar gridScrollbar;
+    ExplorerControls controls;
     ExplorerRegions explorerRegions;
     ExplorerUiState explorerState;
     std::unique_ptr<LayoutManager> layoutManager =
-            std::make_unique<ExplorerLayout>(explorerRegions, explorerState, navScrollbar, gridScrollbar);
+            std::make_unique<ExplorerLayout>(explorerRegions, explorerState, controls);
     std::vector<ExplorerTileCaption> currentVisibleCaptions;
     std::vector<ExplorerTileTvOverlay> currentVisibleTvOverlays;
     std::vector<UiRect> currentSelectedTiles;
@@ -407,8 +406,8 @@ struct ExplorerWindow : public IUiWindowHost {
         outRight = (thumbnailMode && explorerChromeVisible && explorerRegions.gridRect.valid())
                 ? explorerRegions.gridRect.x1
                 : static_cast<float>(uiW);
-        outBottomMargin = (thumbnailMode && explorerChromeVisible && explorerRegions.statusBar.valid())
-                ? (explorerRegions.statusBar.height() + 18.0f * dpi)
+        outBottomMargin = (thumbnailMode && explorerChromeVisible && controls.statusBar.bounds().valid())
+                ? (controls.statusBar.bounds().height() + 18.0f * dpi)
                 : (22.0f * dpi);
     }
     void contextMenuUiBounds(int& outOffX, int& outOffY, int& outW, int& outH) const override {

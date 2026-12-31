@@ -173,13 +173,14 @@ void ExplorerViewMode::onScroll(ExplorerWindow& app, double, const double yoffse
     }
     double cx = 0.0, cy = 0.0;
     glfwGetCursorPos(window, &cx, &cy);
+    const UiTreeView& navTree = *app.controls.navTree;
     if (app.explorerChromeVisible &&
-        app.explorerRegions.navPane.valid() &&
-        app.explorerRegions.navPane.contains(static_cast<float>(cx), static_cast<float>(cy))) {
-        const float step = std::max(28.0f, app.explorerRegions.navRowHeight * 2.5f);
+        navTree.bounds().valid() &&
+        navTree.bounds().contains(static_cast<float>(cx), static_cast<float>(cy))) {
+        const float step = std::max(28.0f, navTree.rowHeight * 2.5f);
         const float next = std::clamp(
                 app.navScrollY - static_cast<float>(yoffset) * step,
-                0.0f, app.explorerRegions.navMaxScrollY);
+                0.0f, navTree.maxScrollY);
         if (std::abs(next - app.navScrollY) > 0.25f) {
             app.navScrollY = next;
             app.uiDirty = true;

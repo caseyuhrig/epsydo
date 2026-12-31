@@ -1,6 +1,8 @@
 #pragma once
 
+#include "ui/layout_manager.hpp"
 #include "ui/theme.hpp"
+#include "ui/ui_control.hpp"
 #include "ui/ui_font.hpp"
 #include "ui/ui_primitives.hpp"
 #include "ui/ui_scrollbar.hpp"
@@ -10,7 +12,7 @@
 #include <vector>
 
 // Generic indented collapsible tree-view sidebar control (with icons, expand chevrons,
-// optional pin badge, hover/selection highlight, and slim vertical scrollbar).
+// optional pin badge, hover/selection highlight, and owned slim vertical scrollbar).
 struct UiTreeRow {
     uint64_t nodeId = 0;
     std::string label;
@@ -23,30 +25,41 @@ struct UiTreeRow {
 };
 
 struct UiTreeHit {
-    enum class Kind { None, ToggleExpand, Activate };
+    enum class Kind { None, Scrollbar, ToggleExpand, Activate };
     Kind kind = Kind::None;
     int rowIndex = -1;
     uint64_t nodeId = 0;
+    UiScrollbarPart scrollbarPart = UiScrollbarPart::None;
 };
 
-UiTreeHit hitTestUiTreeView(
-        const UiRect& paneRect,
-        float dpiScale,
-        float rowHeight,
-        float scrollY,
-        const std::vector<UiTreeRow>& rows,
-        float px, float py);
+class UiTreeView;
 
-void drawUiTreeView(
-        UiMeshBuilder& mb,
-        UiFontAtlas& font,
-        const Theme& theme,
-        float dpiScale,
-        const UiRect& paneRect,
-        float rowHeight,
-        float scrollY,
-        const std::vector<UiTreeRow>& rows,
-        int hoveredRowIndex,
-        const UiScrollbar& scrollbar,
-        bool scrollbarDragging,
-        UiScrollbarPart hoveredScrollbarPart);
+class TreeViewLayout final : public ExplicitLayout {
+public:
+    explicit TreeViewLayout(UiTreeView& tree) : tree_(tree) {}
+
+protected:
+    void computeExplicit(const LayoutContext& ctx) override;
+
+private:
+    UiTreeView& tree_;
+};
+
+class UiTreeView : public UiControl {
+public:
+    UiTreeView();
+    ~UiTreeView() override = default;
+
+    const std::vector<UiTreeRow>* rows = nullptr;
+    float scrollY = 0.0f;
+    float rowHeight = 28.0f;
+    float maxScrollY = 0.0f;
+    int hoveredRowIndex = -1;
+
+    UiScrollbar scrollbar;
+
+    UiTreeHit hitTestPart(float px, float py) const;
+
+protected:
+    void renderSelf(UiMeshBuilder& mb, const UiRenderContext& ctx) override;
+};

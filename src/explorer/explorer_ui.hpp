@@ -10,6 +10,7 @@
 #include "ui/ui_primitives.hpp"
 #include "ui/ui_scrollbar.hpp"
 #include "ui/ui_search_box.hpp"
+#include "ui/ui_split_pane.hpp"
 #include "ui/ui_status_bar.hpp"
 #include "ui/ui_tab_bar.hpp"
 #include "ui/ui_toolbar.hpp"
@@ -144,47 +145,42 @@ struct ExplorerHitResult {
     bool operator==(const ExplorerHitResult&) const = default;
 };
 
+// Owned reusable UiControl instances composed by an ExplorerWindow.
+struct ExplorerControls {
+    ExplorerControls() {
+        navTree = bodySplit.emplaceChild<UiTreeView>();
+        gridArea = bodySplit.emplaceChild<UiControl>();
+    }
+    ExplorerControls(const ExplorerControls&) = delete;
+    ExplorerControls& operator=(const ExplorerControls&) = delete;
+
+    UiTabBar tabBar;
+    UiBreadcrumbBar breadcrumbBar;
+    UiSearchBox searchBox;
+    UiToolbar commandToolbar;
+    UiSplitPane bodySplit{UiAxis::Horizontal};
+    UiTreeView* navTree = nullptr;
+    UiControl* gridArea = nullptr;
+    UiScrollbar gridScrollbar;
+    UiStatusBar statusBar;
+};
+
 struct ExplorerRegions {
     int fbWidth = 0;
     int fbHeight = 0;
     float dpiScale = 1.0f;
     int borderPx = 1;
 
-    UiRect titleBar;
     UiRect addressBar;
-    UiRect commandBar;
-    UiRect navPane;
-    UiRect navSplitter;
     UiRect gridRect;
-    UiRect statusBar;
-
-    // Interactive sub-rects populated by computeRegions().
-    std::vector<UiRect> tabRects;
-    std::vector<UiRect> tabCloseRects;
-    UiRect newTabRect;
-    UiRect btnMinimize;
-    UiRect btnMaximize;
-    UiRect btnClose;
 
     UiRect btnBack;
     UiRect btnForward;
     UiRect btnUp;
     UiRect btnRefresh;
-    UiRect addressPill;
-    std::vector<UiRect> breadcrumbRects;
-    UiRect searchPill;
-    UiRect searchClearRect;
 
-    UiToolbarLayout commandToolbar;
     UiDropdownLayout dropdown;
-
-    float navRowHeight = 28.0f;
-    float navMaxScrollY = 0.0f;
-    const UiScrollbar* navScrollbar = nullptr;
-    const UiScrollbar* gridScrollbar = nullptr;
-
-    UiRect statusThumbMinus;
-    UiRect statusThumbPlus;
+    ExplorerControls* controls = nullptr;
 };
 
 constexpr float EXPLORER_SEARCH_PAD_LEFT_DIP = UI_SEARCH_PAD_LEFT_DIP;
@@ -256,19 +252,16 @@ struct ExplorerUiState {
     float draggingTabOffsetX = 0.0f;
 };
 
-// Explicit layout manager for an Explorer window (arranges title bar, address bar,
-// command bar, nav sidebar, thumbnail grid, status bar, scrollbars, and active dropdown).
+// Explicit layout manager for an Explorer window (arranges all child UiControls).
 class ExplorerLayout final : public ExplicitLayout {
 public:
     ExplorerLayout(
             ExplorerRegions& regions,
             const ExplorerUiState& state,
-            UiScrollbar& navScrollbar,
-            UiScrollbar& gridScrollbar)
+            ExplorerControls& controls)
             : regions_(regions)
             , state_(state)
-            , navScrollbar_(navScrollbar)
-            , gridScrollbar_(gridScrollbar) {}
+            , controls_(controls) {}
 
 protected:
     void computeExplicit(const LayoutContext& ctx) override;
@@ -276,8 +269,7 @@ protected:
 private:
     ExplorerRegions& regions_;
     const ExplorerUiState& state_;
-    UiScrollbar& navScrollbar_;
-    UiScrollbar& gridScrollbar_;
+    ExplorerControls& controls_;
 };
 
 // Hit-tests client pixel coordinates against computed Explorer regions.
