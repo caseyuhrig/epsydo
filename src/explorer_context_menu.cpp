@@ -89,7 +89,7 @@ UiMenuItem buildSortSubmenu(const ExplorerContextMenuRequest& req) {
 
 UiMenuItem buildSendToSubmenu() {
     std::vector<UiMenuItem> items;
-    items.push_back(act(ExplorerContextAction::CompressToZip, "Compressed (zip) archive", "", kGlyphArchive));
+    items.push_back(act(ExplorerContextAction::CompressToZip, "Compressed (zip)", "", kGlyphArchive));
     return UiMenuItem::submenuItem("Send to", std::move(items), kGlyphSendTo);
 }
 
