@@ -273,6 +273,14 @@ struct WindowHost::Impl {
                 const int x = static_cast<int>(static_cast<short>(LOWORD(lParam)));
                 const int y = static_cast<int>(static_cast<short>(HIWORD(lParam)));
 
+                if (host != nullptr && host->cb.hitTestOverlayClient) {
+                    POINT clientPt{x, y};
+                    if (ScreenToClient(hwnd, &clientPt) &&
+                        host->cb.hitTestOverlayClient(clientPt.x, clientPt.y)) {
+                        return HTCLIENT;
+                    }
+                }
+
                 if (thumbMode && host->cb.hitTestExplorerChrome) {
                     POINT clientPt{x, y};
                     if (ScreenToClient(hwnd, &clientPt)) {
@@ -315,6 +323,9 @@ struct WindowHost::Impl {
                 return HTCAPTION;
             }
             if (msg == WM_NCLBUTTONDOWN) {
+                if (host != nullptr && host->cb.onNonClientMouseDown) {
+                    host->cb.onNonClientMouseDown();
+                }
                 WPARAM wmsz = 0;
                 switch (wParam) {
                     case HTLEFT:        wmsz = WMSZ_LEFT; break;

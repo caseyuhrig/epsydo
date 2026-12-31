@@ -17,7 +17,7 @@ public:
 
     virtual bool isVisible(const ExplorerWindow& app) const = 0;
     virtual bool blocksCursorAutoHide(const ExplorerWindow& app) const { return isVisible(app); }
-    virtual bool wantsClientHitTest(const ExplorerWindow& app) const { return isVisible(app); }
+    virtual bool wantsClientHitTest(const ExplorerWindow& app, int /*cx*/, int /*cy*/) const { return isVisible(app); }
     virtual bool blocksHoverPreview(const ExplorerWindow& app) const { return isVisible(app); }
 
     // Return true if the input event was consumed by this overlay.

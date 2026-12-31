@@ -380,13 +380,21 @@ std::unique_ptr<ExplorerWindow> createWindowApp(
 
     platform::WindowHostCallbacks hostCallbacks;
     hostCallbacks.isMonitorBackdropActive = [&app]() { return app.useMonitorBackdropWindow(); };
-    hostCallbacks.isThumbnailMode = [&app]() { return app.thumbnailMode || app.overlays.wantsClientHitTest(app); };
+    hostCallbacks.isThumbnailMode = [&app]() { return app.thumbnailMode; };
     hostCallbacks.isImageZoomed = [&app]() { return app.isImageZoomed(); };
     hostCallbacks.isTransferInProgress = [&app]() { return app.transferInProgress; };
+    hostCallbacks.hitTestOverlayClient = [&app](const int x, const int y) {
+        return app.overlays.wantsClientHitTest(app, x, y);
+    };
     hostCallbacks.hitTestExplorerChrome = [&app](const int x, const int y) {
-        if (app.overlays.wantsClientHitTest(app)) return platform::ChromeHit::Client;
         return hitTestExplorerWindowChrome(app.explorerRegions, app.explorerState,
                 static_cast<float>(x), static_cast<float>(y));
+    };
+    hostCallbacks.onNonClientMouseDown = [&app]() {
+        if (app.overlays.contextMenu.isOpen()) {
+            app.closeContextMenu();
+            app.renderSlot(app.active(), /*waitForPresent=*/false);
+        }
     };
     hostCallbacks.onCloseRequested = [&app]() { app.closeRequested = true; };
     hostCallbacks.onContextMenuRequested = [&app](const int sx, const int sy) {

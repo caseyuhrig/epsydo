@@ -7,9 +7,9 @@ bool UiOverlayStack::anyVisible(const ExplorerWindow& app) const {
     return false;
 }
 
-bool UiOverlayStack::wantsClientHitTest(const ExplorerWindow& app) const {
+bool UiOverlayStack::wantsClientHitTest(const ExplorerWindow& app, const int cx, const int cy) const {
     for (const UiOverlay* layer : layers()) {
-        if (layer->wantsClientHitTest(app)) return true;
+        if (layer->wantsClientHitTest(app, cx, cy)) return true;
     }
     return false;
 }

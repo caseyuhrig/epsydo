@@ -37,6 +37,13 @@ bool ContextMenuOverlay::close() {
     return wasActive;
 }
 
+bool ContextMenuOverlay::wantsClientHitTest(const ExplorerWindow& app, const int cx, const int cy) const {
+    if (!menu_.isOpen()) return false;
+    int uiOffX = 0, uiOffY = 0, uiW = 1, uiH = 1;
+    app.contextMenuUiBounds(uiOffX, uiOffY, uiW, uiH);
+    return menu_.hitTestAnyPanel(static_cast<float>(cx - uiOffX), static_cast<float>(cy - uiOffY));
+}
+
 bool ContextMenuOverlay::onKey(
         ExplorerWindow& app, const int key, const int, const int action, const int) {
     if (!menu_.isOpen()) return false;
@@ -87,13 +94,19 @@ bool ContextMenuOverlay::onMouseButton(
             uiW, uiH, app.currentDpiScale(), app.uiFontForWindow());
     if (res.invokedActionId != 0) {
         app.executeContextMenuAction(static_cast<ExplorerContextAction>(res.invokedActionId));
-    } else if (res.closed) {
+        return true;
+    }
+    if (res.closed) {
         app.closeContextMenu();
-    } else if (res.consumed) {
+        // Clicked outside the menu: dismiss it and let the click/drag proceed immediately.
+        return false;
+    }
+    if (res.consumed) {
         app.uiDirty = true;
         app.needsRender = true;
+        return true;
     }
-    return true;
+    return false;
 }
 
 bool ContextMenuOverlay::onCursorPos(ExplorerWindow& app, const double cx, const double cy) {

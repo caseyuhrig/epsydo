@@ -59,7 +59,7 @@ public:
 
     bool isVisible(const ExplorerWindow& app) const override;
     bool blocksCursorAutoHide(const ExplorerWindow&) const override { return hovered_; }
-    bool wantsClientHitTest(const ExplorerWindow&) const override { return false; }
+    bool wantsClientHitTest(const ExplorerWindow&, int, int) const override { return false; }
     bool blocksHoverPreview(const ExplorerWindow&) const override { return false; }
 
     bool onMouseButton(ExplorerWindow& app, int button, int action, int mods, double cx, double cy) override;

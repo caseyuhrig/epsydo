@@ -17,7 +17,7 @@ public:
     ModalOverlay modal;
 
     bool anyVisible(const ExplorerWindow& app) const;
-    bool wantsClientHitTest(const ExplorerWindow& app) const;
+    bool wantsClientHitTest(const ExplorerWindow& app, int cx, int cy) const;
     bool blocksCursorAutoHide(const ExplorerWindow& app) const;
     bool blocksHoverPreview(const ExplorerWindow& app) const;
 

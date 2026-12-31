@@ -29,6 +29,7 @@ public:
     bool close();
 
     bool isVisible(const ExplorerWindow&) const override { return menu_.isOpen(); }
+    bool wantsClientHitTest(const ExplorerWindow& app, int cx, int cy) const override;
     bool onKey(ExplorerWindow& app, int key, int scancode, int action, int mods) override;
     bool onMouseButton(ExplorerWindow& app, int button, int action, int mods, double cx, double cy) override;
     bool onCursorPos(ExplorerWindow& app, double cx, double cy) override;

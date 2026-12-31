@@ -105,7 +105,9 @@ struct WindowHostCallbacks {
     std::function<bool()> isThumbnailMode;
     std::function<bool()> isImageZoomed;
     std::function<bool()> isTransferInProgress;
+    std::function<bool(int clientX, int clientY)> hitTestOverlayClient;
     std::function<ChromeHit(int clientX, int clientY)> hitTestExplorerChrome;
+    std::function<void()> onNonClientMouseDown;
     std::function<void()> onCloseRequested;
     std::function<void(int screenX, int screenY)> onContextMenuRequested;
     std::function<void()> onParentFolderRequested;

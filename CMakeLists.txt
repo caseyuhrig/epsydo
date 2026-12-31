@@ -109,6 +109,9 @@ endif()
 if(WIN32)
     set_target_properties(cobbletext PROPERTIES MSVC_RUNTIME_LIBRARY MultiThreaded)
     target_compile_definitions(cobbletext PRIVATE NOMINMAX _CRT_SECURE_NO_WARNINGS)
+    if(MSVC)
+        target_compile_options(cobbletext PRIVATE /MP)
+    endif()
 endif()
 target_include_directories(cobbletext PUBLIC "${cobbletext_src_SOURCE_DIR}/include")
 target_include_directories(cobbletext PRIVATE
@@ -267,7 +270,7 @@ if(WIN32)
     )
     target_link_options(epsydo PRIVATE /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup)
     if(MSVC)
-        target_compile_options(epsydo PRIVATE /Zi)
+        target_compile_options(epsydo PRIVATE /Z7 /MP)
         target_link_options(epsydo PRIVATE /DEBUG:FULL /OPT:REF /OPT:ICF)
     endif()
 endif()
@@ -308,6 +311,9 @@ target_link_libraries(epsydo_tests PRIVATE glfw WebP::webp WebP::webpdemux libzi
 if(WIN32)
     set_target_properties(epsydo_tests PROPERTIES MSVC_RUNTIME_LIBRARY MultiThreaded)
     target_compile_definitions(epsydo_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    if(MSVC)
+        target_compile_options(epsydo_tests PRIVATE /MP)
+    endif()
     target_link_libraries(epsydo_tests PRIVATE
         gdi32
         user32

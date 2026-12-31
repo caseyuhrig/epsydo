@@ -7,16 +7,20 @@
 #   CMAKE                 Path to Windows cmake.exe (defaults to cmake.exe on PATH)
 #   EPSYDO_BUILD_DIR      Optional Windows staging directory (defaults to %LOCALAPPDATA%\epsydo-build)
 # Usage:
-#   ./build.sh            Build epsydo.exe
-#   ./build.sh --test     Build and run the data-safety tests instead
+#   ./build.sh                Build epsydo.exe (fast incremental build)
+#   ./build.sh --test         Build and run the data-safety tests instead
+#   ./build.sh --reconfigure  Force CMake + vcpkg reconfigure before building
 set -euo pipefail
 
 RUN_TESTS=0
-case "${1:-}" in
-    "") ;;
-    --test) RUN_TESTS=1 ;;
-    *) echo "Usage: $0 [--test]" >&2; exit 2 ;;
-esac
+FORCE_CONFIGURE=0
+for arg in "$@"; do
+    case "$arg" in
+        --test) RUN_TESTS=1 ;;
+        --reconfigure) FORCE_CONFIGURE=1 ;;
+        *) echo "Usage: $0 [--test] [--reconfigure]" >&2; exit 2 ;;
+    esac
+done
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 CMAKE="${CMAKE:-$(command -v cmake.exe || true)}"
@@ -93,20 +97,112 @@ if [[ -n "$(find "$STAGE/source/assets" -type f -name '*.ico' -newer "$STAGE/sou
     touch "$STAGE/source/assets/epsydo.rc"
 fi
 
-# MSBuild's CL.read.1.tlog omits staged project headers under source/src/, so header edits
-# (e.g. struct layout changes) can leave stale .obj files behind and cause ABI crashes.
-# Invalidate epsydo's .obj directory whenever any staged header is at least as new as any .obj.
-NEWEST_HDR="$(find "$STAGE/source/src" -type f \( -name '*.h' -o -name '*.hpp' \) -printf '%T@ %p\n' | sort -nr | head -n 1 | cut -d' ' -f2-)"
-for TARGET in epsydo epsydo_tests; do
-    OBJ_DIR="$STAGE/build/$TARGET.dir/Release"
-    if [[ -d "$OBJ_DIR" && -n "$NEWEST_HDR" ]]; then
-        STALE_OBJS="$(find "$OBJ_DIR" -maxdepth 1 -type f -name '*.obj' ! -newer "$NEWEST_HDR")"
-        if [[ -n "$STALE_OBJS" ]]; then
-            echo "Header changed ($(basename "$NEWEST_HDR")); invalidating stale $TARGET .obj files..."
-            rm -rf "$OBJ_DIR"
-        fi
-    fi
-done
+# MSBuild's CL.read.1.tlog can omit staged project headers under source/src/, so header edits
+# (e.g. struct layout changes) could otherwise leave stale .obj files behind.
+# Compute exact transitive local #include dependencies and invalidate ONLY the affected .obj files.
+if command -v python3 >/dev/null 2>&1; then
+    python3 - "$STAGE" "$RUN_TESTS" <<'PY'
+import os, re, sys
+
+stage = sys.argv[1]
+run_tests = sys.argv[2] == "1"
+src_root = os.path.join(stage, "source", "src")
+tests_root = os.path.join(stage, "source", "tests")
+include_re = re.compile(r'^\s*#\s*include\s+"([^"]+)"')
+
+# Map file path -> mtime and direct local includes
+direct_includes = {}
+mtimes = {}
+cpp_by_stem = {}
+
+def resolve_include(from_file, inc):
+    cand = os.path.normpath(os.path.join(os.path.dirname(from_file), inc))
+    if os.path.isfile(cand):
+        return cand
+    cand2 = os.path.normpath(os.path.join(src_root, inc))
+    if os.path.isfile(cand2):
+        return cand2
+    return None
+
+for root_dir in (src_root, tests_root):
+    if not os.path.isdir(root_dir):
+        continue
+    for dp, _, fns in os.walk(root_dir):
+        for fn in fns:
+            ext = os.path.splitext(fn)[1].lower()
+            if ext not in (".h", ".hpp", ".cpp", ".c", ".cc", ".inl"):
+                continue
+            p = os.path.normpath(os.path.join(dp, fn))
+            try:
+                mtimes[p] = os.path.getmtime(p)
+            except OSError:
+                continue
+            incs = []
+            try:
+                with open(p, "r", encoding="utf-8", errors="ignore") as f:
+                    for line in f:
+                        m = include_re.match(line)
+                        if m:
+                            r = resolve_include(p, m.group(1))
+                            if r is not None:
+                                incs.append(r)
+            except OSError:
+                pass
+            direct_includes[p] = incs
+            if ext in (".cpp", ".c", ".cc"):
+                stem = os.path.splitext(fn)[0].lower()
+                cpp_by_stem.setdefault(stem, []).append(p)
+
+max_dep_cache = {}
+def max_dep_mtime(path, visiting=None):
+    if path in max_dep_cache:
+        return max_dep_cache[path]
+    if visiting is None:
+        visiting = set()
+    if path in visiting:
+        return mtimes.get(path, 0.0)
+    visiting.add(path)
+    best = mtimes.get(path, 0.0)
+    for inc in direct_includes.get(path, ()):
+        t = max_dep_mtime(inc, visiting)
+        if t > best:
+            best = t
+    visiting.remove(path)
+    max_dep_cache[path] = best
+    return best
+
+targets = ["epsydo_tests"] if run_tests else ["epsydo"]
+for target in targets:
+    obj_dir = os.path.join(stage, "build", f"{target}.dir", "Release")
+    if not os.path.isdir(obj_dir):
+        continue
+    removed = []
+    for dp, _, fns in os.walk(obj_dir):
+        for fn in fns:
+            if not fn.lower().endswith(".obj"):
+                continue
+            stem = os.path.splitext(fn)[0].lower()
+            cpps = cpp_by_stem.get(stem)
+            if not cpps:
+                continue
+            obj_path = os.path.join(dp, fn)
+            try:
+                obj_mtime = os.path.getmtime(obj_path)
+            except OSError:
+                continue
+            newest = max(max_dep_mtime(c) for c in cpps)
+            if newest >= obj_mtime:
+                try:
+                    os.remove(obj_path)
+                    removed.append(fn)
+                except OSError:
+                    pass
+    if removed:
+        sample = ", ".join(sorted(removed)[:5])
+        suffix = f" (+{len(removed) - 5} more)" if len(removed) > 5 else ""
+        print(f"Invalidated {len(removed)} stale {target} .obj file(s): {sample}{suffix}")
+PY
+fi
 
 CONFIGURE_ARGS=(
     -S "$STAGE_WIN/source"
@@ -125,11 +221,28 @@ if [[ -n "${FILAMENT_ROOT:-}" ]]; then
     CONFIGURE_ARGS+=("-DFILAMENT_ROOT=${FILAMENT_ROOT//\\//}")
 fi
 
-# Redirect stdin from /dev/null so Windows cmake.exe/vcpkg.exe do not block on WSL2 interop.
-"$CMAKE" "${CONFIGURE_ARGS[@]}" < /dev/null
+# Skip redundant CMake + vcpkg configure when CMakeCache.txt is up-to-date.
+STAMP_FILE="$STAGE/build/.configure_stamp"
+CONFIG_SIG="${CONFIGURE_ARGS[*]}"
+NEED_CONFIGURE="$FORCE_CONFIGURE"
+if [[ ! -f "$STAGE/build/CMakeCache.txt" || ! -f "$STAMP_FILE" ]]; then
+    NEED_CONFIGURE=1
+elif [[ "$(cat "$STAMP_FILE" 2>/dev/null || true)" != "$CONFIG_SIG" ]]; then
+    NEED_CONFIGURE=1
+elif [[ "$STAGE/source/CMakeLists.txt" -nt "$STAMP_FILE" ]]; then
+    NEED_CONFIGURE=1
+elif [[ -f "$STAGE/source/vcpkg.json" && "$STAGE/source/vcpkg.json" -nt "$STAMP_FILE" ]]; then
+    NEED_CONFIGURE=1
+fi
+
+if [[ "$NEED_CONFIGURE" == 1 ]]; then
+    # Redirect stdin from /dev/null so Windows cmake.exe/vcpkg.exe do not block on WSL2 interop.
+    "$CMAKE" "${CONFIGURE_ARGS[@]}" < /dev/null
+    printf '%s' "$CONFIG_SIG" > "$STAMP_FILE"
+fi
 
 if [[ "$RUN_TESTS" == 1 ]]; then
-    "$CMAKE" --build "$STAGE_WIN/build" --config Release --target epsydo_tests < /dev/null
+    "$CMAKE" --build "$STAGE_WIN/build" --config Release --target epsydo_tests --parallel -- /m /nologo /v:minimal < /dev/null
     # WSL paths have no Recycle Bin, which makes them a safe place to test that case.
     NO_BIN_DIR="$(mktemp -d)"
     TEST_TMP="$(mktemp -d "$STAGE/test-tmp.XXXXXX")"
@@ -141,7 +254,7 @@ if [[ "$RUN_TESTS" == 1 ]]; then
     exit
 fi
 
-"$CMAKE" --build "$STAGE_WIN/build" --config Release < /dev/null
+"$CMAKE" --build "$STAGE_WIN/build" --config Release --target epsydo --parallel -- /m /nologo /v:minimal < /dev/null
 
 # Write to a temp file and atomically rename so epsydo.exe gets a fresh Linux inode (9P QID);
 # otherwise Windows' WSL2 p9rdr.sys can keep executing a stale cached PE image section!
