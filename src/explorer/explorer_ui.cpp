@@ -7,7 +7,7 @@ namespace {
 
 std::vector<UiToolbarButtonSpec> buildCommandToolbarSpecs(const ExplorerUiState& state) {
     std::vector<UiToolbarButtonSpec> specs;
-    auto addBtn = [&](const ExplorerActionId act, const std::string& label, const uint32_t icon,
+    auto addBtn = [&](const ExplorerActionId act, const std::string& label, const UiIcon icon,
                       const bool active, const bool enabled, const bool hasChevron = false,
                       const bool alignRight = false) {
         specs.push_back({static_cast<int>(act), label, icon, active, enabled, hasChevron, alignRight, false});
@@ -18,24 +18,24 @@ std::vector<UiToolbarButtonSpec> buildCommandToolbarSpecs(const ExplorerUiState&
         specs.push_back(sep);
     };
 
-    addBtn(ExplorerActionId::CmdNewFolder, "New", 0xE710, false, true);
+    addBtn(ExplorerActionId::CmdNewFolder, "New", UiIcon::Add, false, true);
     addSep();
-    addBtn(ExplorerActionId::CmdRename, "Rename", 0xE8AC, false, state.selectedCount == 1);
-    addBtn(ExplorerActionId::CmdDelete, "Delete", 0xE74D, false, state.selectedCount > 0);
+    addBtn(ExplorerActionId::CmdRename, "Rename", UiIcon::Rename, false, state.selectedCount == 1);
+    addBtn(ExplorerActionId::CmdDelete, "Delete", UiIcon::Delete, false, state.selectedCount > 0);
     addSep();
-    addBtn(ExplorerActionId::CmdSortMenu, "Sort", 0xE8CB,
+    addBtn(ExplorerActionId::CmdSortMenu, "Sort", UiIcon::Sort,
             state.openDropdown == ExplorerDropdownKind::Sort, true, true);
-    addBtn(ExplorerActionId::CmdViewMenu, "View", state.galleryMode ? 0xF0E2 : 0xE80A,
+    addBtn(ExplorerActionId::CmdViewMenu, "View", state.galleryMode ? UiIcon::ViewGallery : UiIcon::ViewGrid,
             state.openDropdown == ExplorerDropdownKind::View, true, true);
-    addBtn(ExplorerActionId::CmdFilterMenu, "Filter", 0xE71C,
+    addBtn(ExplorerActionId::CmdFilterMenu, "Filter", UiIcon::Filter,
             state.openDropdown == ExplorerDropdownKind::Filter ||
             state.filterType != ExplorerFilterType::All ||
             state.filterOrient != ExplorerOrientationFilter::Any ||
             state.filterColor != 0,
             true, true);
-    addBtn(ExplorerActionId::CmdToolsMenu, "Tools", 0xE90F,
+    addBtn(ExplorerActionId::CmdToolsMenu, "Tools", UiIcon::Tools,
             state.openDropdown == ExplorerDropdownKind::Tools || state.similarReviewActive, true, true);
-    addBtn(ExplorerActionId::CmdToggleChrome, "Minimal (N)", 0, false, true, false, true);
+    addBtn(ExplorerActionId::CmdToggleChrome, "Minimal (N)", UiIcon::None, false, true, false, true);
     return specs;
 }
 
@@ -431,13 +431,13 @@ void buildExplorerUiMesh(
 
         // 3. Address bar (nav buttons, breadcrumb pill, search box).
         drawUiIconButton(mb, font, theme, s, r.btnBack, state.canGoBack,
-                state.hovered.action == ExplorerActionId::NavBack, 0xE72B, UiFallbackIcon::ArrowLeft);
+                state.hovered.action == ExplorerActionId::NavBack, UiIcon::ArrowLeft);
         drawUiIconButton(mb, font, theme, s, r.btnForward, state.canGoForward,
-                state.hovered.action == ExplorerActionId::NavForward, 0xE72A, UiFallbackIcon::ArrowRight);
+                state.hovered.action == ExplorerActionId::NavForward, UiIcon::ArrowRight);
         drawUiIconButton(mb, font, theme, s, r.btnUp, state.canGoUp,
-                state.hovered.action == ExplorerActionId::NavUp, 0xE74A, UiFallbackIcon::ArrowUp);
+                state.hovered.action == ExplorerActionId::NavUp, UiIcon::ArrowUp);
         drawUiIconButton(mb, font, theme, s, r.btnRefresh, true,
-                state.hovered.action == ExplorerActionId::NavRefresh, 0xE72C, UiFallbackIcon::Refresh);
+                state.hovered.action == ExplorerActionId::NavRefresh, UiIcon::Refresh);
 
         drawUiBreadcrumbBar(
                 mb, font, theme, s, r.addressPill,

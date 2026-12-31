@@ -1,4 +1,5 @@
 #include "ui/modal_dialog.hpp"
+#include "ui/ui_icons.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -467,7 +468,8 @@ void appendModalDialogMesh(
         mb.rect(box, checked ? pal.accent : offBg, dip(4.0f, s));
         mb.rect(box, (checked || hov) ? pal.accent : offBorder, dip(4.0f, s), std::max(1.0f, dip(1.2f, s)));
         if (checked) {
-            mb.iconGlyph(font, 0xE73E, dip(12.0f, s), (box.x0 + box.x1) * 0.5f, cy, ThemeColor{255, 255, 255, 255});
+            drawUiIcon(mb, font, UiIcon::Check, dip(12.0f, s),
+                    (box.x0 + box.x1) * 0.5f, cy, ThemeColor{255, 255, 255, 255}, s);
         }
         mb.text(font, state.config.checkboxLabel, UiFontSize::Regular,
                 box.x1 + dip(9.0f, s), l.checkboxRow.y0, l.checkboxRow.height(), true, titleCol, &l.checkboxRow);

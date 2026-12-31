@@ -1,4 +1,5 @@
 #include "explorer/tile_overlays.hpp"
+#include "ui/ui_icons.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -202,8 +203,8 @@ void drawTileSelectionBadges(
         mb.softShadow(badge, 0.0f, dip(1.0f, s), side * 0.5f, dip(5.0f, s), {0, 0, 0, 130});
         mb.rect(badge, fill, side * 0.5f);
         mb.rect(badge, ThemeColor{255, 255, 255, 255}, side * 0.5f, std::max(1.0f, dip(1.5f, s)));
-        mb.iconGlyph(font, 0xE73E, dip(11.0f, s),
-                (badge.x0 + badge.x1) * 0.5f, (badge.y0 + badge.y1) * 0.5f, checkCol);
+        drawUiIcon(mb, font, UiIcon::Check, dip(11.0f, s),
+                (badge.x0 + badge.x1) * 0.5f, (badge.y0 + badge.y1) * 0.5f, checkCol, s);
     }
 }
 

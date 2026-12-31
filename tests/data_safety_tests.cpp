@@ -18,6 +18,9 @@
 #include "../src/media/media_decode.hpp"
 #include "../src/core/settings.hpp"
 #include "../src/media/similar_images.hpp"
+#include "../src/ui/container_layouts.hpp"
+#include "../src/ui/ui_control.hpp"
+#include "../src/ui/ui_icons.hpp"
 
 // Included as source to reach the PATH functions, which are private to this file.
 #include "../src/core/install.cpp"
@@ -1359,6 +1362,104 @@ void compressedFileRoundTripAndSafetyTests() {
     }
 }
 
+void uiControlAndContainerLayoutTests() {
+    // Semantic UiIcon glyph resolution.
+    CHECK(uiIconFluentGlyph(UiIcon::None) == 0);
+    CHECK(uiIconFluentGlyph(UiIcon::Add) == 0xE710);
+    CHECK(uiIconFluentGlyph(UiIcon::Close) == 0xE8BB);
+    CHECK(uiIconFluentGlyph(UiIcon::Check) == 0xE73E);
+
+    // BoxLayout (Horizontal with fixed + flex children + hit-testing).
+    {
+        UiControl bar;
+        bar.setLayoutManager(std::make_unique<BoxLayout>(bar, UiAxis::Horizontal, 4.0f, 10.0f));
+        auto* left = bar.emplaceChild<UiControl>();
+        left->setSizeHint({40.0f, 20.0f});
+        auto* middle = bar.emplaceChild<UiControl>();
+        middle->setSizeHint({0.0f, 20.0f, 0.0f, 0.0f, 1e9f, 1e9f, 1.0f});
+        auto* right = bar.emplaceChild<UiControl>();
+        right->setSizeHint({60.0f, 20.0f});
+
+        LayoutContext ctx;
+        ctx.bounds = {0.0f, 0.0f, 300.0f, 40.0f};
+        ctx.dpiScale = 1.0f;
+        bar.layout(ctx);
+
+        // Usable width: 300 - 20 (pad) - 8 (2 gaps) = 272 -> middle gets 272 - 100 = 172.
+        CHECK(std::abs(left->bounds().x0 - 10.0f) < 0.01f);
+        CHECK(std::abs(left->bounds().width() - 40.0f) < 0.01f);
+        CHECK(std::abs(middle->bounds().x0 - 54.0f) < 0.01f);
+        CHECK(std::abs(middle->bounds().width() - 172.0f) < 0.01f);
+        CHECK(std::abs(right->bounds().x0 - 230.0f) < 0.01f);
+        CHECK(std::abs(right->bounds().width() - 60.0f) < 0.01f);
+        CHECK(bar.hitTest(25.0f, 20.0f) == left);
+        CHECK(bar.hitTest(120.0f, 20.0f) == middle);
+        CHECK(bar.hitTest(260.0f, 20.0f) == right);
+        right->setVisible(false);
+        CHECK(bar.hitTest(260.0f, 20.0f) == &bar);
+    }
+
+    // DockLayout (Top + Bottom + Fill).
+    {
+        UiControl root;
+        auto dock = std::make_unique<DockLayout>(root, 0.0f, 1.0f);
+        DockLayout* dockPtr = dock.get();
+        root.setLayoutManager(std::move(dock));
+
+        auto* top = root.emplaceChild<UiControl>();
+        top->setSizeHint({0.0f, 38.0f});
+        dockPtr->setDock(top, UiDock::Top);
+
+        auto* bottom = root.emplaceChild<UiControl>();
+        bottom->setSizeHint({0.0f, 26.0f});
+        dockPtr->setDock(bottom, UiDock::Bottom);
+
+        auto* body = root.emplaceChild<UiControl>();
+        dockPtr->setDock(body, UiDock::Fill);
+
+        LayoutContext ctx;
+        ctx.bounds = {0.0f, 0.0f, 800.0f, 600.0f};
+        ctx.dpiScale = 1.0f;
+        root.layout(ctx);
+
+        CHECK(std::abs(top->bounds().y0 - 0.0f) < 0.01f && std::abs(top->bounds().y1 - 38.0f) < 0.01f);
+        CHECK(std::abs(bottom->bounds().y0 - 574.0f) < 0.01f && std::abs(bottom->bounds().y1 - 600.0f) < 0.01f);
+        CHECK(std::abs(body->bounds().y0 - 39.0f) < 0.01f && std::abs(body->bounds().y1 - 573.0f) < 0.01f);
+    }
+
+    // SplitLayout (normal split + narrow collapse).
+    {
+        UiControl splitHost;
+        auto split = std::make_unique<SplitLayout>(splitHost, UiAxis::Horizontal);
+        SplitLayout* splitPtr = split.get();
+        splitPtr->splitPosDip = 200.0f;
+        splitPtr->minFirstDip = 140.0f;
+        splitPtr->collapseBelowDip = 420.0f;
+        splitHost.setLayoutManager(std::move(split));
+
+        auto* nav = splitHost.emplaceChild<UiControl>();
+        auto* content = splitHost.emplaceChild<UiControl>();
+
+        LayoutContext wide;
+        wide.bounds = {0.0f, 0.0f, 1000.0f, 500.0f};
+        wide.dpiScale = 1.0f;
+        splitHost.layout(wide);
+        CHECK(!splitPtr->isCollapsed());
+        CHECK(std::abs(nav->bounds().width() - 200.0f) < 0.01f);
+        CHECK(std::abs(content->bounds().x0 - 201.0f) < 0.01f);
+        CHECK(splitPtr->splitterRect().valid());
+
+        LayoutContext narrow;
+        narrow.bounds = {0.0f, 0.0f, 360.0f, 500.0f};
+        narrow.dpiScale = 1.0f;
+        splitHost.layout(narrow);
+        CHECK(splitPtr->isCollapsed());
+        CHECK(!nav->bounds().valid());
+        CHECK(std::abs(content->bounds().width() - 360.0f) < 0.01f);
+        CHECK(!splitPtr->splitterRect().valid());
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -1409,6 +1510,7 @@ int main() {
             {"engineering review fixes (settings, media interrogator, stamps, favorites, GIF)", engineeringReviewFixesTests},
             {"context menu classification and type-aware building", contextMenuClassificationAndBuildTests},
             {"compressed file (libzip + libarchive) round-trip and Zip-Slip safety", compressedFileRoundTripAndSafetyTests},
+            {"UiControl, UiIcon, and container LayoutManagers (Box, Dock, Split)", uiControlAndContainerLayoutTests},
     };
     for (const Test& test : tests) {
         std::printf("%s\n", test.name);

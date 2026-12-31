@@ -1,5 +1,6 @@
 #include "ui/ui_breadcrumb_bar.hpp"
 #include "core/file_utils.hpp"
+#include "ui/ui_icons.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -102,7 +103,6 @@ void drawUiBreadcrumbBar(
         const int hoveredSegmentIndex) {
     if (!pillRect.valid()) return;
     const float s = dpiScale;
-    const float stroke1 = std::max(1.0f, std::round(1.1f * s));
     const float pillRad = dip(5.0f, s);
 
     mb.rect(pillRect, theme.addressPillBg, pillRad);
@@ -133,13 +133,8 @@ void drawUiBreadcrumbBar(
         if (!isLast && i + 1 < segmentRects.size() && segmentRects[i + 1].valid()) {
             const float chevCx = seg.x1 + dip(7.0f, s);
             if (chevCx + dip(4.0f, s) <= pillRect.x1 - dip(4.0f, s)) {
-                if (font.hasIconFont()) {
-                    mb.iconGlyph(font, 0xE76C, dip(9.5f, s), chevCx,
-                            (seg.y0 + seg.y1) * 0.5f, theme.iconMuted, &pillRect);
-                } else {
-                    mb.drawChevronRight(chevCx, (seg.y0 + seg.y1) * 0.5f,
-                            dip(3.4f, s), stroke1, theme.iconMuted);
-                }
+                drawUiIcon(mb, font, UiIcon::ChevronRight, dip(9.5f, s), chevCx,
+                        (seg.y0 + seg.y1) * 0.5f, theme.iconMuted, s, &pillRect);
             }
         }
     }

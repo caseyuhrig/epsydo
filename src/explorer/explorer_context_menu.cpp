@@ -1,6 +1,7 @@
 #include "explorer/explorer_context_menu.hpp"
 
 #include "core/compressed_file.hpp"
+#include "ui/ui_icons.hpp"
 
 #include <filesystem>
 #include <string>
@@ -9,26 +10,25 @@
 
 namespace {
 
-// Segoe Fluent Icons glyph constants (render cleanly when icon font is present; skipped otherwise).
-constexpr uint32_t kGlyphOpen = 0xE8E5;
-constexpr uint32_t kGlyphNewTab = 0xE710;
-constexpr uint32_t kGlyphNewWindow = 0xE8A7;
-constexpr uint32_t kGlyphFolderOpen = 0xED25;
-constexpr uint32_t kGlyphCopy = 0xE8C8;
-constexpr uint32_t kGlyphRename = 0xE8AC;
-constexpr uint32_t kGlyphDelete = 0xE74D;
-constexpr uint32_t kGlyphStar = 0xE734;
-constexpr uint32_t kGlyphInfo = 0xE946;
-constexpr uint32_t kGlyphSort = 0xE8CB;
-constexpr uint32_t kGlyphView = 0xE80A;
-constexpr uint32_t kGlyphArchive = 0xF012;
-constexpr uint32_t kGlyphSendTo = 0xE724;
-constexpr uint32_t kGlyphSlideshow = 0xE786;
-constexpr uint32_t kGlyphTransform = 0xE7AD;
-constexpr uint32_t kGlyphSize = 0xE740;
-constexpr uint32_t kGlyphRefresh = 0xE72C;
-constexpr uint32_t kGlyphNewFolder = 0xE8F4;
-constexpr uint32_t kGlyphUp = 0xE74A;
+constexpr uint32_t kGlyphOpen = uiIconFluentGlyph(UiIcon::Open);
+constexpr uint32_t kGlyphNewTab = uiIconFluentGlyph(UiIcon::Add);
+constexpr uint32_t kGlyphNewWindow = uiIconFluentGlyph(UiIcon::NewWindow);
+constexpr uint32_t kGlyphFolderOpen = uiIconFluentGlyph(UiIcon::FolderOpen);
+constexpr uint32_t kGlyphCopy = uiIconFluentGlyph(UiIcon::Copy);
+constexpr uint32_t kGlyphRename = uiIconFluentGlyph(UiIcon::Rename);
+constexpr uint32_t kGlyphDelete = uiIconFluentGlyph(UiIcon::Delete);
+constexpr uint32_t kGlyphStar = uiIconFluentGlyph(UiIcon::Star);
+constexpr uint32_t kGlyphInfo = uiIconFluentGlyph(UiIcon::Info);
+constexpr uint32_t kGlyphSort = uiIconFluentGlyph(UiIcon::Sort);
+constexpr uint32_t kGlyphView = uiIconFluentGlyph(UiIcon::ViewGrid);
+constexpr uint32_t kGlyphArchive = uiIconFluentGlyph(UiIcon::Archive);
+constexpr uint32_t kGlyphSendTo = uiIconFluentGlyph(UiIcon::SendTo);
+constexpr uint32_t kGlyphSlideshow = uiIconFluentGlyph(UiIcon::Slideshow);
+constexpr uint32_t kGlyphTransform = uiIconFluentGlyph(UiIcon::Transform);
+constexpr uint32_t kGlyphSize = uiIconFluentGlyph(UiIcon::Resize);
+constexpr uint32_t kGlyphRefresh = uiIconFluentGlyph(UiIcon::Refresh);
+constexpr uint32_t kGlyphNewFolder = uiIconFluentGlyph(UiIcon::NewFolder);
+constexpr uint32_t kGlyphUp = uiIconFluentGlyph(UiIcon::ArrowUp);
 
 UiMenuItem act(
         const ExplorerContextAction a,

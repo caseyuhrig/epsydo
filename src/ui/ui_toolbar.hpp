@@ -2,9 +2,9 @@
 
 #include "ui/theme.hpp"
 #include "ui/ui_font.hpp"
+#include "ui/ui_icons.hpp"
 #include "ui/ui_primitives.hpp"
 
-#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -13,7 +13,7 @@
 struct UiToolbarButtonSpec {
     int actionId = 0;
     std::string label;
-    uint32_t fluentIcon = 0;
+    UiIcon icon = UiIcon::None;
     bool active = false;
     bool enabled = true;
     bool hasChevron = false;
@@ -24,7 +24,7 @@ struct UiToolbarButtonSpec {
 struct UiToolbarButton {
     int actionId = 0;
     std::string label;
-    uint32_t fluentIcon = 0;
+    UiIcon icon = UiIcon::None;
     UiRect rect;
     bool active = false;
     bool enabled = true;
@@ -34,14 +34,6 @@ struct UiToolbarButton {
 struct UiToolbarLayout {
     std::vector<UiToolbarButton> buttons;
     std::vector<float> separatorsX;
-};
-
-enum class UiFallbackIcon {
-    None,
-    ArrowLeft,
-    ArrowRight,
-    ArrowUp,
-    Refresh,
 };
 
 UiToolbarLayout computeUiToolbarLayout(
@@ -69,5 +61,4 @@ void drawUiIconButton(
         const UiRect& rect,
         bool enabled,
         bool hovered,
-        uint32_t fluentIcon,
-        UiFallbackIcon fallback);
+        UiIcon icon);

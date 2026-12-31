@@ -1,32 +1,9 @@
 #include "ui/ui_menu.hpp"
+#include "ui/ui_icons.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <utility>
-
-namespace {
-
-// Draws a crisp right-pointing chevron ">" for submenu rows.
-void drawSubmenuChevron(
-        UiMeshBuilder& mb,
-        UiFontAtlas& font,
-        const float cx,
-        const float cy,
-        const float scale,
-        const ThemeColor color,
-        const UiRect& clip) {
-    if (font.hasIconFont()) {
-        mb.iconGlyph(font, 0xE76C, dip(9.5f, scale), cx, cy, color, &clip);
-        return;
-    }
-    const float w = dip(3.2f, scale);
-    const float h = dip(4.2f, scale);
-    const float thick = std::max(1.2f, dip(1.3f, scale));
-    mb.line(cx - w * 0.5f, cy - h, cx + w * 0.6f, cy, thick, color);
-    mb.line(cx + w * 0.6f, cy, cx - w * 0.5f, cy + h, thick, color);
-}
-
-}  // namespace
 
 void VulkanUiMenuRenderer::drawPanel(
         const UiMenuPanelLayout& panel,
@@ -82,12 +59,8 @@ void VulkanUiMenuRenderer::drawPanel(
                 const float dotR = dip(2.6f, s);
                 mb_.rectClipped(markCx - dotR, cy - dotR, markCx + dotR, cy + dotR,
                         theme.accent, panel.rect, dotR);
-            } else if (font_.hasIconFont()) {
-                mb_.iconGlyph(font_, 0xE73E, dip(11.5f, s), markCx, cy, theme.accent, &clip);
             } else {
-                const float st = std::max(1.3f, dip(1.5f, s));
-                mb_.line(markCx - dip(4.0f, s), cy, markCx - dip(1.0f, s), cy + dip(3.0f, s), st, theme.accent);
-                mb_.line(markCx - dip(1.2f, s), cy + dip(3.0f, s), markCx + dip(4.2f, s), cy - dip(3.2f, s), st, theme.accent);
+                drawUiIcon(mb_, font_, UiIcon::Check, dip(11.5f, s), markCx, cy, theme.accent, s, &clip);
             }
         } else if (it.iconGlyph != 0 && font_.hasIconFont()) {
             const ThemeColor iconCol = it.enabled ? theme.iconDefault : theme.textDisabled;
@@ -100,7 +73,7 @@ void VulkanUiMenuRenderer::drawPanel(
 
         if (it.hasSubmenu()) {
             const float chevCx = ir.x1 - dip(13.0f, s);
-            drawSubmenuChevron(mb_, font_, chevCx, cy, s, secFg, clip);
+            drawUiIcon(mb_, font_, UiIcon::ChevronRight, dip(9.5f, s), chevCx, cy, secFg, s, &clip);
         } else if (!it.shortcut.empty()) {
             const float sw = font_.measureText(it.shortcut, UiFontSize::Small).width;
             mb_.text(font_, it.shortcut, UiFontSize::Small,

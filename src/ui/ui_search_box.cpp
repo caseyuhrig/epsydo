@@ -1,4 +1,5 @@
 #include "ui/ui_search_box.hpp"
+#include "ui/ui_icons.hpp"
 #include "ui/ui_text_input.hpp"
 
 #include <algorithm>
@@ -97,10 +98,7 @@ void drawUiSearchBox(
     } else {
         const float scx = pillRect.x1 - dip(16.0f, s);
         const float scy = (pillRect.y0 + pillRect.y1) * 0.5f;
-        if (font.hasIconFont()) {
-            mb.iconGlyph(font, 0xE721, dip(13.5f, s), scx, scy, view.focused ? theme.accent : theme.iconMuted);
-        } else {
-            mb.drawMagnifier(scx, scy, dip(6.0f, s), stroke12, view.focused ? theme.accent : theme.iconMuted);
-        }
+        drawUiIcon(mb, font, UiIcon::Search, dip(13.5f, s), scx, scy,
+                view.focused ? theme.accent : theme.iconMuted, s);
     }
 }

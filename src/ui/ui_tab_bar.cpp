@@ -1,4 +1,5 @@
 #include "ui/ui_tab_bar.hpp"
+#include "ui/ui_icons.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -79,7 +80,6 @@ void drawUiTabBar(
         const IUiTabModel& model,
         const UiTabBarVisualState& state) {
     const float s = dpiScale;
-    const float stroke1 = std::max(1.0f, std::round(1.1f * s));
     const float tabRad = dip(6.0f, s);
     const float iconSz = dip(16.0f, s);
     const size_t count = model.tabCount();
@@ -128,11 +128,7 @@ void drawUiTabBar(
                 const float ccx = (closeR.x0 + closeR.x1) * 0.5f;
                 const float ccy = (closeR.y0 + closeR.y1) * 0.5f;
                 const ThemeColor col = closeHover ? theme.textPrimary : theme.iconMuted;
-                if (font.hasIconFont()) {
-                    mb.iconGlyph(font, 0xE8BB, dip(9.5f, s), ccx, ccy, col, &tr);
-                } else {
-                    mb.drawCloseX(ccx, ccy, dip(4.0f, s), stroke1, col);
-                }
+                drawUiIcon(mb, font, UiIcon::Close, dip(9.5f, s), ccx, ccy, col, s, &tr);
             }
         }
     };
@@ -161,11 +157,7 @@ void drawUiTabBar(
         }
         const float px = (l.newTabRect.x0 + l.newTabRect.x1) * 0.5f;
         const float py = (l.newTabRect.y0 + l.newTabRect.y1) * 0.5f;
-        if (font.hasIconFont()) {
-            mb.iconGlyph(font, 0xE710, dip(12.0f, s), px, py, theme.iconDefault);
-        } else {
-            mb.drawPlus(px, py, dip(5.5f, s), stroke1, theme.iconDefault);
-        }
+        drawUiIcon(mb, font, UiIcon::Add, dip(12.0f, s), px, py, theme.iconDefault, s);
     }
 
     // Window caption buttons (Min / Max / Close).
@@ -178,42 +170,14 @@ void drawUiTabBar(
     drawCapBg(l.btnMaximize, state.maxHovered, state.maxPressed, theme.itemHover, theme.itemPressed);
     drawCapBg(l.btnClose, state.closeHovered, state.closePressed, theme.closeHoverBg, theme.closePressedBg);
 
-    {
-        const float cx = (l.btnMinimize.x0 + l.btnMinimize.x1) * 0.5f;
-        const float cy = (l.btnMinimize.y0 + l.btnMinimize.y1) * 0.5f;
-        if (font.hasIconFont()) {
-            mb.iconGlyph(font, 0xE921, dip(10.5f, s), cx, cy, theme.iconDefault);
-        } else {
-            mb.rect(cx - dip(5.0f, s), cy, cx + dip(5.0f, s), cy + stroke1, theme.iconDefault);
-        }
-    }
-    {
-        const float cx = (l.btnMaximize.x0 + l.btnMaximize.x1) * 0.5f;
-        const float cy = (l.btnMaximize.y0 + l.btnMaximize.y1) * 0.5f;
-        if (font.hasIconFont()) {
-            mb.iconGlyph(font, state.maximized ? 0xE923 : 0xE922, dip(10.5f, s), cx, cy, theme.iconDefault);
-        } else {
-            const float half = dip(4.8f, s);
-            if (state.maximized) {
-                mb.rect(cx - half + dip(1.5f, s), cy - half - dip(1.5f, s),
-                        cx + half + dip(1.5f, s), cy + half - dip(1.5f, s), theme.iconDefault, 0.0f, stroke1);
-                mb.rect(cx - half - dip(1.0f, s), cy - half + dip(1.0f, s),
-                        cx + half - dip(1.0f, s), cy + half + dip(1.0f, s), theme.titleBarBg);
-                mb.rect(cx - half - dip(1.0f, s), cy - half + dip(1.0f, s),
-                        cx + half - dip(1.0f, s), cy + half + dip(1.0f, s), theme.iconDefault, 0.0f, stroke1);
-            } else {
-                mb.rect(cx - half, cy - half, cx + half, cy + half, theme.iconDefault, 0.0f, stroke1);
-            }
-        }
-    }
-    {
-        const float cx = (l.btnClose.x0 + l.btnClose.x1) * 0.5f;
-        const float cy = (l.btnClose.y0 + l.btnClose.y1) * 0.5f;
-        const ThemeColor closeCol = state.closeHovered ? ThemeColor{255, 255, 255, 255} : theme.iconDefault;
-        if (font.hasIconFont()) {
-            mb.iconGlyph(font, 0xE8BB, dip(10.5f, s), cx, cy, closeCol);
-        } else {
-            mb.drawCloseX(cx, cy, dip(4.8f, s), stroke1, closeCol);
-        }
-    }
+    drawUiIcon(mb, font, UiIcon::Minimize, dip(10.5f, s),
+            (l.btnMinimize.x0 + l.btnMinimize.x1) * 0.5f, (l.btnMinimize.y0 + l.btnMinimize.y1) * 0.5f,
+            theme.iconDefault, s);
+    drawUiIcon(mb, font, state.maximized ? UiIcon::Restore : UiIcon::Maximize, dip(10.5f, s),
+            (l.btnMaximize.x0 + l.btnMaximize.x1) * 0.5f, (l.btnMaximize.y0 + l.btnMaximize.y1) * 0.5f,
+            theme.iconDefault, s, nullptr, theme.titleBarBg);
+    const ThemeColor closeCol = state.closeHovered ? ThemeColor{255, 255, 255, 255} : theme.iconDefault;
+    drawUiIcon(mb, font, UiIcon::Close, dip(10.5f, s),
+            (l.btnClose.x0 + l.btnClose.x1) * 0.5f, (l.btnClose.y0 + l.btnClose.y1) * 0.5f,
+            closeCol, s);
 }

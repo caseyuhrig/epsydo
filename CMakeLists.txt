@@ -179,6 +179,7 @@ add_executable(epsydo
     src/explorer/batch_ops_controller.cpp
     src/explorer/command_router.cpp
     src/core/compressed_file.cpp
+    src/ui/container_layouts.cpp
     src/ui/context_menu_overlay.cpp
     src/core/delete_plan.cpp
     src/core/favorites.cpp
@@ -219,8 +220,10 @@ add_executable(epsydo
     src/explorer/tile_overlays.cpp
     src/ui/toast_overlay.cpp
     src/ui/ui_breadcrumb_bar.cpp
+    src/ui/ui_control.cpp
     src/ui/ui_dropdown_menu.cpp
     src/ui/ui_font.cpp
+    src/ui/ui_icons.cpp
     src/ui/ui_menu.cpp
     src/ui/ui_overlay_stack.cpp
     src/ui/ui_scrollbar.cpp
@@ -319,6 +322,8 @@ add_executable(epsydo_tests EXCLUDE_FROM_ALL
     src/media/media_art/wikipedia_media_art_provider.cpp
     src/core/settings.cpp
     src/media/similar_images.cpp
+    src/ui/container_layouts.cpp
+    src/ui/ui_control.cpp
     src/core/zip_file.cpp
     src/platform/win32_crash.cpp
     src/platform/win32_file_ops.cpp

@@ -1,4 +1,5 @@
 #include "ui/ui_tree_view.hpp"
+#include "ui/ui_icons.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -40,7 +41,6 @@ void drawUiTreeView(
         const UiScrollbarPart hoveredSbPart) {
     if (!paneRect.valid()) return;
     const float s = dpiScale;
-    const float stroke1 = std::max(1.0f, std::round(1.1f * s));
     const float padTop = dip(6.0f, s);
     const float rowPadX = dip(6.0f, s);
     const float rowRight = scrollbar.track.valid()
@@ -73,16 +73,8 @@ void drawUiTreeView(
         const float indent = dip(10.0f + static_cast<float>(row.depth) * 14.0f, s);
         const float chevCx = paneRect.x0 + indent + dip(6.0f, s);
         if (row.hasChildren) {
-            if (font.hasIconFont()) {
-                mb.iconGlyph(font, row.expanded ? 0xE70D : 0xE76C, dip(9.5f, s), chevCx, cy, theme.iconMuted, &navClip);
-            } else if (cy >= paneRect.y0 + dip(4.0f, s) && cy <= paneRect.y1 - dip(4.0f, s) &&
-                       chevCx + dip(4.0f, s) <= rowRight) {
-                if (row.expanded) {
-                    mb.drawChevronDown(chevCx, cy, dip(3.5f, s), stroke1, theme.iconMuted);
-                } else {
-                    mb.drawChevronRight(chevCx, cy, dip(3.5f, s), stroke1, theme.iconMuted);
-                }
-            }
+            drawUiIcon(mb, font, row.expanded ? UiIcon::ChevronDown : UiIcon::ChevronRight,
+                    dip(9.5f, s), chevCx, cy, theme.iconMuted, s, &navClip);
         }
 
         float contentX = paneRect.x0 + indent + dip(18.0f, s);
@@ -99,11 +91,7 @@ void drawUiTreeView(
                 theme.textPrimary, &navClip);
 
         if (row.isPinned) {
-            if (font.hasIconFont()) {
-                mb.iconGlyph(font, 0xE718, dip(11.0f, s), rowRight - dip(10.0f, s), cy, theme.iconMuted, &navClip);
-            } else if (cy >= paneRect.y0 + dip(5.0f, s) && cy <= paneRect.y1 - dip(5.0f, s)) {
-                mb.drawPin(rowRight - dip(10.0f, s), cy, dip(4.4f, s), stroke1, theme.iconMuted);
-            }
+            drawUiIcon(mb, font, UiIcon::Pin, dip(11.0f, s), rowRight - dip(10.0f, s), cy, theme.iconMuted, s, &navClip);
         }
     }
 

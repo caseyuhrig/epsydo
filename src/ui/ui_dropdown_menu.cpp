@@ -1,4 +1,5 @@
 #include "ui/ui_dropdown_menu.hpp"
+#include "ui/ui_icons.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -193,12 +194,8 @@ void drawUiDropdownMenu(
                 const float dotR = dip(2.6f, s);
                 mb.rectClipped(markCx - dotR, cy - dotR, markCx + dotR, cy + dotR,
                         theme.accent, layout.rect, dotR);
-            } else if (font.hasIconFont()) {
-                mb.iconGlyph(font, 0xE73E, dip(11.0f, s), markCx, cy, theme.accent, &itemClip);
-            } else if (cy - dip(3.5f, s) >= layout.rect.y0 && cy + dip(3.5f, s) <= layout.rect.y1) {
-                const float st = std::max(1.3f, dip(1.5f, s));
-                mb.line(markCx - dip(4.0f, s), cy, markCx - dip(1.0f, s), cy + dip(3.0f, s), st, theme.accent);
-                mb.line(markCx - dip(1.2f, s), cy + dip(3.0f, s), markCx + dip(4.2f, s), cy - dip(3.2f, s), st, theme.accent);
+            } else {
+                drawUiIcon(mb, font, UiIcon::Check, dip(11.0f, s), markCx, cy, theme.accent, s, &itemClip);
             }
         }
         const float textX = it.rect.x0 + dip(26.0f, s);

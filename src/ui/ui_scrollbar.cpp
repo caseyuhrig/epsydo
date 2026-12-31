@@ -1,4 +1,5 @@
 #include "ui/ui_scrollbar.hpp"
+#include "ui/ui_icons.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -121,12 +122,6 @@ void UiScrollbar::draw(
     const float dnCy = (down.y0 + down.y1) * 0.5f;
     const ThemeColor upCol = (hoveredPart == UiScrollbarPart::Up) ? theme.textPrimary : sbCol;
     const ThemeColor dnCol = (hoveredPart == UiScrollbarPart::Down) ? theme.textPrimary : sbCol;
-    if (font.hasIconFont()) {
-        mb.iconGlyph(font, 0xEDDB, dip(7.5f, dpiScale), upCx, upCy, upCol);
-        mb.iconGlyph(font, 0xEDDC, dip(7.5f, dpiScale), dnCx, dnCy, dnCol);
-    } else {
-        const float stroke1 = std::max(1.0f, std::round(1.1f * dpiScale));
-        mb.drawChevronDown(dnCx, dnCy, dip(2.8f, dpiScale), stroke1, dnCol);
-        mb.drawChevronUp(upCx, upCy, dip(2.8f, dpiScale), stroke1, upCol);
-    }
+    drawUiIcon(mb, font, UiIcon::ScrollUp, dip(7.5f, dpiScale), upCx, upCy, upCol, dpiScale);
+    drawUiIcon(mb, font, UiIcon::ScrollDown, dip(7.5f, dpiScale), dnCx, dnCy, dnCol, dpiScale);
 }

@@ -21,10 +21,9 @@ UiToolbarLayout computeUiToolbarLayout(
 
     auto measureBtnWidth = [&](const UiToolbarButtonSpec& sp) -> float {
         const float textW = font.measureText(sp.label, UiFontSize::Regular).width;
-        return dip(18.0f, s) + (sp.fluentIcon != 0 ? iconPad : 0.0f) + textW + (sp.hasChevron ? chevPad : 0.0f);
+        return dip(18.0f, s) + (sp.icon != UiIcon::None ? iconPad : 0.0f) + textW + (sp.hasChevron ? chevPad : 0.0f);
     };
 
-    // Reserve right-side space for any right-aligned buttons so left-aligned buttons stay clear of them.
     float rightReserve = padX;
     bool hasRightButtons = false;
     for (const auto& sp : specs) {
@@ -50,14 +49,13 @@ UiToolbarLayout computeUiToolbarLayout(
         const float w = measureBtnWidth(sp);
         if (cx + w > leftMaxX) continue;
         l.buttons.push_back({
-            sp.actionId, sp.label, sp.fluentIcon,
+            sp.actionId, sp.label, sp.icon,
             {cx, cy - btnH * 0.5f, cx + w, cy + btnH * 0.5f},
             sp.active, sp.enabled, sp.hasChevron
         });
         cx += w + gap;
     }
 
-    // Place right-aligned buttons from right edge inward if they fit without overlapping left buttons.
     float rx = barRect.x1 - padX;
     for (auto it = specs.rbegin(); it != specs.rend(); ++it) {
         const auto& sp = *it;
@@ -65,7 +63,7 @@ UiToolbarLayout computeUiToolbarLayout(
         const float w = measureBtnWidth(sp);
         if (rx - w <= cx) break;
         l.buttons.push_back({
-            sp.actionId, sp.label, sp.fluentIcon,
+            sp.actionId, sp.label, sp.icon,
             {rx - w, cy - btnH * 0.5f, rx, cy + btnH * 0.5f},
             sp.active, sp.enabled, sp.hasChevron
         });
@@ -94,7 +92,6 @@ void drawUiToolbar(
         const int hoveredButtonIndex) {
     if (!barRect.valid()) return;
     const float s = dpiScale;
-    const float stroke1 = std::max(1.0f, std::round(1.1f * s));
 
     for (const float sx : layout.separatorsX) {
         mb.rect(sx, barRect.y0 + dip(10.0f, s), sx + 1.0f, barRect.y1 - dip(10.0f, s), theme.separator);
@@ -113,21 +110,16 @@ void drawUiToolbar(
                 : (btn.active ? theme.accent : theme.iconDefault);
         float tx = btn.rect.x0 + dip(9.0f, s);
         const float btnCy = (btn.rect.y0 + btn.rect.y1) * 0.5f;
-        if (btn.fluentIcon != 0 && font.hasIconFont()) {
-            mb.iconGlyph(font, btn.fluentIcon, dip(13.5f, s), tx + dip(6.0f, s), btnCy, ic);
+        if (btn.icon != UiIcon::None && font.hasIconFont()) {
+            drawUiIcon(mb, font, btn.icon, dip(13.5f, s), tx + dip(6.0f, s), btnCy, ic, s);
             tx += dip(18.0f, s);
         }
         mb.text(font, btn.label, UiFontSize::Regular,
                 tx, btn.rect.y0, btn.rect.height(), true, tc, &btn.rect);
         if (btn.hasChevron) {
             const float chevCx = btn.rect.x1 - dip(10.0f, s);
-            if (font.hasIconFont()) {
-                mb.iconGlyph(font, 0xE70D, dip(8.5f, s), chevCx, btnCy + dip(0.5f, s),
-                        btn.enabled ? theme.iconMuted : theme.textDisabled);
-            } else {
-                mb.drawChevronDown(chevCx, btnCy, dip(3.0f, s), stroke1,
-                        btn.enabled ? theme.iconMuted : theme.textDisabled);
-            }
+            drawUiIcon(mb, font, UiIcon::ChevronDown, dip(8.5f, s), chevCx, btnCy + dip(0.5f, s),
+                    btn.enabled ? theme.iconMuted : theme.textDisabled, s);
         }
     }
 }
@@ -140,27 +132,14 @@ void drawUiIconButton(
         const UiRect& rect,
         const bool enabled,
         const bool hovered,
-        const uint32_t fluentIcon,
-        const UiFallbackIcon fallback) {
+        const UiIcon icon) {
     if (!rect.valid()) return;
     const float s = dpiScale;
-    const float stroke12 = std::max(1.2f, 1.35f * s);
     if (enabled && hovered) {
         mb.rect(rect, theme.itemHover, dip(4.0f, s));
     }
     const float cx = (rect.x0 + rect.x1) * 0.5f;
     const float cy = (rect.y0 + rect.y1) * 0.5f;
     const ThemeColor col = enabled ? theme.iconDefault : theme.textDisabled;
-    if (font.hasIconFont() && fluentIcon != 0) {
-        mb.iconGlyph(font, fluentIcon, dip(15.5f, s), cx, cy, col);
-        return;
-    }
-    const float r = dip(7.0f, s);
-    switch (fallback) {
-        case UiFallbackIcon::ArrowLeft: mb.drawArrowLeft(cx, cy, r, stroke12, col); break;
-        case UiFallbackIcon::ArrowRight: mb.drawArrowRight(cx, cy, r, stroke12, col); break;
-        case UiFallbackIcon::ArrowUp: mb.drawArrowUp(cx, cy, r, stroke12, col); break;
-        case UiFallbackIcon::Refresh: mb.drawRefresh(cx, cy, r, stroke12, col); break;
-        case UiFallbackIcon::None: break;
-    }
+    drawUiIcon(mb, font, icon, dip(15.5f, s), cx, cy, col, s);
 }
