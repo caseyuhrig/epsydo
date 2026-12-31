@@ -196,13 +196,6 @@ void onMouseButton(GLFWwindow* window, const int button, const int action, const
         app->uiDirty = true;
         app->needsRender = true;
     }
-    if (uiHit.action == ExplorerActionId::DropdownDismiss) {
-        app->modals.closeDropdown();
-        return;
-    }
-    if (uiHit.action == ExplorerActionId::DropdownBackdrop) {
-        return;
-    }
     if (!middleClick &&
         (uiHit.action == ExplorerActionId::CmdSortMenu ||
          uiHit.action == ExplorerActionId::CmdViewMenu ||
@@ -491,33 +484,19 @@ void onCursorPos(GLFWwindow* window, const double xpos, const double ypos) {
 
         const ExplorerHitResult hit = hitTestExplorerUi(
                 app->explorerRegions, app->explorerState, static_cast<float>(xpos), static_cast<float>(ypos));
-        // When a toolbar dropdown is open, hovering onto another dropdown trigger smoothly switches menus.
-        if (app->modals.openDropdown() != ExplorerDropdownKind::None) {
-            if (hit.action == ExplorerActionId::CmdSortMenu && app->modals.openDropdown() != ExplorerDropdownKind::Sort) {
-                app->modals.setOpenDropdown(ExplorerDropdownKind::Sort);
-            } else if (hit.action == ExplorerActionId::CmdViewMenu && app->modals.openDropdown() != ExplorerDropdownKind::View) {
-                app->modals.setOpenDropdown(ExplorerDropdownKind::View);
-            } else if (hit.action == ExplorerActionId::CmdFilterMenu && app->modals.openDropdown() != ExplorerDropdownKind::Filter) {
-                app->modals.setOpenDropdown(ExplorerDropdownKind::Filter);
-            } else if (hit.action == ExplorerActionId::CmdToolsMenu && app->modals.openDropdown() != ExplorerDropdownKind::Tools) {
-                app->modals.setOpenDropdown(ExplorerDropdownKind::Tools);
-            }
-        }
         if (hit != app->explorerState.hovered) {
             app->explorerState.hovered = hit;
             app->uiDirty = true;
             app->needsRender = true;
         }
 
-        // Update cursor shape: pointing finger on clickable sidebar items, buttons, tabs, breadcrumbs, dropdown items, arrows, and tiles!
+        // Update cursor shape: pointing finger on clickable sidebar items, buttons, tabs, breadcrumbs, arrows, and tiles!
         platform::CursorShape desiredCursor = platform::CursorShape::Arrow;
         int hoveredThumbIdx = -1;
         if (hit.action == ExplorerActionId::NavSplitter) {
             desiredCursor = platform::CursorShape::ResizeEW;
         } else if (hit.action == ExplorerActionId::NavScrollbar ||
-                   hit.action == ExplorerActionId::GridScrollbar ||
-                   hit.action == ExplorerActionId::DropdownBackdrop ||
-                   hit.action == ExplorerActionId::DropdownDismiss) {
+                   hit.action == ExplorerActionId::GridScrollbar) {
             desiredCursor = platform::CursorShape::Arrow;
         } else if (hit.action == ExplorerActionId::GridArea) {
             hoveredThumbIdx = app->thumbGrid.hitTest(static_cast<int>(xpos), static_cast<int>(ypos));

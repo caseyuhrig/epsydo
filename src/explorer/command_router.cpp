@@ -357,31 +357,6 @@ void CommandRouter::handleExplorerAction(const ExplorerHitResult& hit, const boo
             win_.modals.setOpenDropdown(win_.modals.openDropdown() == ExplorerDropdownKind::Tools
                     ? ExplorerDropdownKind::None : ExplorerDropdownKind::Tools);
             break;
-        case ExplorerActionId::DropdownColorSwatch:
-            if (hit.index >= 0 && hit.index <= 9) {
-                const int nextCol = (hit.index == win_.filters.filterColor) ? 0 : hit.index;
-                win_.filters.filterColor = nextCol;
-                win_.filters.similarReviewActive = false;
-                win_.modals.closeDropdown();
-                if (win_.filters.filterColor != 0) {
-                    win_.filters.ensureColorMasksCachedForFolder();
-                }
-                win_.filters.applyAndRefresh(true);
-            }
-            break;
-        case ExplorerActionId::DropdownItem:
-            if (hit.index >= 0 && static_cast<size_t>(hit.index) < win_.explorerRegions.dropdown.items.size()) {
-                const auto& item = win_.explorerRegions.dropdown.items[static_cast<size_t>(hit.index)];
-                if (!item.isSeparator && item.enabled) {
-                    handleExplorerDropdownAction(static_cast<ExplorerMenuAction>(item.actionId));
-                }
-            }
-            break;
-        case ExplorerActionId::DropdownDismiss:
-            win_.modals.closeDropdown();
-            break;
-        case ExplorerActionId::DropdownBackdrop:
-            break;
         case ExplorerActionId::CmdThumbSmaller:
             enqueue(WindowCommand::withDelta(WindowCommandKind::AdjustThumbSize, -24));
             break;

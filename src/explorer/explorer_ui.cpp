@@ -39,7 +39,9 @@ std::vector<UiToolbarButtonSpec> buildCommandToolbarSpecs(const ExplorerUiState&
     return specs;
 }
 
-std::vector<UiDropdownItem> buildDropdownItems(const ExplorerUiState& state) {
+}  // namespace
+
+std::vector<UiDropdownItem> buildExplorerDropdownItems(const ExplorerUiState& state) {
     std::vector<UiDropdownItem> items;
     auto pushItem = [&](const ExplorerMenuAction act, const std::string& label,
                         const std::string& shortcut, const bool checked,
@@ -101,8 +103,6 @@ std::vector<UiDropdownItem> buildDropdownItems(const ExplorerUiState& state) {
     }
     return items;
 }
-
-}  // namespace
 
 void ExplorerLayout::computeExplicit(const LayoutContext& ctx) {
     ExplorerRegions& r = regions_;
@@ -220,23 +220,9 @@ void ExplorerLayout::computeExplicit(const LayoutContext& ctx) {
     c.breadcrumbBar.model = &state.breadcrumbs;
     c.breadcrumbBar.layout(makeSubCtx(crumbRect));
 
-    // Command bar toolbar & active dropdown menu.
+    // Command bar toolbar (dropdown menus live on UiOverlayStack::dropdown).
     c.commandToolbar.specs = buildCommandToolbarSpecs(state);
     c.commandToolbar.layout(makeSubCtx(commandBarRect));
-    if (state.openDropdown != ExplorerDropdownKind::None) {
-        ExplorerActionId anchorAct = ExplorerActionId::None;
-        if (state.openDropdown == ExplorerDropdownKind::Sort) anchorAct = ExplorerActionId::CmdSortMenu;
-        else if (state.openDropdown == ExplorerDropdownKind::View) anchorAct = ExplorerActionId::CmdViewMenu;
-        else if (state.openDropdown == ExplorerDropdownKind::Filter) anchorAct = ExplorerActionId::CmdFilterMenu;
-        else if (state.openDropdown == ExplorerDropdownKind::Tools) anchorAct = ExplorerActionId::CmdToolsMenu;
-
-        const UiRect anchorRect = c.commandToolbar.buttonRectForAction(static_cast<int>(anchorAct));
-        if (anchorRect.valid()) {
-            const float minW = (state.openDropdown == ExplorerDropdownKind::Filter) ? 256.0f : 196.0f;
-            r.dropdown = computeUiDropdownLayout(
-                    anchorRect, fbWidth, fbHeight, r.dpiScale, font, buildDropdownItems(state), minW, 10);
-        }
-    }
 
     // Body split pane (UiTreeView | splitter | gridArea).
     c.bodySplit.splitLayout().splitPosDip = static_cast<float>(state.navPaneWidthDip);
@@ -270,28 +256,6 @@ ExplorerHitResult hitTestExplorerUi(
             return {ExplorerActionId::GridArea, -1, 0};
         }
         return {};
-    }
-
-    // Active toolbar dropdown menu takes top hit-test priority.
-    if (state.openDropdown != ExplorerDropdownKind::None && r.dropdown.rect.valid()) {
-        const UiDropdownHit ddHit = hitTestUiDropdown(r.dropdown, px, py);
-        if (ddHit.kind == UiDropdownHit::Kind::ColorSwatch) {
-            return {ExplorerActionId::DropdownColorSwatch, ddHit.index, 0};
-        }
-        if (ddHit.kind == UiDropdownHit::Kind::Item) {
-            return {ExplorerActionId::DropdownItem, ddHit.index, 0};
-        }
-        if (ddHit.kind == UiDropdownHit::Kind::Backdrop) {
-            return {ExplorerActionId::DropdownBackdrop, -1, 0};
-        }
-        if (const int btnIdx = c->commandToolbar.hitTestButton(px, py); btnIdx >= 0) {
-            const auto act = static_cast<ExplorerActionId>(c->commandToolbar.buttons[static_cast<size_t>(btnIdx)].actionId);
-            if (act == ExplorerActionId::CmdSortMenu || act == ExplorerActionId::CmdViewMenu ||
-                act == ExplorerActionId::CmdFilterMenu || act == ExplorerActionId::CmdToolsMenu) {
-                return {act, btnIdx, 0};
-            }
-        }
-        return {ExplorerActionId::DropdownDismiss, -1, 0};
     }
 
     // Title bar (caption buttons, tabs, "+", drag strip).
@@ -489,17 +453,6 @@ void buildExplorerUiMesh(
             state.captionsVisible, state.selectedCount,
             state.visibleCaptions, state.visibleTvOverlays, state.visibleSelectedTiles);
 
-    // 8. Active toolbar dropdown popup menu (floats above grid & tile overlays).
-    if (state.chromeVisible && state.openDropdown != ExplorerDropdownKind::None && r.dropdown.rect.valid()) {
-        UiDropdownHit ddHov;
-        if (state.hovered.action == ExplorerActionId::DropdownItem) {
-            ddHov = {UiDropdownHit::Kind::Item, state.hovered.index};
-        } else if (state.hovered.action == ExplorerActionId::DropdownColorSwatch) {
-            ddHov = {UiDropdownHit::Kind::ColorSwatch, state.hovered.index};
-        }
-        drawUiDropdownMenu(mb, font, theme, s, r.dropdown, state.filterColor, ddHov);
-    }
-
-    // 9. Custom 1px rounded outer window border.
+    // 8. Custom 1px rounded outer window border.
     drawUiWindowBorder(mb, theme, r.fbWidth, r.fbHeight, s, r.borderPx, state.focused);
 }

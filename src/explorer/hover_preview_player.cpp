@@ -31,7 +31,7 @@ bool HoverPreviewPlayer::stop() {
 }
 
 void HoverPreviewPlayer::updateTarget(ExplorerWindow& app, const int hitIndex) {
-    if (!app.thumbnailMode || app.modals.openDropdown() != ExplorerDropdownKind::None ||
+    if (!app.thumbnailMode ||
         app.overlays.blocksHoverPreview(app) ||
         app.tabDragging || app.tearOffDragActive ||
         app.navSplitterDragging || app.navScrollbarDragging || app.gridScrollbarDragging ||
@@ -88,7 +88,7 @@ void HoverPreviewPlayer::tick(ExplorerWindow& app) {
     if (app.shared != nullptr) {
         app.shared->flushAudioHoverVolumeIfDue(/*force=*/false);
     }
-    if (!app.thumbnailMode || app.modals.openDropdown() != ExplorerDropdownKind::None ||
+    if (!app.thumbnailMode ||
         app.overlays.blocksHoverPreview(app) ||
         app.tabDragging || app.tearOffDragActive ||
         app.navSplitterDragging || app.navScrollbarDragging || app.gridScrollbarDragging) {

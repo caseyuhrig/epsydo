@@ -123,10 +123,6 @@ enum class ExplorerActionId {
     CmdThumbSmaller,
     CmdThumbLarger,
     CmdToggleChrome,
-    DropdownItem,
-    DropdownColorSwatch,
-    DropdownBackdrop,
-    DropdownDismiss,
     NavTreeToggleExpand,
     NavTreeActivate,
     NavScrollbar,
@@ -179,7 +175,6 @@ struct ExplorerRegions {
     UiRect btnUp;
     UiRect btnRefresh;
 
-    UiDropdownLayout dropdown;
     ExplorerControls* controls = nullptr;
 };
 
@@ -271,6 +266,9 @@ private:
     const ExplorerUiState& state_;
     ExplorerControls& controls_;
 };
+
+// Builds the Explorer-specific dropdown menu items for the currently open toolbar menu.
+std::vector<UiDropdownItem> buildExplorerDropdownItems(const ExplorerUiState& state);
 
 // Hit-tests client pixel coordinates against computed Explorer regions.
 ExplorerHitResult hitTestExplorerUi(

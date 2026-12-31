@@ -21,6 +21,7 @@
 #include "../src/ui/container_layouts.hpp"
 #include "../src/ui/ui_control.hpp"
 #include "../src/ui/ui_icons.hpp"
+#include "../src/ui/ui_input_router.hpp"
 
 // Included as source to reach the PATH functions, which are private to this file.
 #include "../src/core/install.cpp"
@@ -1457,6 +1458,56 @@ void uiControlAndContainerLayoutTests() {
         CHECK(!nav->bounds().valid());
         CHECK(std::abs(content->bounds().width() - 360.0f) < 0.01f);
         CHECK(!splitPtr->splitterRect().valid());
+    }
+
+    // UiInputRouter (hover/leave, pointer capture, focus key routing, scroll bubbling).
+    {
+        struct TestControl : UiControl {
+            int moves = 0, downs = 0, ups = 0, leaves = 0, scrolls = 0, keys = 0;
+            bool handleScroll = false;
+            platform::CursorShape shape = platform::CursorShape::Arrow;
+            platform::CursorShape cursorShape() const override { return shape; }
+            bool onMouseMove(float, float) override { moves++; return true; }
+            bool onMouseDown(float, float, int, int) override { downs++; return true; }
+            bool onMouseUp(float, float, int, int) override { ups++; return true; }
+            void onMouseLeave() override { leaves++; }
+            bool onScroll(float, float) override { scrolls++; return handleScroll; }
+            bool onKey(int, int, int, int) override { keys++; return true; }
+        };
+
+        TestControl root;
+        root.handleScroll = true;
+        auto* btn = root.emplaceChild<TestControl>();
+        btn->shape = platform::CursorShape::Hand;
+        root.setBounds({0.0f, 0.0f, 200.0f, 100.0f});
+        btn->setBounds({10.0f, 10.0f, 60.0f, 40.0f});
+
+        UiInputRouter router;
+        router.setRoot(&root);
+
+        router.dispatchMouseMove(nullptr, 25.0f, 25.0f);
+        CHECK(router.hovered() == btn);
+        CHECK(router.desiredCursor() == platform::CursorShape::Hand);
+        CHECK(btn->moves == 1);
+
+        // Scroll bubbles from btn -> root when btn declines.
+        CHECK(router.dispatchScroll(nullptr, 0.0f, 1.0f));
+        CHECK(btn->scrolls == 1 && root.scrolls == 1);
+
+        // Pointer capture keeps events going to btn even outside btn's bounds.
+        router.dispatchMouseDown(nullptr, 25.0f, 25.0f, 0, 0);
+        router.capturePointer(btn);
+        router.dispatchMouseMove(nullptr, 150.0f, 80.0f);
+        CHECK(btn->moves == 2 && btn->leaves == 0);
+        router.releasePointer(btn);
+        router.dispatchMouseUp(nullptr, 150.0f, 80.0f, 0, 0);
+        CHECK(btn->ups == 1 && btn->leaves == 1 && router.hovered() == &root);
+        CHECK(router.desiredCursor() == platform::CursorShape::Arrow);
+
+        // Focus routes keyboard events directly to focused control.
+        router.setFocus(btn);
+        CHECK(router.dispatchKey(nullptr, 65, 0, 1, 0));
+        CHECK(btn->keys == 1);
     }
 }
 

@@ -39,3 +39,15 @@ public:
             std::vector<UiVertex>& vertices,
             std::vector<uint32_t>& indices) = 0;
 };
+
+// Lightweight input-dispatch interface implemented by UiOverlayStack so UiInputRouter
+// stays decoupled from concrete overlay implementations.
+class IUiOverlayStack {
+public:
+    virtual ~IUiOverlayStack() = default;
+    virtual bool dispatchKey(IUiWindowHost& host, int key, int scancode, int action, int mods) = 0;
+    virtual bool dispatchChar(IUiWindowHost& host, unsigned int codepoint) = 0;
+    virtual bool dispatchMouseButton(IUiWindowHost& host, int button, int action, int mods, double cx, double cy) = 0;
+    virtual bool dispatchCursorPos(IUiWindowHost& host, double cx, double cy) = 0;
+    virtual bool dispatchScroll(IUiWindowHost& host, double xoffset, double yoffset) = 0;
+};

@@ -31,6 +31,7 @@
 #include "explorer/thumb_grid_controller.hpp"
 #include "ui/toast_overlay.hpp"
 #include "ui/ui_font.hpp"
+#include "ui/ui_input_router.hpp"
 #include "ui/ui_menu.hpp"
 #include "ui/ui_overlay_stack.hpp"
 #include "ui/ui_text_input.hpp"
@@ -60,7 +61,7 @@
 #include <vector>
 
 struct ExplorerWindow : public IUiWindowHost {
-    ExplorerWindow() = default;
+    ExplorerWindow() { inputRouter.setOverlays(&overlays); }
     ~ExplorerWindow() override { destroy(); }
     ExplorerWindow(const ExplorerWindow&) = delete;
     ExplorerWindow& operator=(const ExplorerWindow&) = delete;
@@ -109,8 +110,9 @@ struct ExplorerWindow : public IUiWindowHost {
     // HUD pinned status overlay controller.
     HudOverlay hudOverlay;
 
-    // Non-blocking popup overlay stack (Toast -> ContextMenu -> Modal) & subsystem controllers.
+    // Non-blocking popup overlay stack (Toast -> Dropdown -> ContextMenu -> Modal), input router & controllers.
     UiOverlayStack overlays;
+    UiInputRouter inputRouter;
     ModalController modals{*this};
     FileOpsController fileOps{*this};
     BatchOpsController batchOps{*this};
