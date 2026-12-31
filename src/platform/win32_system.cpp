@@ -359,6 +359,10 @@ void setCurrentThreadLowPriority() {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
 }
 
+void setCurrentThreadAudioPriority() {
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+}
+
 std::string formatLocalTimestamp(const bool filenameSafe) {
     SYSTEMTIME st{};
     GetLocalTime(&st);
@@ -559,6 +563,20 @@ bool isHiddenFile(const std::filesystem::path& filePath) {
     const DWORD attrs = GetFileAttributesW(filePath.c_str());
     if (attrs == INVALID_FILE_ATTRIBUTES) return false;
     return (attrs & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) != 0;
+}
+
+bool isReadableLocalFile(const std::filesystem::path& fullPath) {
+    if (fullPath.empty()) return false;
+    const DWORD attrs = GetFileAttributesW(fullPath.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES) return false;
+    if ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) return false;
+#ifdef FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
+    if ((attrs & FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS) != 0) return false;
+#endif
+#ifdef FILE_ATTRIBUTE_RECALL_ON_OPEN
+    if ((attrs & FILE_ATTRIBUTE_RECALL_ON_OPEN) != 0) return false;
+#endif
+    return true;
 }
 
 FileTimes queryFileTimes(const std::filesystem::path& filePath) {

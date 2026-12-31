@@ -189,7 +189,7 @@ struct WindowHost::Impl {
         Impl* host = findHost(hwnd);
         if (msg == WM_CLOSE) {
             if (host != nullptr) {
-                if (host->cb.isTransferInProgress && host->cb.isTransferInProgress()) {
+                if (host->cb.blocksCloseAndContextMenu && host->cb.blocksCloseAndContextMenu()) {
                     if (HWND target = host->activeHwnd(); target != nullptr) {
                         SetForegroundWindow(target);
                         FlashWindow(target, TRUE);
@@ -234,10 +234,10 @@ struct WindowHost::Impl {
     static LRESULT CALLBACK borderlessWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         try {
             Impl* host = findHost(hwnd);
-            const bool transferActive = host != nullptr && host->cb.isTransferInProgress &&
-                    host->cb.isTransferInProgress();
-            const bool thumbMode = host != nullptr && host->cb.isThumbnailMode &&
-                    host->cb.isThumbnailMode();
+            const bool blocked = host != nullptr && host->cb.blocksCloseAndContextMenu &&
+                    host->cb.blocksCloseAndContextMenu();
+            const bool customChrome = host != nullptr && host->cb.hasCustomChrome &&
+                    host->cb.hasCustomChrome();
 
             if (msg == WM_DISPLAYCHANGE && host != nullptr) {
                 host->syncOwnerPositionToHwnd(host->activeHwnd(), /*onlyIfMonitorChanged=*/false);
@@ -261,7 +261,7 @@ struct WindowHost::Impl {
                     }
                 }
             }
-            if (msg == WM_CLOSE && transferActive) {
+            if (msg == WM_CLOSE && blocked) {
                 FlashWindow(hwnd, TRUE);
                 return 0;
             }
@@ -281,10 +281,10 @@ struct WindowHost::Impl {
                     }
                 }
 
-                if (thumbMode && host->cb.hitTestExplorerChrome) {
+                if (customChrome && host->cb.hitTestCustomChrome) {
                     POINT clientPt{x, y};
                     if (ScreenToClient(hwnd, &clientPt)) {
-                        const ChromeHit hit = host->cb.hitTestExplorerChrome(clientPt.x, clientPt.y);
+                        const ChromeHit hit = host->cb.hitTestCustomChrome(clientPt.x, clientPt.y);
                         switch (hit) {
                             case ChromeHit::Caption: return HTCAPTION;
                             case ChromeHit::ResizeLeft: return HTLEFT;
@@ -317,7 +317,7 @@ struct WindowHost::Impl {
                 if (onTop) return HTTOP;
                 if (onBottom) return HTBOTTOM;
 
-                if (host != nullptr && host->cb.isImageZoomed && host->cb.isImageZoomed()) {
+                if (host != nullptr && host->cb.blocksClientBackgroundDrag && host->cb.blocksClientBackgroundDrag()) {
                     return HTCLIENT;
                 }
                 return HTCAPTION;
@@ -381,51 +381,51 @@ struct WindowHost::Impl {
                     default:
                         break;
                 }
-                if (host->cursorHidden && !thumbMode) {
+                if (host->cursorHidden && !customChrome) {
                     if (hit == HTCLIENT || hit == HTCAPTION) {
                         SetCursor(nullptr);
                         return TRUE;
                     }
-                } else if (hit == HTCLIENT && thumbMode) {
+                } else if (hit == HTCLIENT && customChrome) {
                     SetCursor(Impl::cursorHandleForShape(host->cursorShape));
                     return TRUE;
                 }
             }
-            if ((msg == WM_XBUTTONDOWN || msg == WM_NCXBUTTONDOWN) && host != nullptr && !transferActive) {
+            if ((msg == WM_XBUTTONDOWN || msg == WM_NCXBUTTONDOWN) && host != nullptr && !blocked) {
                 const WORD btn = GET_XBUTTON_WPARAM(wParam);
                 if (btn == XBUTTON1 || btn == XBUTTON2) {
                     return TRUE;
                 }
             }
-            if ((msg == WM_XBUTTONUP || msg == WM_NCXBUTTONUP) && host != nullptr && !transferActive) {
+            if ((msg == WM_XBUTTONUP || msg == WM_NCXBUTTONUP) && host != nullptr && !blocked) {
                 const WORD btn = GET_XBUTTON_WPARAM(wParam);
                 if (btn == XBUTTON1) {
-                    if (host->cb.onParentFolderRequested) host->cb.onParentFolderRequested();
+                    if (host->cb.onNavigateBackRequested) host->cb.onNavigateBackRequested();
                     return TRUE;
                 }
                 if (btn == XBUTTON2) {
-                    if (host->cb.onForwardNavRequested) host->cb.onForwardNavRequested();
+                    if (host->cb.onNavigateForwardRequested) host->cb.onNavigateForwardRequested();
                     return TRUE;
                 }
             }
-            if (msg == WM_APPCOMMAND && host != nullptr && !transferActive) {
+            if (msg == WM_APPCOMMAND && host != nullptr && !blocked) {
                 const WORD cmd = GET_APPCOMMAND_LPARAM(lParam);
                 if (cmd == APPCOMMAND_BROWSER_BACKWARD) {
-                    if (host->cb.onParentFolderRequested) host->cb.onParentFolderRequested();
+                    if (host->cb.onNavigateBackRequested) host->cb.onNavigateBackRequested();
                     return TRUE;
                 }
                 if (cmd == APPCOMMAND_BROWSER_FORWARD) {
-                    if (host->cb.onForwardNavRequested) host->cb.onForwardNavRequested();
+                    if (host->cb.onNavigateForwardRequested) host->cb.onNavigateForwardRequested();
                     return TRUE;
                 }
             }
-            if (msg == WM_KEYDOWN && host != nullptr && !transferActive) {
+            if (msg == WM_KEYDOWN && host != nullptr && !blocked) {
                 if (wParam == VK_BROWSER_BACK) {
-                    if (host->cb.onParentFolderRequested) host->cb.onParentFolderRequested();
+                    if (host->cb.onNavigateBackRequested) host->cb.onNavigateBackRequested();
                     return 0;
                 }
                 if (wParam == VK_BROWSER_FORWARD) {
-                    if (host->cb.onForwardNavRequested) host->cb.onForwardNavRequested();
+                    if (host->cb.onNavigateForwardRequested) host->cb.onNavigateForwardRequested();
                     return 0;
                 }
             }
@@ -433,7 +433,7 @@ struct WindowHost::Impl {
                 return 0;
             }
             if (msg == WM_NCRBUTTONUP) {
-                if (!transferActive && host != nullptr && host->cb.onContextMenuRequested) {
+                if (!blocked && host != nullptr && host->cb.onContextMenuRequested) {
                     POINT pt{};
                     GetCursorPos(&pt);
                     host->cb.onContextMenuRequested(pt.x, pt.y);
@@ -441,7 +441,7 @@ struct WindowHost::Impl {
                 return 0;
             }
             if (msg == WM_RBUTTONUP) {
-                if (!transferActive && host != nullptr && host->cb.onContextMenuRequested) {
+                if (!blocked && host != nullptr && host->cb.onContextMenuRequested) {
                     POINT pt{};
                     GetCursorPos(&pt);
                     host->cb.onContextMenuRequested(pt.x, pt.y);
@@ -491,7 +491,7 @@ struct WindowHost::Impl {
                 return 0;
             }
             if (msg == WM_NCLBUTTONDBLCLK) {
-                if (wParam == HTCAPTION && thumbMode && host != nullptr && host->cb.onCaptionDoubleClick) {
+                if (wParam == HTCAPTION && customChrome && host != nullptr && host->cb.onCaptionDoubleClick) {
                     host->cb.onCaptionDoubleClick();
                 }
                 return 0;

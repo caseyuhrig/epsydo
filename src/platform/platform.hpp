@@ -102,16 +102,16 @@ struct NavNode {
 
 struct WindowHostCallbacks {
     std::function<bool()> isMonitorBackdropActive;
-    std::function<bool()> isThumbnailMode;
-    std::function<bool()> isImageZoomed;
-    std::function<bool()> isTransferInProgress;
+    std::function<bool()> hasCustomChrome;
+    std::function<bool()> blocksClientBackgroundDrag;
+    std::function<bool()> blocksCloseAndContextMenu;
     std::function<bool(int clientX, int clientY)> hitTestOverlayClient;
-    std::function<ChromeHit(int clientX, int clientY)> hitTestExplorerChrome;
+    std::function<ChromeHit(int clientX, int clientY)> hitTestCustomChrome;
     std::function<void()> onNonClientMouseDown;
     std::function<void()> onCloseRequested;
     std::function<void(int screenX, int screenY)> onContextMenuRequested;
-    std::function<void()> onParentFolderRequested;
-    std::function<void()> onForwardNavRequested;
+    std::function<void()> onNavigateBackRequested;
+    std::function<void()> onNavigateForwardRequested;
     std::function<void()> onNeedRender;
     std::function<void()> onDisplayChanged;
     std::function<void()> onThemeChanged;
@@ -134,6 +134,7 @@ std::vector<std::string> commandLineArgs(int argc, char** argv);
 uint32_t currentProcessId();
 uint32_t currentThreadId();
 void setCurrentThreadLowPriority();
+void setCurrentThreadAudioPriority();
 std::string formatLocalTimestamp(bool filenameSafe = false);
 
 struct CrashContext {
@@ -167,6 +168,8 @@ bool isPrimaryMouseButtonDown();
 bool isControlKeyDown();
 bool isHiddenDirectory(const std::filesystem::path& dirPath);
 bool isHiddenFile(const std::filesystem::path& filePath);
+// True for regular, locally readable files (rejects directories and dehydrated cloud-only placeholders).
+bool isReadableLocalFile(const std::filesystem::path& fullPath);
 bool replaceFileAtomic(const std::filesystem::path& tempPath, const std::filesystem::path& targetPath);
 FileTimes queryFileTimes(const std::filesystem::path& filePath);
 std::string utf16BytesToUtf8(const uint8_t* data, size_t byteLen, bool littleEndian);
@@ -181,6 +184,28 @@ enum class ToastSoundKind {
 };
 
 void playToastSound(ToastSoundKind kind);
+
+// Streaming S16LE PCM audio output (waveOut on Windows, PulseAudio/PipeWire on Linux).
+class AudioOutputStream {
+public:
+    AudioOutputStream();
+    ~AudioOutputStream();
+    AudioOutputStream(const AudioOutputStream&) = delete;
+    AudioOutputStream& operator=(const AudioOutputStream&) = delete;
+
+    void resetInterrupt();
+    bool open(int sampleRate, int channels, size_t chunkFrames, size_t bufferCount);
+    bool isOpen() const;
+    bool waitNextBufferReady(const std::atomic<bool>& stopRequested, int pollMs = 15);
+    bool writeFrames(const int16_t* interleavedS16, size_t frames);
+    int64_t queryPlayedSamples() const;
+    void interrupt();
+    void close();
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
 
 // --- Clipboard, Shell, & File Operations ---
 bool copyTextToClipboard(GLFWwindow* window, const std::string& utf8Text);

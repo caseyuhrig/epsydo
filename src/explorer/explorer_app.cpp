@@ -433,13 +433,13 @@ std::unique_ptr<ExplorerWindow> ExplorerApp::createWindow(
 
     platform::WindowHostCallbacks hostCallbacks;
     hostCallbacks.isMonitorBackdropActive = [&app]() { return app.useMonitorBackdropWindow(); };
-    hostCallbacks.isThumbnailMode = [&app]() { return app.thumbnailMode; };
-    hostCallbacks.isImageZoomed = [&app]() { return app.isImageZoomed(); };
-    hostCallbacks.isTransferInProgress = [&app]() { return app.modals.isTransferInProgress(); };
+    hostCallbacks.hasCustomChrome = [&app]() { return app.thumbnailMode; };
+    hostCallbacks.blocksClientBackgroundDrag = [&app]() { return app.isImageZoomed(); };
+    hostCallbacks.blocksCloseAndContextMenu = [&app]() { return app.modals.isTransferInProgress(); };
     hostCallbacks.hitTestOverlayClient = [&app](const int x, const int y) {
         return app.overlays.wantsClientHitTest(app, x, y);
     };
-    hostCallbacks.hitTestExplorerChrome = [&app](const int x, const int y) {
+    hostCallbacks.hitTestCustomChrome = [&app](const int x, const int y) {
         return app.hitTestChrome(static_cast<float>(x), static_cast<float>(y));
     };
     hostCallbacks.onNonClientMouseDown = [&app]() {
@@ -453,10 +453,10 @@ std::unique_ptr<ExplorerWindow> ExplorerApp::createWindow(
         if (app.modals.isActive()) return;
         app.commands.enqueue(WindowCommand::contextMenu(sx, sy));
     };
-    hostCallbacks.onParentFolderRequested = [&app]() {
+    hostCallbacks.onNavigateBackRequested = [&app]() {
         app.commands.enqueue(app.thumbnailMode ? WindowCommandKind::NavBack : WindowCommandKind::ParentFolder);
     };
-    hostCallbacks.onForwardNavRequested = [&app]() { app.commands.enqueue(WindowCommandKind::NavForward); };
+    hostCallbacks.onNavigateForwardRequested = [&app]() { app.commands.enqueue(WindowCommandKind::NavForward); };
     hostCallbacks.onNeedRender = [&app]() { app.needsRender = true; };
     hostCallbacks.onDisplayChanged = [&app]() { app.commands.enqueue(WindowCommandKind::DisplayChanged); };
     hostCallbacks.onThemeChanged = [&app]() { app.commands.enqueue(WindowCommandKind::ThemeChanged); };

@@ -3,6 +3,7 @@
 #include "media/audio_waveform.hpp"
 #include "core/file_utils.hpp"
 #include "media/image_io.hpp"
+#include "platform/platform.hpp"
 
 #include <algorithm>
 #include <array>
@@ -16,17 +17,6 @@
 #include <string>
 #include <thread>
 #include <vector>
-
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#include <mmsystem.h>
-#endif
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -64,22 +54,7 @@ std::filesystem::path normalizeLocalPath(const std::filesystem::path& path) {
 // Rejects directories and cloud-only (OneDrive/Dropbox) dehydrated placeholders so we never
 // trigger blocking cloud downloads during background thumbnailing.
 bool isReadableLocalFile(const std::filesystem::path& fullPath) {
-    if (fullPath.empty()) return false;
-#ifdef _WIN32
-    const DWORD attrs = GetFileAttributesW(fullPath.c_str());
-    if (attrs == INVALID_FILE_ATTRIBUTES) return false;
-    if ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) return false;
-#ifdef FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
-    if ((attrs & FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS) != 0) return false;
-#endif
-#ifdef FILE_ATTRIBUTE_RECALL_ON_OPEN
-    if ((attrs & FILE_ATTRIBUTE_RECALL_ON_OPEN) != 0) return false;
-#endif
-    return true;
-#else
-    std::error_code ec;
-    return std::filesystem::is_regular_file(fullPath, ec) && !ec;
-#endif
+    return platform::isReadableLocalFile(fullPath);
 }
 
 std::string makeFileProtocolUrl(const std::filesystem::path& fullPath) {
@@ -186,45 +161,6 @@ struct ChannelLayoutGuard {
         av_channel_layout_uninit(&layout);
     }
 };
-
-#ifdef _WIN32
-struct UniqueWinHandle {
-    HANDLE handle = nullptr;
-
-    UniqueWinHandle() = default;
-    explicit UniqueWinHandle(HANDLE h) noexcept : handle(h) {}
-    UniqueWinHandle(const UniqueWinHandle&) = delete;
-    UniqueWinHandle& operator=(const UniqueWinHandle&) = delete;
-    UniqueWinHandle(UniqueWinHandle&& other) noexcept : handle(other.release()) {}
-    UniqueWinHandle& operator=(UniqueWinHandle&& other) noexcept {
-        if (this != &other) {
-            reset(other.release());
-        }
-        return *this;
-    }
-    ~UniqueWinHandle() {
-        reset();
-    }
-
-    HANDLE get() const noexcept { return handle; }
-    explicit operator bool() const noexcept {
-        return handle != nullptr && handle != INVALID_HANDLE_VALUE;
-    }
-
-    HANDLE release() noexcept {
-        HANDLE h = handle;
-        handle = nullptr;
-        return h;
-    }
-
-    void reset(HANDLE h = nullptr) noexcept {
-        if (handle != nullptr && handle != INVALID_HANDLE_VALUE) {
-            CloseHandle(handle);
-        }
-        handle = h;
-    }
-};
-#endif
 
 // Finds the best real video stream, avoiding embedded cover-art streams when a real video stream exists.
 int findBestVideoStreamIndex(AVFormatContext* fmtCtx) {
@@ -1359,9 +1295,7 @@ bool VideoPreviewStream::start(
         Impl* implPtr = impl_.get();
 
         impl_->worker = std::thread([implPtr, fullVideo, canvasW, canvasH, targetFps]() {
-#ifdef _WIN32
-            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-#endif
+            platform::setCurrentThreadLowPriority();
             auto finish = [&]() {
                 implPtr->mailbox.markStopped();
             };
@@ -1598,40 +1532,21 @@ struct AudioPreviewStream::Impl {
     bool playbackStarted = false;
     std::chrono::steady_clock::time_point playbackStartWall{};
 
-#ifdef _WIN32
-    std::mutex waveOutMutex;
-    HWAVEOUT hWaveOut = nullptr;
-    UniqueWinHandle waveEvent;
-#endif
+    platform::AudioOutputStream audioOut;
 
     std::thread audioThread;
     std::thread renderThread;
 
     void stop() {
         mailbox.requestStop();
-#ifdef _WIN32
-        {
-            const std::lock_guard<std::mutex> lock(waveOutMutex);
-            if (hWaveOut != nullptr) {
-                waveOutReset(hWaveOut);
-            }
-            if (waveEvent) {
-                SetEvent(waveEvent.get());
-            }
-        }
-#endif
+        audioOut.interrupt();
         if (audioThread.joinable()) {
             audioThread.join();
         }
         if (renderThread.joinable()) {
             renderThread.join();
         }
-#ifdef _WIN32
-        {
-            const std::lock_guard<std::mutex> lock(waveOutMutex);
-            waveEvent.reset();
-        }
-#endif
+        audioOut.close();
         {
             const std::lock_guard<std::mutex> lock(ringMutex);
             ringCh.clear();
@@ -1646,26 +1561,12 @@ struct AudioPreviewStream::Impl {
         mailbox.markStopped();
     }
 
-    int64_t queryAudibleSample(const bool usingWaveOut) {
-#ifdef _WIN32
-        if (usingWaveOut) {
-            const std::lock_guard<std::mutex> lock(waveOutMutex);
-            if (hWaveOut != nullptr) {
-                MMTIME mmt{};
-                mmt.wType = TIME_SAMPLES;
-                if (waveOutGetPosition(hWaveOut, &mmt, sizeof(mmt)) == MMSYSERR_NOERROR) {
-                    if (mmt.wType == TIME_SAMPLES) {
-                        return static_cast<int64_t>(mmt.u.sample);
-                    }
-                    if (mmt.wType == TIME_BYTES) {
-                        return static_cast<int64_t>(mmt.u.cb / 4u);
-                    }
-                }
+    int64_t queryAudibleSample(const bool usingAudioOut) {
+        if (usingAudioOut) {
+            if (const int64_t played = audioOut.queryPlayedSamples(); played >= 0) {
+                return played;
             }
         }
-#else
-        (void)usingWaveOut;
-#endif
         std::chrono::steady_clock::time_point startWall{};
         {
             const std::lock_guard<std::mutex> lock(playbackClockMutex);
@@ -1716,17 +1617,16 @@ bool AudioPreviewStream::start(
         }
 
         impl_->mailbox.resetForStart();
+        impl_->audioOut.resetInterrupt();
         impl_->displayChannels.store(0, std::memory_order_release);
 
         Impl* implPtr = impl_.get();
         auto waveOutReady = std::make_shared<std::atomic<bool>>(false);
 
         // Thread 1: Decode audio in-process via libav*, preserving ALL discrete channels (up to 16)
-        // in the visualizer ring buffer while playing stereo downmix (with LFE mixed in) via waveOut.
+        // in the visualizer ring buffer while playing stereo downmix (with LFE mixed in) via platform::AudioOutputStream.
         impl_->audioThread = std::thread([implPtr, fullAudio, waveOutReady]() {
-#ifdef _WIN32
-            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
-#endif
+            platform::setCurrentThreadAudioPriority();
             auto finishAudio = [&]() {
                 implPtr->mailbox.requestStop();
             };
@@ -1802,55 +1702,12 @@ bool AudioPreviewStream::start(
             }
 
             constexpr size_t kChunkFrames = 1102u;  // ~25 ms @ 44100 Hz for responsive volume adjustment
-            constexpr size_t kNumBufs = 4u;         // ~100 ms total waveOut queue headroom
-            std::vector<std::vector<int16_t>> pcmBufs(kNumBufs, std::vector<int16_t>(kChunkFrames * 2u, 0));
-            size_t nextBufIdx = 0;
-            bool waveOpenOk = false;
-
-#ifdef _WIN32
-            WAVEHDR hdrs[kNumBufs]{};
-            UniqueWinHandle localEvent(CreateEventW(nullptr, FALSE, FALSE, nullptr));
-            HANDLE waitEvent = nullptr;
-            HWAVEOUT localOut = nullptr;
-            if (localEvent) {
-                WAVEFORMATEX wfx{};
-                wfx.wFormatTag = WAVE_FORMAT_PCM;
-                wfx.nChannels = 2;
-                wfx.nSamplesPerSec = Impl::kPlaybackRate;
-                wfx.wBitsPerSample = 16;
-                wfx.nBlockAlign = 4;
-                wfx.nAvgBytesPerSec = Impl::kPlaybackRate * 4;
-                if (waveOutOpen(&localOut, WAVE_MAPPER, &wfx,
-                        reinterpret_cast<DWORD_PTR>(localEvent.get()), 0, CALLBACK_EVENT) == MMSYSERR_NOERROR) {
-                    bool shouldCloseImmediately = false;
-                    {
-                        const std::lock_guard<std::mutex> lock(implPtr->waveOutMutex);
-                        if (implPtr->mailbox.isStopRequested()) {
-                            shouldCloseImmediately = true;
-                        } else {
-                            implPtr->hWaveOut = localOut;
-                            implPtr->waveEvent = std::move(localEvent);
-                            waitEvent = implPtr->waveEvent.get();
-                            waveOpenOk = true;
-                            for (size_t i = 0; i < kNumBufs; i++) {
-                                hdrs[i].lpData = reinterpret_cast<LPSTR>(pcmBufs[i].data());
-                                hdrs[i].dwBufferLength = static_cast<DWORD>(kChunkFrames * 2u * sizeof(int16_t));
-                                waveOutPrepareHeader(localOut, &hdrs[i], sizeof(WAVEHDR));
-                                hdrs[i].dwFlags |= WHDR_DONE;
-                            }
-                            waveOutReady->store(true, std::memory_order_release);
-                        }
-                    }
-                    if (shouldCloseImmediately) {
-                        waveOutClose(localOut);
-                        localOut = nullptr;
-                        localEvent.reset();
-                    }
-                } else {
-                    localEvent.reset();
-                }
+            constexpr size_t kNumBufs = 4u;         // ~100 ms total audio queue headroom
+            std::vector<int16_t> outPcm(kChunkFrames * 2u, 0);
+            const bool waveOpenOk = implPtr->audioOut.open(Impl::kPlaybackRate, 2, kChunkFrames, kNumBufs);
+            if (waveOpenOk) {
+                waveOutReady->store(true, std::memory_order_release);
             }
-#endif
 
             std::vector<float> pendingMulti;
             pendingMulti.reserve(kChunkFrames * static_cast<size_t>(inCh) * 4u);
@@ -1880,17 +1737,12 @@ bool AudioPreviewStream::start(
             auto submitMultiChunk = [&](const float* multiF32, const size_t frames) -> bool {
                 if (frames == 0 || implPtr->mailbox.isStopRequested()) return false;
 
-                // Wait for the next waveOut buffer slot to be free (or pace in silent fallback mode).
-#ifdef _WIN32
+                // Wait for the next audio output buffer slot to be free (or pace in silent fallback mode).
                 if (waveOpenOk) {
-                    while (!implPtr->mailbox.isStopRequested() &&
-                           (hdrs[nextBufIdx].dwFlags & WHDR_DONE) == 0) {
-                        WaitForSingleObject(waitEvent, 15);
+                    if (!implPtr->audioOut.waitNextBufferReady(implPtr->mailbox.stopRequested, 15)) {
+                        return false;
                     }
-                    if (implPtr->mailbox.isStopRequested()) return false;
-                } else
-#endif
-                {
+                } else {
                     const auto target = wallFallbackStart +
                             std::chrono::microseconds((totalSentFrames * 1000000LL) / Impl::kPlaybackRate);
                     if (!implPtr->mailbox.waitPacedUntil(target)) return false;
@@ -1935,9 +1787,8 @@ bool AudioPreviewStream::start(
                     }
                 }
 
-                auto& dstBuf = pcmBufs[nextBufIdx];
-                if (dstBuf.size() < frames * 2u) {
-                    dstBuf.resize(frames * 2u);
+                if (outPcm.size() < frames * 2u) {
+                    outPcm.resize(frames * 2u);
                 }
 
                 // Apply click-free 50 ms fade-in + perceptual speaker volume (without attenuating the visualizer).
@@ -1954,8 +1805,8 @@ bool AudioPreviewStream::start(
                         }
                         smoothedSpeakerGain += (targetSpeakerGain - smoothedSpeakerGain) * kVolSmoothAlpha;
                         const float outGain = fadeGain * smoothedSpeakerGain;
-                        dstBuf[i * 2u + 0] = static_cast<int16_t>(std::lround(static_cast<float>(stereoScratch[i * 2u + 0]) * outGain));
-                        dstBuf[i * 2u + 1] = static_cast<int16_t>(std::lround(static_cast<float>(stereoScratch[i * 2u + 1]) * outGain));
+                        outPcm[i * 2u + 0] = static_cast<int16_t>(std::lround(static_cast<float>(stereoScratch[i * 2u + 0]) * outGain));
+                        outPcm[i * 2u + 1] = static_cast<int16_t>(std::lround(static_cast<float>(stereoScratch[i * 2u + 1]) * outGain));
 
                         const size_t ri = static_cast<size_t>(wPos % static_cast<int64_t>(Impl::kRingFrames));
                         const float* fp = multiF32 + i * static_cast<size_t>(inCh);
@@ -1968,18 +1819,11 @@ bool AudioPreviewStream::start(
                 }
                 totalSentFrames += static_cast<int64_t>(frames);
 
-#ifdef _WIN32
                 if (waveOpenOk) {
-                    const std::lock_guard<std::mutex> lock(implPtr->waveOutMutex);
-                    if (implPtr->hWaveOut == nullptr || implPtr->mailbox.isStopRequested()) {
+                    if (implPtr->mailbox.isStopRequested() || !implPtr->audioOut.writeFrames(outPcm.data(), frames)) {
                         return false;
                     }
-                    hdrs[nextBufIdx].dwBufferLength = static_cast<DWORD>(frames * 2u * sizeof(int16_t));
-                    hdrs[nextBufIdx].dwFlags &= ~WHDR_DONE;
-                    waveOutWrite(implPtr->hWaveOut, &hdrs[nextBufIdx], sizeof(WAVEHDR));
                 }
-#endif
-                nextBufIdx = (nextBufIdx + 1u) % kNumBufs;
                 return true;
             };
 
@@ -2053,34 +1897,16 @@ bool AudioPreviewStream::start(
                 }
             }
 
-#ifdef _WIN32
             if (waveOpenOk) {
-                HWAVEOUT toClose = nullptr;
-                {
-                    const std::lock_guard<std::mutex> lock(implPtr->waveOutMutex);
-                    toClose = implPtr->hWaveOut;
-                    implPtr->hWaveOut = nullptr;
-                    if (toClose != nullptr) {
-                        waveOutReset(toClose);
-                        for (size_t i = 0; i < kNumBufs; i++) {
-                            waveOutUnprepareHeader(toClose, &hdrs[i], sizeof(WAVEHDR));
-                        }
-                    }
-                }
-                if (toClose != nullptr) {
-                    waveOutClose(toClose);
-                }
+                implPtr->audioOut.close();
             }
-#endif
             finishAudio();
         });
 
         // Thread 2: Real-time 30fps flowing FFT sine-wave visualizer synced to exact audible sample position.
         // Supports ANY channel layout (mono, stereo, 5.1, 7.1, 7.1.4 Atmos, up to 16 discrete channels).
         impl_->renderThread = std::thread([implPtr, dim, targetFps, waveOutReady]() {
-#ifdef _WIN32
-            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-#endif
+            platform::setCurrentThreadLowPriority();
             constexpr size_t kFftSize = audio_vis::kFftSize;
             constexpr size_t kHistSlices = audio_vis::kEnvSlices;
 

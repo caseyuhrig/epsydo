@@ -67,7 +67,7 @@ The codebase is organized into clear, decoupled layers so reusable UI controls, 
 
 - `src/main.cpp` — entry point and multi-window event loop
 - `src/core/` — platform-independent file/data services (no UI or GPU dependencies):
-  - `folder_index.{hpp,cpp}`, `folder_watcher.{hpp,cpp}`, `file_utils.{hpp,cpp}`, `item_selection.{hpp,cpp}`
+  - `folder_index.{hpp,cpp}`, `folder_watcher.hpp`, `file_utils.{hpp,cpp}`, `item_selection.{hpp,cpp}`
   - `delete_plan.{hpp,cpp}`, `favorites.{hpp,cpp}`, `settings.{hpp,cpp}`, `install.hpp`, `logging.{hpp,cpp}`, `progress_task.hpp`
   - `compressed_file.{hpp,cpp}`, `zip_file.{hpp,cpp}`, `libarchive_file.{hpp,cpp}`
 - `src/media/` — decoding, thumbnails, art compositing, and playback:

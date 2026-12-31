@@ -7,9 +7,12 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -159,6 +162,168 @@ void playToastSound(const ToastSoundKind kind) {
     const auto& wav = kChimes[idx];
     if (!wav.empty()) {
         PlaySoundW(reinterpret_cast<LPCWSTR>(wav.data()), nullptr, SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
+    }
+}
+
+struct AudioOutputStream::Impl {
+    mutable std::mutex mutex;
+    HWAVEOUT hWaveOut = nullptr;
+    win32_internal::UniqueHandle event;
+    std::vector<std::vector<int16_t>> pcmBufs;
+    std::vector<WAVEHDR> hdrs;
+    size_t channels = 2;
+    size_t chunkFrames = 0;
+    size_t nextBufIdx = 0;
+    bool interrupted = false;
+};
+
+AudioOutputStream::AudioOutputStream() : impl_(std::make_unique<Impl>()) {}
+
+AudioOutputStream::~AudioOutputStream() {
+    close();
+}
+
+void AudioOutputStream::resetInterrupt() {
+    const std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->interrupted = false;
+}
+
+bool AudioOutputStream::open(
+        const int sampleRate, const int channels,
+        const size_t chunkFrames, const size_t bufferCount) {
+    close();
+    if (sampleRate <= 0 || channels <= 0 || chunkFrames == 0 || bufferCount == 0) return false;
+
+    win32_internal::UniqueHandle localEvent(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+    if (!localEvent) return false;
+
+    WAVEFORMATEX wfx{};
+    wfx.wFormatTag = WAVE_FORMAT_PCM;
+    wfx.nChannels = static_cast<WORD>(channels);
+    wfx.nSamplesPerSec = static_cast<DWORD>(sampleRate);
+    wfx.wBitsPerSample = 16;
+    wfx.nBlockAlign = static_cast<WORD>(channels * 2);
+    wfx.nAvgBytesPerSec = static_cast<DWORD>(sampleRate * wfx.nBlockAlign);
+
+    HWAVEOUT localOut = nullptr;
+    if (waveOutOpen(&localOut, WAVE_MAPPER, &wfx,
+            reinterpret_cast<DWORD_PTR>(localEvent.get()), 0, CALLBACK_EVENT) != MMSYSERR_NOERROR) {
+        return false;
+    }
+
+    bool closeImmediately = false;
+    {
+        const std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (impl_->interrupted) {
+            closeImmediately = true;
+        } else {
+            impl_->channels = static_cast<size_t>(channels);
+            impl_->chunkFrames = chunkFrames;
+            impl_->nextBufIdx = 0;
+            impl_->pcmBufs.assign(bufferCount, std::vector<int16_t>(chunkFrames * impl_->channels, 0));
+            impl_->hdrs.assign(bufferCount, WAVEHDR{});
+            for (size_t i = 0; i < bufferCount; i++) {
+                impl_->hdrs[i].lpData = reinterpret_cast<LPSTR>(impl_->pcmBufs[i].data());
+                impl_->hdrs[i].dwBufferLength = static_cast<DWORD>(chunkFrames * impl_->channels * sizeof(int16_t));
+                waveOutPrepareHeader(localOut, &impl_->hdrs[i], sizeof(WAVEHDR));
+                impl_->hdrs[i].dwFlags |= WHDR_DONE;
+            }
+            impl_->hWaveOut = localOut;
+            impl_->event = std::move(localEvent);
+        }
+    }
+    if (closeImmediately) {
+        waveOutClose(localOut);
+        return false;
+    }
+    return true;
+}
+
+bool AudioOutputStream::isOpen() const {
+    const std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->hWaveOut != nullptr;
+}
+
+bool AudioOutputStream::waitNextBufferReady(const std::atomic<bool>& stopRequested, const int pollMs) {
+    HANDLE waitEv = nullptr;
+    size_t idx = 0;
+    {
+        const std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (impl_->hWaveOut == nullptr || impl_->hdrs.empty() || impl_->interrupted) return false;
+        waitEv = impl_->event.get();
+        idx = impl_->nextBufIdx;
+    }
+    while (!stopRequested.load(std::memory_order_acquire)) {
+        {
+            const std::lock_guard<std::mutex> lock(impl_->mutex);
+            if (impl_->hWaveOut == nullptr || impl_->interrupted) return false;
+            if ((impl_->hdrs[idx].dwFlags & WHDR_DONE) != 0) return true;
+        }
+        WaitForSingleObject(waitEv, static_cast<DWORD>(std::max(1, pollMs)));
+    }
+    return false;
+}
+
+bool AudioOutputStream::writeFrames(const int16_t* interleavedS16, const size_t frames) {
+    if (interleavedS16 == nullptr || frames == 0) return false;
+    const std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (impl_->hWaveOut == nullptr || impl_->interrupted || impl_->hdrs.empty()) return false;
+    const size_t idx = impl_->nextBufIdx;
+    const size_t copyFrames = std::min(frames, impl_->chunkFrames);
+    const size_t byteCount = copyFrames * impl_->channels * sizeof(int16_t);
+    std::memcpy(impl_->pcmBufs[idx].data(), interleavedS16, byteCount);
+    impl_->hdrs[idx].dwBufferLength = static_cast<DWORD>(byteCount);
+    impl_->hdrs[idx].dwFlags &= ~WHDR_DONE;
+    const MMRESULT res = waveOutWrite(impl_->hWaveOut, &impl_->hdrs[idx], sizeof(WAVEHDR));
+    impl_->nextBufIdx = (idx + 1u) % impl_->hdrs.size();
+    return res == MMSYSERR_NOERROR;
+}
+
+int64_t AudioOutputStream::queryPlayedSamples() const {
+    const std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (impl_->hWaveOut == nullptr) return -1;
+    MMTIME mmt{};
+    mmt.wType = TIME_SAMPLES;
+    if (waveOutGetPosition(impl_->hWaveOut, &mmt, sizeof(mmt)) == MMSYSERR_NOERROR) {
+        if (mmt.wType == TIME_SAMPLES) {
+            return static_cast<int64_t>(mmt.u.sample);
+        }
+        if (mmt.wType == TIME_BYTES && impl_->channels > 0) {
+            return static_cast<int64_t>(mmt.u.cb / (impl_->channels * sizeof(int16_t)));
+        }
+    }
+    return -1;
+}
+
+void AudioOutputStream::interrupt() {
+    const std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->interrupted = true;
+    if (impl_->hWaveOut != nullptr) {
+        waveOutReset(impl_->hWaveOut);
+    }
+    if (impl_->event) {
+        SetEvent(impl_->event.get());
+    }
+}
+
+void AudioOutputStream::close() {
+    HWAVEOUT toClose = nullptr;
+    {
+        const std::lock_guard<std::mutex> lock(impl_->mutex);
+        toClose = impl_->hWaveOut;
+        impl_->hWaveOut = nullptr;
+        if (toClose != nullptr) {
+            waveOutReset(toClose);
+            for (WAVEHDR& hdr : impl_->hdrs) {
+                waveOutUnprepareHeader(toClose, &hdr, sizeof(WAVEHDR));
+            }
+        }
+        impl_->hdrs.clear();
+        impl_->pcmBufs.clear();
+        impl_->event.reset();
+    }
+    if (toClose != nullptr) {
+        waveOutClose(toClose);
     }
 }
 

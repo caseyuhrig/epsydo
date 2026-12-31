@@ -152,6 +152,7 @@ if(WIN32)
         src/platform/win32_shell_thumbs.cpp
         src/platform/win32_shell_nav.cpp
         src/platform/win32_file_ops.cpp
+        src/platform/win32_folder_watcher.cpp
         src/platform/win32_audio_text.cpp
         src/platform/win32_dialogs.cpp
         src/platform/win32_http.cpp
@@ -190,7 +191,6 @@ add_executable(epsydo
     src/core/file_utils.cpp
     src/explorer/filter_controller.cpp
     src/core/folder_index.cpp
-    src/core/folder_watcher.cpp
     src/explorer/hover_preview_player.cpp
     src/ui/hud_overlay.cpp
     src/media/image_io.cpp
@@ -290,6 +290,7 @@ if(WIN32)
         advapi32
         dwmapi
         winmm
+        windowscodecs
         secur32
         mfplat
         mfuuid

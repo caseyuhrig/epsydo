@@ -1,5 +1,4 @@
 #include "platform/platform.hpp"
-#include "media/image_io.hpp"
 #include "platform/win32_internal.hpp"
 #include "platform/win32_raii.hpp"
 
@@ -7,6 +6,7 @@
 #include <roapi.h>
 #include <shcore.h>
 #include <shlwapi.h>
+#include <wincodec.h>
 #include <winstring.h>
 #include <wrl/client.h>
 #include <windows.foundation.h>
@@ -349,29 +349,34 @@ RgbaBitmap renderPdfFirstPageRgba(
         if (SUCCEEDED(api.createStreamOverRas(outRas.Get(), IID_PPV_ARGS(&outStream))) && outStream) {
             LARGE_INTEGER zero{};
             if (SUCCEEDED(outStream->Seek(zero, STREAM_SEEK_SET, nullptr))) {
-                std::vector<uint8_t> pngBytes;
-                uint8_t chunk[16384];
-                constexpr size_t kMaxPngBytes = 16u * 1024u * 1024u;
-                for (;;) {
-                    ULONG bytesRead = 0;
-                    const HRESULT rhr = outStream->Read(chunk, sizeof(chunk), &bytesRead);
-                    if (FAILED(rhr) || bytesRead == 0) break;
-                    if (pngBytes.size() + bytesRead > kMaxPngBytes) {
-                        pngBytes.clear();
-                        break;
-                    }
-                    pngBytes.insert(pngBytes.end(), chunk, chunk + bytesRead);
-                }
-                if (!pngBytes.empty()) {
-                    LoadedImage decoded = decodeImageMemory(pngBytes.data(), pngBytes.size());
-                    if (decoded.pixels != nullptr && decoded.width > 0 && decoded.height > 0) {
-                        out.width = decoded.width;
-                        out.height = decoded.height;
-                        const size_t bytes =
-                                static_cast<size_t>(decoded.width) * static_cast<size_t>(decoded.height) * 4u;
-                        out.rgba.resize(bytes);
-                        std::memcpy(out.rgba.data(), decoded.pixels, bytes);
-                        out.isThumbnail = true;
+                Microsoft::WRL::ComPtr<IWICImagingFactory> wicFactory;
+                if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                        IID_PPV_ARGS(&wicFactory))) && wicFactory) {
+                    Microsoft::WRL::ComPtr<IWICBitmapDecoder> decoder;
+                    if (SUCCEEDED(wicFactory->CreateDecoderFromStream(
+                            outStream.Get(), nullptr, WICDecodeMetadataCacheOnDemand, &decoder)) && decoder) {
+                        Microsoft::WRL::ComPtr<IWICBitmapFrameDecode> frame;
+                        if (SUCCEEDED(decoder->GetFrame(0, &frame)) && frame) {
+                            UINT w = 0, h = 0;
+                            if (SUCCEEDED(frame->GetSize(&w, &h)) && w > 0 && h > 0 && w <= 8192 && h <= 8192) {
+                                Microsoft::WRL::ComPtr<IWICFormatConverter> converter;
+                                if (SUCCEEDED(wicFactory->CreateFormatConverter(&converter)) && converter &&
+                                    SUCCEEDED(converter->Initialize(
+                                            frame.Get(), GUID_WICPixelFormat32bppRGBA,
+                                            WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom))) {
+                                    const UINT stride = w * 4u;
+                                    const size_t totalBytes = static_cast<size_t>(stride) * static_cast<size_t>(h);
+                                    std::vector<uint8_t> rgba(totalBytes);
+                                    if (SUCCEEDED(converter->CopyPixels(
+                                            nullptr, stride, static_cast<UINT>(totalBytes), rgba.data()))) {
+                                        out.width = static_cast<int>(w);
+                                        out.height = static_cast<int>(h);
+                                        out.rgba = std::move(rgba);
+                                        out.isThumbnail = true;
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
