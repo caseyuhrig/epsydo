@@ -1093,8 +1093,14 @@ void onMouseButton(GLFWwindow* window, const int button, const int action, const
         }
         if (button == GLFW_MOUSE_BUTTON_LEFT) {
             if (action == GLFW_PRESS && app->isImageZoomed()) {
-                app->panLastCursorX = cx;
-                app->panLastCursorY = cy;
+                int sx = 0, sy = 0;
+                if (platform::cursorScreenPos(sx, sy)) {
+                    app->panLastCursorX = static_cast<double>(sx);
+                    app->panLastCursorY = static_cast<double>(sy);
+                } else {
+                    app->panLastCursorX = cx;
+                    app->panLastCursorY = cy;
+                }
                 app->panningImage = true;
             } else if (action == GLFW_RELEASE) {
                 app->panningImage = false;
@@ -1555,15 +1561,55 @@ void onCursorPos(GLFWwindow* window, const double xpos, const double ypos) {
         app->panningImage = false;
         return;
     }
-    const double dx = xpos - app->panLastCursorX;
-    const double dy = ypos - app->panLastCursorY;
-    app->panLastCursorX = xpos;
-    app->panLastCursorY = ypos;
+    int curSX = 0, curSY = 0;
+    const bool hasScreen = platform::cursorScreenPos(curSX, curSY);
+    const double curX = hasScreen ? static_cast<double>(curSX) : xpos;
+    const double curY = hasScreen ? static_cast<double>(curSY) : ypos;
+    const double dx = curX - app->panLastCursorX;
+    const double dy = curY - app->panLastCursorY;
+    app->panLastCursorX = curX;
+    app->panLastCursorY = curY;
     if (dx != 0.0 || dy != 0.0) {
-        app->panPxX += dx;
-        app->panPxY += dy;
-        app->updateSlotLayout(app->active(), app->active().viewportWidth, app->active().viewportHeight);
-        app->needsRender = true;
+        const int fbW = app->active().viewportWidth;
+        const int fbH = app->active().viewportHeight;
+        int vpLeft = 0, vpTop = 0, vpW = fbW, vpH = fbH;
+        app->activeImageViewportSize(fbW, fbH, vpLeft, vpTop, vpW, vpH);
+        const int effW = app->effectiveImageWidth();
+        const int effH = app->effectiveImageHeight();
+        double maxPanX = 0.0;
+        double maxPanY = 0.0;
+        if (effW > 0 && effH > 0 && vpW > 0 && vpH > 0) {
+            const double fitScale = std::min(
+                    static_cast<double>(vpW) / static_cast<double>(effW),
+                    static_cast<double>(vpH) / static_cast<double>(effH));
+            maxPanX = std::max(0.0, (static_cast<double>(effW) * fitScale * app->zoomLevel - static_cast<double>(vpW)) * 0.5);
+            maxPanY = std::max(0.0, (static_cast<double>(effH) * fitScale * app->zoomLevel - static_cast<double>(vpH)) * 0.5);
+        }
+
+        const double desiredPanX = app->panPxX + dx;
+        const double clampedPanX = std::clamp(desiredPanX, -maxPanX, maxPanX);
+        const double overflowX = desiredPanX - clampedPanX;
+
+        const double desiredPanY = app->panPxY + dy;
+        const double clampedPanY = std::clamp(desiredPanY, -maxPanY, maxPanY);
+        const double overflowY = desiredPanY - clampedPanY;
+
+        const bool panned = (clampedPanX != app->panPxX) || (clampedPanY != app->panPxY);
+        app->panPxX = clampedPanX;
+        app->panPxY = clampedPanY;
+
+        if (!app->useMonitorBackdropWindow()) {
+            const int moveWinDx = static_cast<int>(std::lround(overflowX));
+            const int moveWinDy = static_cast<int>(std::lround(overflowY));
+            if (moveWinDx != 0 || moveWinDy != 0) {
+                const WindowRect cur = app->currentWindowRect();
+                app->windowHost.setSlotPosition(app->activeSlot, cur.x + moveWinDx, cur.y + moveWinDy);
+            }
+        }
+        if (panned) {
+            app->updateSlotLayout(app->active(), fbW, fbH);
+            app->needsRender = true;
+        }
     }
 }
 
