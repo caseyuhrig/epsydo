@@ -379,7 +379,7 @@ void ExplorerViewMode::onKey(ExplorerWindow& app, const int key, int, const int 
                 app.modals.closeDropdown();
             } else if (app.thumbSelection.size() > 1) {
                 app.thumbGrid.selectIndex(app.thumbSelected, false);
-            } else if (app.explorerState.hasActiveFilter()) {
+            } else if (app.filters.hasActiveFilter()) {
                 app.filters.clearAll(true);
             } else if (app.tabDragging) {
                 app.nav.cancelTabDrag();

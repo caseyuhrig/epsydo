@@ -34,7 +34,7 @@ public:
     // LayoutManager installed on rootControl
     void setLayoutManager(std::unique_ptr<LayoutManager> lm);
     LayoutManager* getLayoutManager() const;
-    void performLayout(int fbWidth, int fbHeight);
+    void performLayout(int fbWidth, int fbHeight, bool maximized = false);
 
     // Frameless window border helpers
     int computeBorderPx(float dpiScale, bool maximized) const;

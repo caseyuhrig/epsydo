@@ -1,7 +1,6 @@
 #pragma once
 
 #include "explorer/app_types.hpp"
-#include "explorer/explorer_ui.hpp"
 #include "platform/platform.hpp"
 #include "core/settings.hpp"
 

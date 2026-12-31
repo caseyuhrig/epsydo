@@ -224,12 +224,11 @@ void SharedRuntime::removePinnedNavNode(const platform::NavNode& target) {
     auto updateWindow = [&](ExplorerWindow* w) {
         if (w == nullptr) return;
         if (erasePinnedNavItem(w->navRoots, target)) {
-            if (w->explorerState.hovered.nodeId == target.id) {
-                w->explorerState.hovered = {};
+            if (w->explorerHoveredHit.nodeId == target.id) {
+                w->explorerHoveredHit = {};
             }
             if (w->explorerPressedHit.nodeId == target.id) {
                 w->explorerPressedHit = {};
-                w->explorerState.pressed = {};
             }
             w->navRowsCacheDirty = true;
             w->uiDirty = true;

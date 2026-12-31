@@ -149,6 +149,113 @@ void CommandRouter::enqueue(WindowCommand cmd) {
     win_.pendingCommands.push_back(std::move(cmd));
 }
 
+std::vector<UiToolbarButtonSpec> CommandRouter::buildToolbarSpecs() const {
+    std::vector<UiToolbarButtonSpec> specs;
+    auto addBtn = [&](const ExplorerActionId act, const std::string& label, const UiIcon icon,
+                      const bool active, const bool enabled, const bool hasChevron = false,
+                      const bool alignRight = false) {
+        specs.push_back({static_cast<int>(act), label, icon, active, enabled, hasChevron, alignRight, false});
+    };
+    auto addSep = [&]() {
+        UiToolbarButtonSpec sep;
+        sep.isSeparator = true;
+        specs.push_back(sep);
+    };
+
+    const size_t selectedCount = win_.thumbSelection.size();
+    const ExplorerDropdownKind openDrop = win_.modals.openDropdown();
+
+    addBtn(ExplorerActionId::CmdNewFolder, "New", UiIcon::Add, false, true);
+    addSep();
+    addBtn(ExplorerActionId::CmdRename, "Rename", UiIcon::Rename, false, selectedCount == 1);
+    addBtn(ExplorerActionId::CmdDelete, "Delete", UiIcon::Delete, false, selectedCount > 0);
+    addSep();
+    addBtn(ExplorerActionId::CmdSortMenu, "Sort", UiIcon::Sort,
+            openDrop == ExplorerDropdownKind::Sort, true, true);
+    addBtn(ExplorerActionId::CmdViewMenu, "View", win_.thumbGalleryMode ? UiIcon::ViewGallery : UiIcon::ViewGrid,
+            openDrop == ExplorerDropdownKind::View, true, true);
+    addBtn(ExplorerActionId::CmdFilterMenu, "Filter", UiIcon::Filter,
+            openDrop == ExplorerDropdownKind::Filter ||
+            win_.filters.filterType != ExplorerFilterType::All ||
+            win_.filters.filterOrient != ExplorerOrientationFilter::Any ||
+            win_.filters.filterColor != 0,
+            true, true);
+    addBtn(ExplorerActionId::CmdToolsMenu, "Tools", UiIcon::Tools,
+            openDrop == ExplorerDropdownKind::Tools || win_.filters.similarReviewActive, true, true);
+    addBtn(ExplorerActionId::CmdToggleChrome, "Minimal (N)", UiIcon::None, false, true, false, true);
+    return specs;
+}
+
+std::vector<UiDropdownItem> CommandRouter::buildDropdownItems() const {
+    std::vector<UiDropdownItem> items;
+    auto pushItem = [&](const ExplorerMenuAction act, const std::string& label,
+                        const std::string& shortcut, const bool checked,
+                        const bool radio, const bool enabled = true) {
+        items.push_back({static_cast<int>(act), label, shortcut, {}, false, false, checked, radio, enabled});
+    };
+    auto pushSep = [&]() {
+        items.push_back({static_cast<int>(ExplorerMenuAction::None), {}, {}, {}, true, false, false, false, false});
+    };
+    auto pushColorRow = [&]() {
+        items.push_back({static_cast<int>(ExplorerMenuAction::None), "Dominant color", {}, {}, false, true, false, false, true});
+    };
+
+    const ExplorerDropdownKind openDrop = win_.modals.openDropdown();
+    if (openDrop == ExplorerDropdownKind::Sort) {
+        const bool byName = (win_.folderIndex.sortOrder() == FolderSortOrder::Name);
+        const bool asc = win_.folderIndex.sortAscending();
+        pushItem(ExplorerMenuAction::SortLastModified, "Last modified", "S", !byName, true);
+        pushItem(ExplorerMenuAction::SortName, "Name", "", byName, true);
+        pushSep();
+        pushItem(ExplorerMenuAction::SortAscending, "Ascending", "", asc, true);
+        pushItem(ExplorerMenuAction::SortDescending, "Descending", "", !asc, true);
+    } else if (openDrop == ExplorerDropdownKind::View) {
+        const int cellSize = win_.thumbLayout.cellSize;
+        const bool hasTmdbKey = (win_.shared != nullptr) && win_.shared->mediaArt.hasTmdbApiKey();
+        pushItem(ExplorerMenuAction::ViewGridUniform, "Uniform grid", "G", !win_.thumbGalleryMode, true);
+        pushItem(ExplorerMenuAction::ViewGalleryJustified, "Justified gallery", "G", win_.thumbGalleryMode, true);
+        pushSep();
+        pushItem(ExplorerMenuAction::SizeExtraLarge, "Extra large icons", "", cellSize >= 296, true);
+        pushItem(ExplorerMenuAction::SizeLarge, "Large icons", "", cellSize >= 236 && cellSize < 296, true);
+        pushItem(ExplorerMenuAction::SizeMedium, "Medium icons", "", cellSize >= 180 && cellSize < 236, true);
+        pushItem(ExplorerMenuAction::SizeSmall, "Small icons", "", cellSize >= 128 && cellSize < 180, true);
+        pushItem(ExplorerMenuAction::SizeCompact, "Compact icons", "", cellSize < 128, true);
+        pushSep();
+        pushItem(ExplorerMenuAction::ToggleFilenames, "Filenames", "C", win_.thumbCaptionsVisible, false);
+        pushItem(ExplorerMenuAction::ToggleOnlineMediaArt, "Online artwork", "", win_.onlineMediaArt, false);
+        pushItem(ExplorerMenuAction::ToggleMoviePosters, "Use movie posters", "", win_.useMoviePosters, false);
+        pushItem(ExplorerMenuAction::ToggleFavoritesOnly, "Favorites only", "F", win_.filters.favoritesOnly, false);
+        pushItem(ExplorerMenuAction::ToggleMinimalMode, "Minimal mode", "N", !win_.explorerChromeVisible, false);
+        pushSep();
+        pushItem(ExplorerMenuAction::ConfigureTmdbApiKey,
+                hasTmdbKey ? "TMDB API key (set)..." : "Set TMDB API key...",
+                "", false, false);
+    } else if (openDrop == ExplorerDropdownKind::Filter) {
+        pushItem(ExplorerMenuAction::FilterTypeAll, "All items", "", win_.filters.filterType == ExplorerFilterType::All, true);
+        pushItem(ExplorerMenuAction::FilterTypeImages, "Images only", "", win_.filters.filterType == ExplorerFilterType::Images, true);
+        pushItem(ExplorerMenuAction::FilterTypeVideos, "Videos only", "", win_.filters.filterType == ExplorerFilterType::Videos, true);
+        pushItem(ExplorerMenuAction::FilterTypeAnimated, "Animated (GIF / WebP)", "", win_.filters.filterType == ExplorerFilterType::Animated, true);
+        pushItem(ExplorerMenuAction::FilterTypeFolders, "Folders only", "", win_.filters.filterType == ExplorerFilterType::Folders, true);
+        pushSep();
+        pushItem(ExplorerMenuAction::FilterOrientAny, "Any orientation", "", win_.filters.filterOrient == ExplorerOrientationFilter::Any, true);
+        pushItem(ExplorerMenuAction::FilterOrientLandscape, "Landscape", "", win_.filters.filterOrient == ExplorerOrientationFilter::Landscape, true);
+        pushItem(ExplorerMenuAction::FilterOrientPortrait, "Portrait", "", win_.filters.filterOrient == ExplorerOrientationFilter::Portrait, true);
+        pushItem(ExplorerMenuAction::FilterOrientSquare, "Square", "", win_.filters.filterOrient == ExplorerOrientationFilter::Square, true);
+        pushSep();
+        pushColorRow();
+        pushSep();
+        pushItem(ExplorerMenuAction::FilterClearAll, "Clear all filters", "Esc", false, false, win_.filters.hasActiveFilter());
+    } else if (openDrop == ExplorerDropdownKind::Tools) {
+        const bool canDedupe = win_.folderIndex.isReady() && win_.folderIndex.imageCount() >= 2;
+        const bool hasFolderFavorites = win_.favorites.hasInFolder(win_.activeFolderPath());
+        pushItem(ExplorerMenuAction::ToolFindSimilar, "Find visually similar...", "", win_.filters.similarReviewActive, false, canDedupe);
+        pushItem(ExplorerMenuAction::ToolExactDuplicates, "Find exact duplicates...", "", false, false, canDedupe);
+        pushSep();
+        pushItem(ExplorerMenuAction::ToolMoveFavorites, "Move favorites...", "M", false, false, hasFolderFavorites);
+    }
+    return items;
+}
+
 void CommandRouter::handleExplorerDropdownAction(const ExplorerMenuAction act) {
     win_.modals.closeDropdown();
     switch (act) {
@@ -304,8 +411,8 @@ void CommandRouter::handleExplorerAction(const ExplorerHitResult& hit, const boo
             enqueue(WindowCommandKind::RefreshFolder);
             break;
         case ExplorerActionId::BreadcrumbClick:
-            if (hit.index >= 0 && static_cast<size_t>(hit.index) < win_.explorerState.breadcrumbs.segmentCount()) {
-                const std::filesystem::path& target = win_.explorerState.breadcrumbs.targetPath(static_cast<size_t>(hit.index));
+            if (hit.index >= 0 && static_cast<size_t>(hit.index) < win_.breadcrumbs.segmentCount()) {
+                const std::filesystem::path& target = win_.breadcrumbs.targetPath(static_cast<size_t>(hit.index));
                 if (middleClick) win_.nav.openNewTab(target);
                 else win_.nav.navigateDirectory(target, std::nullopt, true);
             }
@@ -647,8 +754,7 @@ void CommandRouter::showContextMenu(const int screenX, const int screenY) {
     std::filesystem::path folderTarget;
 
     if (win_.thumbnailMode) {
-        const ExplorerHitResult uiHit = hitTestExplorerUi(
-                win_.explorerRegions, win_.explorerState, static_cast<float>(clientX), static_cast<float>(clientY));
+        const ExplorerHitResult uiHit = win_.hitTestUi(static_cast<float>(clientX), static_cast<float>(clientY));
         if (uiHit.action == ExplorerActionId::NavTreeActivate ||
             uiHit.action == ExplorerActionId::NavTreeToggleExpand) {
             if (const NavTreeItem* navItem = win_.nav.findNavTreeItem(win_.navRoots, uiHit.nodeId);
@@ -664,9 +770,9 @@ void CommandRouter::showContextMenu(const int screenX, const int screenY) {
             if (req.selectedPaths.empty()) return;
         } else if (uiHit.action == ExplorerActionId::BreadcrumbClick &&
                    uiHit.index >= 0 &&
-                   static_cast<size_t>(uiHit.index) < win_.explorerState.breadcrumbs.segmentCount()) {
+                   static_cast<size_t>(uiHit.index) < win_.breadcrumbs.segmentCount()) {
             const std::filesystem::path& crumbPath =
-                    win_.explorerState.breadcrumbs.targetPath(static_cast<size_t>(uiHit.index));
+                    win_.breadcrumbs.targetPath(static_cast<size_t>(uiHit.index));
             std::error_code dirEc;
             if (!crumbPath.empty() && std::filesystem::is_directory(crumbPath, dirEc) && !dirEc) {
                 req.selectedPaths.push_back(crumbPath);

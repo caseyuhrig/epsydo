@@ -95,6 +95,8 @@ UiRect UiToolbar::buttonRectForAction(const int actionId) const {
 void UiToolbar::renderSelf(UiMeshBuilder& mb, const UiRenderContext& ctx) {
     const UiRect& barRect = bounds();
     if (!barRect.valid()) return;
+    mb.rect(barRect, ctx.theme.commandBarBg);
+    mb.rect(barRect.x0, barRect.y1 - 1.0f, barRect.x1, barRect.y1, ctx.theme.separator);
     const float s = ctx.dpiScale;
 
     for (const float sx : separatorsX) {

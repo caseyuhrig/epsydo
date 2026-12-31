@@ -455,10 +455,7 @@ void WindowRenderer::rebuildExplorerUiMesh(const int fbWidth, const int fbHeight
             if (pass == 0 && !alreadyPrepared) {
                 win_.nav.prepareExplorerStateAndRegions(fbWidth, fbHeight);
             }
-            win_.explorerState.visibleCaptions = win_.currentVisibleCaptions;
-            win_.explorerState.visibleTvOverlays = win_.currentVisibleTvOverlays;
-            win_.explorerState.visibleSelectedTiles = win_.currentSelectedTiles;
-            buildExplorerUiMesh(win_.explorerRegions, win_.theme, win_.explorerState, uiFont, vertices, indices);
+            win_.renderExplorerUi(fbWidth, fbHeight, uiFont, vertices, indices);
         }
         win_.overlays.appendMeshes(win_, uiOffX, uiOffY, uiW, uiH, dpi, uiFont, vertices, indices);
         if (uiFont.atlasGeneration() == genBefore) {

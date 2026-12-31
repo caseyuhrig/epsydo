@@ -38,6 +38,7 @@ UiStatusBarPart UiStatusBar::hitTestPart(const float px, const float py) const {
 void UiStatusBar::renderSelf(UiMeshBuilder& mb, const UiRenderContext& ctx) {
     const UiRect& statusBar = bounds();
     if (!statusBar.valid()) return;
+    mb.rect(statusBar, ctx.theme.statusBarBg);
     const float s = ctx.dpiScale;
     const float stroke1 = std::max(1.0f, std::round(1.1f * s));
     const float statusTextTop = statusBar.y0;

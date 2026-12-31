@@ -137,17 +137,18 @@ void ThumbGridController::populateAspectRatios(const bool probeUncachedImages) {
 }
 
 ThumbGridMetrics ThumbGridController::computeMetrics(const int fbWidth, const int fbHeight) const {
-    const int gx = win_.explorerRegions.gridRect.valid()
-            ? std::max(0, static_cast<int>(std::lround(win_.explorerRegions.gridRect.x0)))
+    const UiRect& gr = win_.gridRect();
+    const int gx = gr.valid()
+            ? std::max(0, static_cast<int>(std::lround(gr.x0)))
             : 0;
-    const int gy = win_.explorerRegions.gridRect.valid()
-            ? std::max(0, static_cast<int>(std::lround(win_.explorerRegions.gridRect.y0)))
+    const int gy = gr.valid()
+            ? std::max(0, static_cast<int>(std::lround(gr.y0)))
             : 0;
-    const int gw = win_.explorerRegions.gridRect.valid()
-            ? std::max(1, static_cast<int>(std::lround(win_.explorerRegions.gridRect.width())))
+    const int gw = gr.valid()
+            ? std::max(1, static_cast<int>(std::lround(gr.width())))
             : std::max(1, fbWidth);
-    const int gh = win_.explorerRegions.gridRect.valid()
-            ? std::max(1, static_cast<int>(std::lround(win_.explorerRegions.gridRect.height())))
+    const int gh = gr.valid()
+            ? std::max(1, static_cast<int>(std::lround(gr.height())))
             : std::max(1, fbHeight);
     const int pad = win_.explorerChromeVisible ? 8 : win_.thumbLayout.pageMargin;
 
@@ -311,8 +312,9 @@ int ThumbGridController::hitTest(const int clientX, const int clientY) const {
     const int fbWidth = win_.active().viewportWidth;
     const int fbHeight = win_.active().viewportHeight;
     if (fbWidth <= 0 || fbHeight <= 0) return -1;
-    if (win_.explorerRegions.gridRect.valid() &&
-        !win_.explorerRegions.gridRect.contains(static_cast<float>(clientX), static_cast<float>(clientY))) {
+    const UiRect& gr = win_.gridRect();
+    if (gr.valid() &&
+        !gr.contains(static_cast<float>(clientX), static_cast<float>(clientY))) {
         return -1;
     }
 
@@ -969,9 +971,9 @@ void ThumbGridController::tickVideoPreview() {
 }
 
 void ThumbGridController::scrollToThumbTop(const float desiredThumbY0) {
-    if (!win_.controls.gridScrollbar.valid() || win_.explorerState.gridMaxScrollY <= 0.0) return;
-    const double next = win_.controls.gridScrollbar.scrollForThumbTop(
-            desiredThumbY0, win_.explorerState.gridMaxScrollY);
+    if (!win_.controls.gridScrollbar->valid() || win_.gridMaxScrollY <= 0.0) return;
+    const double next = win_.controls.gridScrollbar->scrollForThumbTop(
+            desiredThumbY0, win_.gridMaxScrollY);
     if (std::abs(next - win_.thumbScrollY) > 0.1) {
         win_.thumbScrollY = next;
         win_.thumbQueueDirty = true;
@@ -1273,7 +1275,7 @@ void ThumbGridController::rebuildMesh(const int fbWidth, const int fbHeight) {
         if (focusRect.valid()) appendOutline(focusRect, 1.0f, win_.theme.textSecondary);
     }
 
-    // Main grid scrollbar is rendered in buildExplorerUiMesh() with slim Win11 Fluent styling & arrows.
+    // Main grid scrollbar is rendered in ExplorerWindow::renderExplorerUi() with slim Win11 Fluent styling & arrows.
 
     win_.thumbGridMesh.upload(win_.engine, win_.scene, win_.thumbMaterialInstance,
             std::move(vertices), std::move(indices),

@@ -1,13 +1,22 @@
 #pragma once
 
-#include "explorer/explorer_ui.hpp"
+#include "explorer/tile_overlays.hpp"
 #include "core/favorites.hpp"
 #include "core/file_utils.hpp"
 #include "media/image_io.hpp"
 #include "core/logging.hpp"
 #include "platform/platform.hpp"
+#include "ui/container_layouts.hpp"
 #include "ui/filament_helpers.hpp"
+#include "ui/ui_address_bar.hpp"
+#include "ui/ui_dropdown_menu.hpp"
 #include "ui/ui_primitives.hpp"
+#include "ui/ui_scrollbar.hpp"
+#include "ui/ui_split_pane.hpp"
+#include "ui/ui_status_bar.hpp"
+#include "ui/ui_tab_bar.hpp"
+#include "ui/ui_toolbar.hpp"
+#include "ui/ui_tree_view.hpp"
 
 #include <filament/TextureSampler.h>
 #include <filament/VertexBuffer.h>
@@ -327,6 +336,137 @@ struct ThumbGridMetrics {
         outFirst = std::clamp(static_cast<int>((scrollY - pad) / std::max(1, stepY)), 0, rows - 1);
         outLast = std::clamp(static_cast<int>((scrollY + gridH - pad) / std::max(1, stepY)), outFirst, rows - 1);
     }
+};
+
+struct ExplorerTabView {
+    std::string title;
+    std::filesystem::path directory;
+    int iconLayer = -1;
+    bool active = false;
+};
+
+class ExplorerTabModel final : public IUiTabModel {
+public:
+    std::vector<ExplorerTabView> items;
+
+    size_t tabCount() const override { return items.size(); }
+    const std::string& tabTitle(const size_t index) const override { return items[index].title; }
+    int tabIconLayer(const size_t index) const override { return items[index].iconLayer; }
+    bool tabActive(const size_t index) const override { return items[index].active; }
+};
+
+using ExplorerNavRow = UiTreeRow;
+
+enum class ExplorerDropdownKind {
+    None,
+    Sort,
+    View,
+    Filter,
+    Tools,
+};
+
+enum class ExplorerFilterType {
+    All,
+    Images,
+    Videos,
+    Animated,
+    Folders,
+};
+
+enum class ExplorerOrientationFilter {
+    Any,
+    Landscape,
+    Portrait,
+    Square,
+};
+
+enum class ExplorerMenuAction {
+    None,
+    SortLastModified,
+    SortName,
+    SortAscending,
+    SortDescending,
+    ViewGridUniform,
+    ViewGalleryJustified,
+    SizeExtraLarge,
+    SizeLarge,
+    SizeMedium,
+    SizeSmall,
+    SizeCompact,
+    ToggleFilenames,
+    ToggleOnlineMediaArt,
+    ToggleMoviePosters,
+    ConfigureTmdbApiKey,
+    ToggleFavoritesOnly,
+    ToggleMinimalMode,
+    FilterTypeAll,
+    FilterTypeImages,
+    FilterTypeVideos,
+    FilterTypeAnimated,
+    FilterTypeFolders,
+    FilterOrientAny,
+    FilterOrientLandscape,
+    FilterOrientPortrait,
+    FilterOrientSquare,
+    FilterClearAll,
+    ToolExactDuplicates,
+    ToolFindSimilar,
+    ToolMoveFavorites,
+};
+
+enum class ExplorerActionId {
+    None,
+    TabSelect,
+    TabClose,
+    TabNew,
+    CaptionMinimize,
+    CaptionMaximize,
+    CaptionClose,
+    NavBack,
+    NavForward,
+    NavUp,
+    NavRefresh,
+    BreadcrumbClick,
+    SearchBoxClick,
+    SearchClear,
+    CmdNewFolder,
+    CmdRename,
+    CmdDelete,
+    CmdSortMenu,
+    CmdViewMenu,
+    CmdFilterMenu,
+    CmdToolsMenu,
+    CmdThumbSmaller,
+    CmdThumbLarger,
+    CmdToggleChrome,
+    NavTreeToggleExpand,
+    NavTreeActivate,
+    NavScrollbar,
+    GridScrollbar,
+    NavSplitter,
+    CaptionDrag,
+    GridArea,
+};
+
+struct ExplorerHitResult {
+    ExplorerActionId action = ExplorerActionId::None;
+    int index = -1;       // Tab index, breadcrumb index, or nav row index
+    uint64_t nodeId = 0;  // For nav tree rows
+    UiScrollbarPart scrollbarPart = UiScrollbarPart::None;
+
+    bool operator==(const ExplorerHitResult&) const = default;
+};
+
+// Non-owning handles to the reusable UiControl tree owned by UiWindow::rootControl.
+struct ExplorerControls {
+    UiTabBar* tabBar = nullptr;
+    UiAddressBar* addressBar = nullptr;
+    UiToolbar* commandToolbar = nullptr;
+    UiSplitPane* bodySplit = nullptr;
+    UiTreeView* navTree = nullptr;
+    UiControl* gridArea = nullptr;
+    UiScrollbar* gridScrollbar = nullptr;
+    UiStatusBar* statusBar = nullptr;
 };
 
 struct ExplorerTab {

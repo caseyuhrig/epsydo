@@ -100,6 +100,7 @@ UiTabBarHit UiTabBar::hitTestPart(const float px, const float py) const {
 
 void UiTabBar::renderSelf(UiMeshBuilder& mb, const UiRenderContext& ctx) {
     if (!bounds().valid()) return;
+    mb.rect(bounds(), ctx.theme.titleBarBg);
     const float s = ctx.dpiScale;
     const float tabRad = dip(6.0f, s);
     const float iconSz = dip(16.0f, s);

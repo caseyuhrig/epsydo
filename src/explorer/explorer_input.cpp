@@ -19,15 +19,15 @@
 namespace {
 
 size_t searchByteIndexForX(ExplorerWindow& app, const float clientX) {
-    const float s = std::max(1.0f, app.explorerRegions.dpiScale);
-    const UiRect& pill = app.controls.addressBar.searchBox->bounds();
+    const float s = std::clamp(app.currentDpiScale(), 1.0f, 3.0f);
+    const UiRect& pill = app.controls.addressBar->searchBox->bounds();
     if (!pill.valid()) return app.filters.searchInput.text.size();
-    const float textX = pill.x0 + dip(EXPLORER_SEARCH_PAD_LEFT_DIP, s);
-    const float textRight = pill.x1 - dip(EXPLORER_SEARCH_PAD_RIGHT_DIP, s);
+    const float textX = pill.x0 + dip(UI_SEARCH_PAD_LEFT_DIP, s);
+    const float textRight = pill.x1 - dip(UI_SEARCH_PAD_RIGHT_DIP, s);
     const float availW = std::max(0.0f, textRight - textX);
     return app.filters.searchInput.byteIndexForX(
             app.uiFontForWindow(), UiFontSize::Regular,
-            textX, availW, dip(EXPLORER_SEARCH_CARET_MARGIN_DIP, s), clientX);
+            textX, availW, dip(UI_SEARCH_CARET_MARGIN_DIP, s), clientX);
 }
 
 void onChar(GLFWwindow* window, const unsigned int codepoint) {
@@ -145,12 +145,10 @@ void onMouseButton(GLFWwindow* window, const int button, const int action, const
             middleClick == app->explorerPressedMiddle) {
             const ExplorerHitResult pressed = std::exchange(app->explorerPressedHit, {});
             app->explorerPressedMiddle = false;
-            app->explorerState.pressed = {};
             app->uiDirty = true;
             app->needsRender = true;
 
-            const ExplorerHitResult releaseHit = hitTestExplorerUi(
-                    app->explorerRegions, app->explorerState, static_cast<float>(cx), static_cast<float>(cy));
+            const ExplorerHitResult releaseHit = app->hitTestUi(static_cast<float>(cx), static_cast<float>(cy));
             if (releaseHit.action == pressed.action &&
                 releaseHit.index == pressed.index &&
                 releaseHit.nodeId == pressed.nodeId) {
@@ -162,8 +160,7 @@ void onMouseButton(GLFWwindow* window, const int button, const int action, const
 
     if ((button != GLFW_MOUSE_BUTTON_LEFT && button != GLFW_MOUSE_BUTTON_MIDDLE) || action != GLFW_PRESS) return;
 
-    const ExplorerHitResult uiHit = hitTestExplorerUi(
-            app->explorerRegions, app->explorerState, static_cast<float>(cx), static_cast<float>(cy));
+    const ExplorerHitResult uiHit = app->hitTestUi(static_cast<float>(cx), static_cast<float>(cy));
     if (uiHit.action == ExplorerActionId::SearchClear && !middleClick) {
         app->filters.searchInput.text.clear();
         app->filters.searchInput.caretByte = 0;
@@ -231,14 +228,14 @@ void onMouseButton(GLFWwindow* window, const int button, const int action, const
         if (uiHit.scrollbarPart == UiScrollbarPart::Up || uiHit.scrollbarPart == UiScrollbarPart::Down) {
             const double step = static_cast<double>(std::max(1, app->thumbLayout.cellSize + app->thumbLayout.thumbGap)) * 0.6;
             const double delta = (uiHit.scrollbarPart == UiScrollbarPart::Up) ? -step : step;
-            app->thumbScrollY = std::clamp(app->thumbScrollY + delta, 0.0, app->explorerState.gridMaxScrollY);
+            app->thumbScrollY = std::clamp(app->thumbScrollY + delta, 0.0, app->gridMaxScrollY);
             app->thumbQueueDirty = true;
             app->thumbGridDirty = true;
         } else {
             app->gridScrollbarDragging = true;
             double jumpScrollY = 0.0;
-            if (app->controls.gridScrollbar.beginDrag(
-                        static_cast<float>(cy), app->explorerState.gridMaxScrollY,
+            if (app->controls.gridScrollbar->beginDrag(
+                        static_cast<float>(cy), app->gridMaxScrollY,
                         app->gridScrollbarDragOffsetY, jumpScrollY)) {
                 app->thumbScrollY = jumpScrollY;
                 app->thumbQueueDirty = true;
@@ -260,9 +257,9 @@ void onMouseButton(GLFWwindow* window, const int button, const int action, const
             app->tabDragStartY = static_cast<float>(cy);
             app->tabDragOffsetX = 0.0f;
             app->tabDragDetachThresholdDip = 10.0f;
-            if (app->tabDragIndex < app->controls.tabBar.tabRects.size()) {
+            if (app->tabDragIndex < app->controls.tabBar->tabRects.size()) {
                 app->tabDragGrabOffsetX = std::clamp(
-                        static_cast<float>(cx) - app->controls.tabBar.tabRects[app->tabDragIndex].x0,
+                        static_cast<float>(cx) - app->controls.tabBar->tabRects[app->tabDragIndex].x0,
                         16.0f, 180.0f);
             } else {
                 app->tabDragGrabOffsetX = 60.0f;
@@ -276,7 +273,6 @@ void onMouseButton(GLFWwindow* window, const int button, const int action, const
         uiHit.action != ExplorerActionId::CaptionDrag) {
         app->explorerPressedHit = uiHit;
         app->explorerPressedMiddle = middleClick;
-        app->explorerState.pressed = uiHit;
         app->uiDirty = true;
         app->needsRender = true;
         return;
@@ -379,8 +375,8 @@ void onCursorPos(GLFWwindow* window, const double xpos, const double ypos) {
                 return;
             }
 
-            const float dpi = std::max(1.0f, app->explorerRegions.dpiScale);
-            const UiRect& tb = app->controls.tabBar.bounds();
+            const float dpi = std::clamp(app->currentDpiScale(), 1.0f, 3.0f);
+            const UiRect& tb = app->controls.tabBar->bounds();
             // If this tab just snapped in from slightly below/above the tab bar and the cursor
             // moves into the tab bar interior, re-anchor tabDragStartY so entering from an edge
             // never immediately re-triggers tear-off.
@@ -405,7 +401,7 @@ void onCursorPos(GLFWwindow* window, const double xpos, const double ypos) {
                 return;
             }
 
-            const auto& tabRects = app->controls.tabBar.tabRects;
+            const auto& tabRects = app->controls.tabBar->tabRects;
             if (app->tabDragIndex < tabRects.size()) {
                 app->tabDragOffsetX = mx - app->tabDragStartX;
                 const UiRect& curTabR = tabRects[app->tabDragIndex];
@@ -447,7 +443,7 @@ void onCursorPos(GLFWwindow* window, const double xpos, const double ypos) {
                 return;
             }
             app->windowHost.setCursorShape(app->activeSlot, platform::CursorShape::ResizeEW);
-            const float dpi = std::max(1.0f, app->explorerRegions.dpiScale);
+            const float dpi = std::clamp(app->currentDpiScale(), 1.0f, 3.0f);
             const int newDip = std::clamp(static_cast<int>(std::lround(xpos / dpi)), 140, 520);
             if (newDip != app->navPaneWidthDip) {
                 app->navPaneWidthDip = newDip;
@@ -482,10 +478,9 @@ void onCursorPos(GLFWwindow* window, const double xpos, const double ypos) {
             return;
         }
 
-        const ExplorerHitResult hit = hitTestExplorerUi(
-                app->explorerRegions, app->explorerState, static_cast<float>(xpos), static_cast<float>(ypos));
-        if (hit != app->explorerState.hovered) {
-            app->explorerState.hovered = hit;
+        const ExplorerHitResult hit = app->hitTestUi(static_cast<float>(xpos), static_cast<float>(ypos));
+        if (hit != app->explorerHoveredHit) {
+            app->explorerHoveredHit = hit;
             app->uiDirty = true;
             app->needsRender = true;
         }

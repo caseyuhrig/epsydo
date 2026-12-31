@@ -172,7 +172,6 @@ add_executable(epsydo
     src/explorer/explorer_context_menu.cpp
     src/explorer/explorer_input.cpp
     src/ui/theme.cpp
-    src/explorer/explorer_ui.cpp
     src/explorer/explorer_window.cpp
     src/media/animation_player.cpp
     src/media/audio_waveform.cpp

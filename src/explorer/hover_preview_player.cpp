@@ -103,8 +103,7 @@ void HoverPreviewPlayer::tick(ExplorerWindow& app) {
             app.thumbGrid.stopVideoPreview();
             return;
         }
-        const ExplorerHitResult uiHit = hitTestExplorerUi(
-                app.explorerRegions, app.explorerState, static_cast<float>(curCX), static_cast<float>(curCY));
+        const ExplorerHitResult uiHit = app.hitTestUi(static_cast<float>(curCX), static_cast<float>(curCY));
         const int hit = (uiHit.action == ExplorerActionId::GridArea) ? app.thumbGrid.hitTest(curCX, curCY) : -1;
         updateTarget(app, hit);
         if (!isBusy()) {

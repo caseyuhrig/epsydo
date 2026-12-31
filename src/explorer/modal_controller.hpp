@@ -1,6 +1,6 @@
 #pragma once
 
-#include "explorer/explorer_ui.hpp"
+#include "explorer/app_types.hpp"
 #include "ui/modal_dialog.hpp"
 #include "platform/platform.hpp"
 #include "core/progress_task.hpp"

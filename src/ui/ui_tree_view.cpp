@@ -48,6 +48,7 @@ UiTreeHit UiTreeView::hitTestPart(const float px, const float py) const {
 void UiTreeView::renderSelf(UiMeshBuilder& mb, const UiRenderContext& ctx) {
     const UiRect& paneRect = bounds();
     if (!paneRect.valid()) return;
+    mb.rect(paneRect, ctx.theme.navPaneBg);
     const float s = ctx.dpiScale;
     const float padTop = dip(6.0f, s);
     const float rowPadX = dip(6.0f, s);

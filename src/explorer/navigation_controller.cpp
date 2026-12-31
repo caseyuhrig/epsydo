@@ -155,64 +155,25 @@ void NavigationController::prepareExplorerStateAndRegions(const int fbWidth, con
     const std::filesystem::path curDir = win_.activeFolderPath();
     syncActiveTabState(curDir);
 
-    win_.explorerState.chromeVisible = win_.explorerChromeVisible;
-    win_.explorerState.maximized = win_.explorerMaximized;
-    win_.explorerState.focused = win_.explorerFocused;
-    win_.explorerState.captionsVisible = win_.thumbCaptionsVisible;
-    win_.explorerState.galleryMode = win_.thumbGalleryMode;
-    win_.explorerState.onlineMediaArt = win_.onlineMediaArt;
-    win_.explorerState.useMoviePosters = win_.useMoviePosters;
-    win_.explorerState.hasTmdbApiKey = (win_.shared != nullptr) && win_.shared->mediaArt.hasTmdbApiKey();
-    win_.explorerState.favoritesOnly = win_.filters.favoritesOnly;
-    win_.explorerState.selectedCount = win_.thumbSelection.size();
-    win_.explorerState.canDedupe = win_.folderIndex.isReady() && win_.folderIndex.imageCount() >= 2;
-    win_.explorerState.hasFolderFavorites = win_.favorites.hasInFolder(curDir);
-    win_.explorerState.sortOrder = (win_.folderIndex.sortOrder() == FolderSortOrder::Name) ? 1 : 0;
-    win_.explorerState.sortAscending = win_.folderIndex.sortAscending();
-    win_.explorerState.thumbCellSize = win_.thumbLayout.cellSize;
-    win_.explorerState.openDropdown = win_.modals.openDropdown();
-    win_.explorerState.filterType = win_.filters.filterType;
-    win_.explorerState.filterOrient = win_.filters.filterOrient;
-    win_.explorerState.filterColor = win_.filters.filterColor;
-    win_.explorerState.similarReviewActive = win_.filters.similarReviewActive;
     if (!win_.explorerFocused && win_.filters.searchDragSelecting) {
         win_.filters.searchDragSelecting = false;
     }
-    win_.explorerState.searchQuery = win_.filters.searchInput.text;
-    win_.explorerState.searchFocused = win_.filters.searchFocused;
-    win_.explorerState.searchCaretPos = std::min(win_.filters.searchInput.caretByte, win_.filters.searchInput.text.size());
-    win_.explorerState.searchSelAnchor = std::min(win_.filters.searchInput.selAnchorByte, win_.filters.searchInput.text.size());
-    if (win_.filters.searchFocused) {
-        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                std::chrono::steady_clock::now() - win_.filters.searchCaretEpoch).count();
-        win_.explorerState.searchCaretVisible = ((ms / 530) % 2) == 0;
-        win_.filters.lastSearchCaretVisible = win_.explorerState.searchCaretVisible;
-    } else {
-        win_.explorerState.searchCaretVisible = false;
-    }
-    win_.explorerState.navPaneWidthDip = win_.navPaneWidthDip;
-    win_.explorerState.navScrollY = win_.navScrollY;
-    win_.explorerState.navScrollbarDragging = win_.navScrollbarDragging;
-    win_.explorerState.gridScrollY = win_.thumbScrollY;
-    win_.explorerState.gridScrollbarDragging = win_.gridScrollbarDragging;
-    win_.explorerState.pressed = win_.explorerPressedHit;
-    win_.explorerState.draggingTabIndex = win_.tabDragging ? static_cast<int>(win_.tabDragIndex) : -1;
-    win_.explorerState.draggingTabOffsetX = win_.tabDragging ? win_.tabDragOffsetX : 0.0f;
 
-    const ExplorerTab& activeTab = win_.explorerTabs[win_.activeTabIndex];
-    win_.explorerState.canGoBack = !activeTab.backHistory.empty();
-    win_.explorerState.canGoForward = !activeTab.forwardHistory.empty();
-    const std::filesystem::path parentDir = curDir.empty() ? std::filesystem::path{} : stripTrailingSeparators(curDir.parent_path());
-    win_.explorerState.canGoUp = !parentDir.empty() && !pathsEqual(parentDir, curDir);
+    const bool showChrome = win_.explorerChromeVisible;
+    win_.controls.tabBar->setVisible(showChrome);
+    win_.controls.addressBar->setVisible(showChrome);
+    win_.controls.commandToolbar->setVisible(showChrome);
+    win_.controls.statusBar->setVisible(showChrome);
+    win_.controls.navTree->setVisible(showChrome);
 
     if (win_.cachedBreadcrumbDir.empty() || !pathsEqual(win_.cachedBreadcrumbDir, curDir)) {
         win_.cachedBreadcrumbDir = curDir;
-        win_.explorerState.activeFolderName = folderDisplayName(curDir);
-        win_.explorerState.breadcrumbs.setPath(curDir);
+        win_.activeFolderName = folderDisplayName(curDir);
+        win_.breadcrumbs.setPath(curDir);
     }
 
     // Only rebuild tab views if count, active index, or any tab directory/icon changed.
-    auto& tabViews = win_.explorerState.tabs.items;
+    auto& tabViews = win_.tabModel.items;
     bool tabsNeedRebuild = tabViews.size() != win_.explorerTabs.size();
     if (!tabsNeedRebuild) {
         for (size_t i = 0; i < win_.explorerTabs.size(); i++) {
@@ -244,18 +205,52 @@ void NavigationController::prepareExplorerStateAndRegions(const int fbWidth, con
 
     if (win_.navRowsCacheDirty || win_.cachedNavActiveDir.empty() != curDir.empty() ||
         (!curDir.empty() && !pathsEqual(win_.cachedNavActiveDir, curDir))) {
-        win_.explorerState.navRows.clear();
-        flattenNavTree(win_.navRoots, curDir, win_.explorerState.navRows);
+        win_.navRows.clear();
+        flattenNavTree(win_.navRoots, curDir, win_.navRows);
         win_.cachedNavActiveDir = curDir;
         win_.navRowsCacheDirty = false;
     }
+
+    // Push live models and data directly onto the UiControl tree.
+    win_.controls.tabBar->model = &win_.tabModel;
+
+    const ExplorerTab& activeTab = win_.explorerTabs[win_.activeTabIndex];
+    win_.controls.addressBar->canGoBack = !activeTab.backHistory.empty();
+    win_.controls.addressBar->canGoForward = !activeTab.forwardHistory.empty();
+    const std::filesystem::path parentDir = curDir.empty()
+            ? std::filesystem::path{}
+            : stripTrailingSeparators(curDir.parent_path());
+    win_.controls.addressBar->canGoUp = !parentDir.empty() && !pathsEqual(parentDir, curDir);
+    win_.controls.addressBar->breadcrumbBar->model = &win_.breadcrumbs;
+
+    auto& sbView = win_.controls.addressBar->searchBox->view;
+    sbView.text = win_.filters.searchInput.text;
+    sbView.placeholder = "Filter " + (win_.activeFolderName.empty() ? "folder" : win_.activeFolderName) + " (Ctrl+F)";
+    sbView.focusedHint = "Type to filter...";
+    sbView.focused = win_.filters.searchFocused;
+    sbView.caretPos = std::min(win_.filters.searchInput.caretByte, win_.filters.searchInput.text.size());
+    sbView.selAnchor = std::min(win_.filters.searchInput.selAnchorByte, win_.filters.searchInput.text.size());
+    if (win_.filters.searchFocused) {
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - win_.filters.searchCaretEpoch).count();
+        sbView.caretVisible = ((ms / 530) % 2) == 0;
+        win_.filters.lastSearchCaretVisible = sbView.caretVisible;
+    } else {
+        sbView.caretVisible = false;
+    }
+
+    win_.controls.commandToolbar->specs = win_.commands.buildToolbarSpecs();
+
+    win_.controls.bodySplit->splitLayout().splitPosDip = static_cast<float>(win_.navPaneWidthDip);
+    win_.controls.navTree->rows = &win_.navRows;
+    win_.controls.navTree->scrollY = win_.navScrollY;
 
     // Status bar text (cache selected file size query so resize does zero disk I/O!).
     std::string leftStatus = std::to_string(win_.thumbFiles.size()) + (win_.thumbFiles.size() == 1 ? " item" : " items");
     if (win_.filters.similarReviewActive) {
         leftStatus += "  |  Similar: " + std::to_string(win_.filters.similarGroupCount) +
                 (win_.filters.similarGroupCount == 1 ? " group" : " groups") + " (Esc to exit)";
-    } else if (win_.explorerState.hasActiveFilter()) {
+    } else if (win_.filters.hasActiveFilter()) {
         static constexpr const char* kColorNames[10] = {
             "", "Red", "Orange", "Yellow", "Green", "Cyan", "Blue", "Purple", "Dark", "Light"
         };
@@ -300,19 +295,30 @@ void NavigationController::prepareExplorerStateAndRegions(const int fbWidth, con
             leftStatus += win_.cachedStatusSizeSuffix;
         }
     }
-    win_.explorerState.statusLeftText = std::move(leftStatus);
-    win_.explorerState.statusRightText = std::to_string(win_.thumbLayout.cellSize) + "px";
+    win_.controls.statusBar->leftText = std::move(leftStatus);
+    win_.controls.statusBar->rightText = std::to_string(win_.thumbLayout.cellSize) + "px";
 
-    win_.performLayout(fbWidth, fbHeight);
+    win_.performLayout(fbWidth, fbHeight, win_.explorerMaximized);
+
+    const float dpi = std::clamp(win_.currentDpiScale(), 1.0f, 3.0f);
     const ThumbGridMetrics gm = win_.thumbGrid.computeMetrics(fbWidth, fbHeight);
-    win_.explorerState.gridMaxScrollY = gm.maxScrollY;
-    win_.explorerState.gridViewportH = static_cast<double>(gm.gridH);
-    win_.explorerState.gridScrollY = std::clamp(win_.thumbScrollY, 0.0, gm.maxScrollY);
-    win_.controls.gridScrollbar.compute(
-            win_.explorerRegions.gridRect, win_.explorerRegions.dpiScale,
-            win_.explorerState.gridScrollY, win_.explorerState.gridMaxScrollY, win_.explorerState.gridViewportH);
-    win_.navScrollY = std::clamp(win_.navScrollY, 0.0f, win_.controls.navTree->maxScrollY);
-    win_.explorerState.navScrollY = win_.navScrollY;
+    win_.gridMaxScrollY = gm.maxScrollY;
+    win_.gridViewportH = static_cast<double>(gm.gridH);
+    const double clampedGridScrollY = std::clamp(win_.thumbScrollY, 0.0, gm.maxScrollY);
+    win_.controls.gridScrollbar->compute(
+            win_.gridRect(), dpi, clampedGridScrollY, win_.gridMaxScrollY, win_.gridViewportH);
+
+    const float clampedNavScroll = std::clamp(win_.navScrollY, 0.0f, win_.controls.navTree->maxScrollY);
+    if (clampedNavScroll != win_.navScrollY) {
+        win_.navScrollY = clampedNavScroll;
+        win_.controls.navTree->scrollY = win_.navScrollY;
+        if (showChrome && win_.controls.navTree->bounds().valid()) {
+            win_.controls.navTree->scrollbar.compute(
+                    win_.controls.navTree->bounds(), dpi,
+                    win_.navScrollY, win_.controls.navTree->maxScrollY,
+                    win_.controls.navTree->bounds().height());
+        }
+    }
 }
 
 void NavigationController::scrollNavToThumbTop(const float desiredThumbY0) {

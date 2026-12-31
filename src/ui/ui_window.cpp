@@ -17,10 +17,12 @@ LayoutManager* UiWindow::getLayoutManager() const {
     return rootControl.getLayoutManager();
 }
 
-void UiWindow::performLayout(const int fbWidth, const int fbHeight) {
+void UiWindow::performLayout(const int fbWidth, const int fbHeight, const bool maximized) {
+    const float dpi = std::clamp(uiDpiScale(), 1.0f, 3.0f);
+    const float b = static_cast<float>(computeBorderPx(dpi, maximized));
     LayoutContext ctx;
-    ctx.bounds = {0.0f, 0.0f, static_cast<float>(fbWidth), static_cast<float>(fbHeight)};
-    ctx.dpiScale = uiDpiScale();
+    ctx.bounds = {b, b, std::max(b, static_cast<float>(fbWidth) - b), std::max(b, static_cast<float>(fbHeight) - b)};
+    ctx.dpiScale = dpi;
     ctx.theme = &theme;
     ctx.font = &uiFontAtlas();
     rootControl.layout(ctx);

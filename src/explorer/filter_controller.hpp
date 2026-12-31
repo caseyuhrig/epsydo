@@ -1,6 +1,6 @@
 #pragma once
 
-#include "explorer/explorer_ui.hpp"
+#include "explorer/app_types.hpp"
 #include "core/folder_index.hpp"
 #include "ui/ui_text_input.hpp"
 
@@ -57,6 +57,14 @@ public:
     std::unique_ptr<AsyncFilterJob> asyncJob;
 
     bool hasAsyncJob() const { return asyncJob != nullptr; }
+    bool hasActiveFilter() const {
+        return !searchInput.text.empty() ||
+               favoritesOnly ||
+               filterType != ExplorerFilterType::All ||
+               filterOrient != ExplorerOrientationFilter::Any ||
+               filterColor != 0 ||
+               similarReviewActive;
+    }
 
     void copyStateFrom(const FilterController& src);
     void moveStateFrom(FilterController& src);

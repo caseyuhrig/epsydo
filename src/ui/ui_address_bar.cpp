@@ -94,6 +94,8 @@ UiAddressBarHit UiAddressBar::hitTestPart(const float px, const float py) const 
 
 void UiAddressBar::renderSelf(UiMeshBuilder& mb, const UiRenderContext& ctx) {
     if (!bounds().valid()) return;
+    mb.rect(bounds(), ctx.theme.activeTabBg);
+    mb.rect(bounds().x0, bounds().y1 - 1.0f, bounds().x1, bounds().y1, ctx.theme.separator);
     drawUiIconButton(mb, ctx.font, ctx.theme, ctx.dpiScale, btnBack, canGoBack,
             hoveredButton == UiAddressBarPart::Back, UiIcon::ArrowLeft);
     drawUiIconButton(mb, ctx.font, ctx.theme, ctx.dpiScale, btnForward, canGoForward,

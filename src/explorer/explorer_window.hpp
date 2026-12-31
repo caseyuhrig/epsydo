@@ -6,7 +6,6 @@
 #include "explorer/command_router.hpp"
 #include "explorer/explorer_context_menu.hpp"
 #include "ui/theme.hpp"
-#include "explorer/explorer_ui.hpp"
 #include "explorer/favorites_controller.hpp"
 #include "ui/filament_helpers.hpp"
 #include "explorer/file_ops_controller.hpp"
@@ -62,9 +61,7 @@
 #include <vector>
 
 struct ExplorerWindow : public UiWindow {
-    ExplorerWindow() {
-        setLayoutManager(std::make_unique<ExplorerLayout>(explorerRegions, explorerState, controls));
-    }
+    ExplorerWindow() { setupUiTree(); }
     ~ExplorerWindow() override { destroy(); }
 
     // -------------------------------------------------------------------------
@@ -198,8 +195,13 @@ struct ExplorerWindow : public UiWindow {
     size_t activeTabIndex = 0;
     std::vector<NavTreeItem> navRoots;
     ExplorerControls controls;
-    ExplorerRegions explorerRegions;
-    ExplorerUiState explorerState;
+    ExplorerTabModel tabModel;
+    UiFilePathBreadcrumbModel breadcrumbs;
+    std::vector<ExplorerNavRow> navRows;
+    ExplorerHitResult explorerHoveredHit{};
+    std::string activeFolderName;
+    double gridMaxScrollY = 0.0;
+    double gridViewportH = 1.0;
     std::vector<ExplorerTileCaption> currentVisibleCaptions;
     std::vector<ExplorerTileTvOverlay> currentVisibleTvOverlays;
     std::vector<UiRect> currentSelectedTiles;
@@ -348,6 +350,11 @@ struct ExplorerWindow : public UiWindow {
         return shared != nullptr ? shared->getOrLoadNavIconLayer(node) : -1;
     }
 
+    const UiRect& gridRect() const {
+        static const UiRect kEmpty{};
+        return (controls.gridArea != nullptr) ? controls.gridArea->bounds() : kEmpty;
+    }
+
     WindowRect currentWindowRect() const {
         WindowRect r{};
         if (activeWindow() == nullptr) return r;
@@ -375,14 +382,12 @@ struct ExplorerWindow : public UiWindow {
     void dismissToast() override { modals.dismissToast(); }
     void toastAreaBounds(
             const int uiW, const float dpi, float& outLeft, float& outRight, float& outBottomMargin) const override {
-        outLeft = (thumbnailMode && explorerChromeVisible && explorerRegions.gridRect.valid())
-                ? explorerRegions.gridRect.x0
-                : 0.0f;
-        outRight = (thumbnailMode && explorerChromeVisible && explorerRegions.gridRect.valid())
-                ? explorerRegions.gridRect.x1
-                : static_cast<float>(uiW);
-        outBottomMargin = (thumbnailMode && explorerChromeVisible && controls.statusBar.bounds().valid())
-                ? (controls.statusBar.bounds().height() + 18.0f * dpi)
+        const UiRect& gr = gridRect();
+        outLeft = (thumbnailMode && explorerChromeVisible && gr.valid()) ? gr.x0 : 0.0f;
+        outRight = (thumbnailMode && explorerChromeVisible && gr.valid()) ? gr.x1 : static_cast<float>(uiW);
+        outBottomMargin = (thumbnailMode && explorerChromeVisible &&
+                           controls.statusBar != nullptr && controls.statusBar->bounds().valid())
+                ? (controls.statusBar->bounds().height() + 18.0f * dpi)
                 : (22.0f * dpi);
     }
     void contextMenuUiBounds(int& outOffX, int& outOffY, int& outW, int& outH) const override {
@@ -392,6 +397,18 @@ struct ExplorerWindow : public UiWindow {
     void invokeContextMenuAction(const int actionId) override {
         commands.executeContextMenuAction(static_cast<ExplorerContextAction>(actionId));
     }
+
+    // -------------------------------------------------------------------------
+    // Explorer UI control tree, hit-testing & rendering (src/explorer/explorer_window.cpp)
+    // -------------------------------------------------------------------------
+    void setupUiTree();
+    ExplorerHitResult hitTestUi(float px, float py) const;
+    platform::ChromeHit hitTestChrome(float px, float py) const;
+    void renderExplorerUi(
+            int fbWidth, int fbHeight,
+            UiFontAtlas& font,
+            std::vector<UiVertex>& outVertices,
+            std::vector<uint32_t>& outIndices);
 
     // -------------------------------------------------------------------------
     // Window core: view-mode dispatch, active path/title, theme & lifecycle (src/explorer/explorer_window.cpp)

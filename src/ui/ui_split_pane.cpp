@@ -15,9 +15,9 @@ bool UiSplitPane::hitTestSplitter(const float px, const float py) const {
 }
 
 void UiSplitPane::renderSelf(UiMeshBuilder& mb, const UiRenderContext& ctx) {
-    if (!drawDivider || isCollapsed() || children().size() < 2) return;
+    if (!drawDivider || isCollapsed() || !splitterRect().valid() || children().size() < 2) return;
     const UiControl* first = children()[0].get();
-    if (first == nullptr || !first->bounds().valid()) return;
+    if (first == nullptr || !first->visible() || !first->bounds().valid()) return;
     const UiRect& fr = first->bounds();
     if (splitLayout_->dividerPx > 0.0f) {
         mb.rect(fr.x1, fr.y0, fr.x1 + splitLayout_->dividerPx, fr.y1, ctx.theme.subtleDivider);

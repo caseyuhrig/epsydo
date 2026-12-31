@@ -2,9 +2,9 @@
 
 #include "explorer/app_types.hpp"
 #include "explorer/explorer_context_menu.hpp"
-#include "explorer/explorer_ui.hpp"
 
 #include <filesystem>
+#include <vector>
 
 struct ExplorerWindow;
 
@@ -18,6 +18,8 @@ public:
     void enqueue(const WindowCommandKind kind) { enqueue(WindowCommand::simple(kind)); }
     void processPending();
     bool handleSharedViewKey(int key, int action, int mods);
+    std::vector<UiToolbarButtonSpec> buildToolbarSpecs() const;
+    std::vector<UiDropdownItem> buildDropdownItems() const;
     void handleExplorerDropdownAction(ExplorerMenuAction act);
     void handleExplorerAction(const ExplorerHitResult& hit, bool middleClick);
     void handleDroppedPath(const std::filesystem::path& droppedPath);
