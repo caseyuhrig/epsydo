@@ -1,4 +1,5 @@
 #include "explorer_window.hpp"
+#include "metadata.hpp"
 #include "view_mode/empty_folder_view_mode.hpp"
 #include "view_mode/explorer_view_mode.hpp"
 #include "view_mode/image_view_mode.hpp"
@@ -43,7 +44,7 @@ std::filesystem::path ExplorerWindow::activeContextPath() const {
 std::filesystem::path ExplorerWindow::activeContextFilePath() const {
     if (showingEmptyMessage) return {};
     if (thumbnailMode) {
-        const std::optional<size_t> idx = activeThumbIndex();
+        const std::optional<size_t> idx = thumbGrid.activeIndex();
         return (idx.has_value() && !isThumbDirectory(*idx)) ? thumbFiles[*idx] : std::filesystem::path{};
     }
     return currentFilePath;
@@ -81,7 +82,7 @@ void ExplorerWindow::updateWindowTitle(const std::filesystem::path& filePath) {
         const std::filesystem::path folder = activeFolderPath();
         const std::filesystem::path& titleTarget = !folder.empty() ? folder : filePath;
         if (!titleTarget.empty()) {
-            const std::string name = folderDisplayName(titleTarget);
+            const std::string name = nav.folderDisplayName(titleTarget);
             if (!name.empty()) title = name;
         }
     } else if (!filePath.empty()) {
@@ -102,27 +103,60 @@ void ExplorerWindow::updateWindowTitle(const std::filesystem::path& filePath) {
 
 void ExplorerWindow::refreshSystemTheme() {
     explorerTheme = ExplorerTheme::fromWindowsSystem();
-    applyBackgroundClearColors();
+    renderer.applyBackgroundClearColors();
     thumbGridDirty = true;
     uiDirty = true;
     needsRender = true;
+}
+
+void ExplorerWindow::buildMetadataTitleAndText(std::string& outTitle, std::string& outText) const {
+    const std::filesystem::path targetPath = activeContextFilePath();
+    const int knownW = (!thumbnailMode && hasLoadedImage && pathsEqual(targetPath, currentFilePath)) ? imageWidth : 0;
+    const int knownH = (!thumbnailMode && hasLoadedImage && pathsEqual(targetPath, currentFilePath)) ? imageHeight : 0;
+    outText = formatImageMetadataReport(targetPath, knownW, knownH);
+    outTitle = "Image Info";
+    if (!targetPath.empty()) {
+        const std::string fname = utf8FromPath(resolveFullPath(targetPath).filename());
+        if (!fname.empty()) outTitle = fname + " - Metadata";
+    }
+}
+
+void ExplorerWindow::refreshMetadataWindow() {
+    if (!windowHost.isMetadataWindowOpen()) return;
+    std::string title, text;
+    buildMetadataTitleAndText(title, text);
+    windowHost.updateMetadataWindow(title, text);
+}
+
+void ExplorerWindow::openMetadataWindow() {
+    std::string title, text;
+    buildMetadataTitleAndText(title, text);
+    const MonitorBounds mon = monitorForWindow(activeWindow());
+    windowHost.openMetadataWindow(toPlatformRect(mon), title, text);
+}
+
+void ExplorerWindow::closeMetadataWindow() {
+    windowHost.closeMetadataWindow(activeSlot);
+}
+
+void ExplorerWindow::toggleMetadataWindow() {
+    if (windowHost.isMetadataWindowOpen()) {
+        closeMetadataWindow();
+        log("Metadata window: closed");
+    } else {
+        openMetadataWindow();
+        log("Metadata window: opened");
+    }
 }
 
 void ExplorerWindow::destroy() {
     if (destroyed) return;
     destroyed = true;
     log("Shutdown started");
-    stopVideoPreview();
-    if (activeProgressTask) {
-        activeProgressTask->requestCancel();
-        activeProgressTask.reset();
-    }
-    transferInProgress = false;
+    thumbGrid.stopVideoPreview();
+    modals.shutdown();
     overlays.contextMenu.close();
-    modalActive = false;
-    modalValidator = nullptr;
-    modalOnComplete = nullptr;
-    cancelAsyncFilterJob();
+    filters.cancelAsyncJob();
     windowHost.closeMetadataWindow(-1);
     // Hide the viewer immediately so quitting feels instant and never triggers "Not Responding"
     // while background thumbnail/prefetch workers finish any in-flight decode.

@@ -2,31 +2,40 @@
 
 #include "animation_player.hpp"
 #include "app_types.hpp"
+#include "batch_ops_controller.hpp"
+#include "command_router.hpp"
 #include "explorer_context_menu.hpp"
 #include "explorer_theme.hpp"
 #include "explorer_ui.hpp"
-#include "favorites.hpp"
+#include "favorites_controller.hpp"
 #include "filament_helpers.hpp"
+#include "file_ops_controller.hpp"
+#include "filter_controller.hpp"
 #include "folder_index.hpp"
 #include "folder_watcher.hpp"
 #include "hover_preview_player.hpp"
 #include "hud_overlay.hpp"
 #include "image_io.hpp"
 #include "image_prefetcher.hpp"
+#include "image_view_controller.hpp"
 #include "item_selection.hpp"
 #include "media_decode.hpp"
+#include "modal_controller.hpp"
 #include "modal_dialog.hpp"
+#include "navigation_controller.hpp"
 #include "platform.hpp"
 #include "progress_task.hpp"
 #include "shared_runtime.hpp"
 #include "slideshow_controller.hpp"
 #include "thumb_cache.hpp"
+#include "thumb_grid_controller.hpp"
 #include "toast_overlay.hpp"
 #include "ui_font.hpp"
 #include "ui_menu.hpp"
 #include "ui_overlay_stack.hpp"
 #include "ui_text_input.hpp"
 #include "view_mode/view_mode.hpp"
+#include "window_renderer.hpp"
 
 #include <filament/Camera.h>
 #include <filament/Engine.h>
@@ -50,30 +59,13 @@
 #include <unordered_set>
 #include <vector>
 
-// How a click or key press changes the selection in Explorer View.
-enum class SelectMode {
-    Only,       // Click: just this item.
-    Toggle,     // Ctrl+click: add or remove it.
-    Range,      // Shift+click: from the last clicked item to this one.
-    AddRange,   // Ctrl+Shift+click: add that range to the selection.
-    FocusOnly,  // Move the focus and leave the selection alone.
-};
-
-// What a delete did. Items that were canceled before they started are not counted.
-struct DeleteResult {
-    std::vector<std::filesystem::path> deleted;
-    size_t recycled = 0;
-    size_t permanent = 0;
-    size_t failed = 0;
-    size_t keptNoRecycleBin = 0;  // Could not be recycled, and the user chose to keep them.
-    bool cancelled = false;
-};
-
 struct ExplorerWindow {
     ExplorerWindow() = default;
     ~ExplorerWindow() { destroy(); }
     ExplorerWindow(const ExplorerWindow&) = delete;
     ExplorerWindow& operator=(const ExplorerWindow&) = delete;
+    ExplorerWindow(ExplorerWindow&&) = delete;
+    ExplorerWindow& operator=(ExplorerWindow&&) = delete;
 
     // -------------------------------------------------------------------------
     // Core window, Filament scene, and rendering state
@@ -117,8 +109,18 @@ struct ExplorerWindow {
     // HUD pinned status overlay controller.
     HudOverlay hudOverlay;
 
-    // Non-blocking popup overlay stack (Toast -> ContextMenu -> Modal).
+    // Non-blocking popup overlay stack (Toast -> ContextMenu -> Modal) & subsystem controllers.
     UiOverlayStack overlays;
+    ModalController modals{*this};
+    FileOpsController fileOps{*this};
+    BatchOpsController batchOps{*this};
+    FilterController filters{*this};
+    FavoritesController favorites{*this};
+    ImageViewController imageView{*this};
+    ThumbGridController thumbGrid{*this};
+    NavigationController nav{*this};
+    WindowRenderer renderer{*this};
+    CommandRouter commands{*this};
 
     // Image view transform (Zoom & Pan + non-destructive Rotate & Flip).
     double zoomLevel = 1.0;
@@ -151,19 +153,6 @@ struct ExplorerWindow {
     bool thumbGalleryMode = false;
     bool useMoviePosters = false;
     bool onlineMediaArt = true;
-    ExplorerDropdownKind openDropdown = ExplorerDropdownKind::None;
-    ExplorerFilterType thumbFilterType = ExplorerFilterType::All;
-    ExplorerOrientationFilter thumbFilterOrient = ExplorerOrientationFilter::Any;
-    int thumbFilterColor = 0;  // 0 = Any, 1..9 = swatch index
-    UiTextInput searchInput;
-    bool searchFocused = false;
-    bool searchDragSelecting = false;
-    bool ignoreNextSearchSlash = false;
-    std::chrono::steady_clock::time_point searchCaretEpoch{};
-    bool lastSearchCaretVisible = true;
-    bool similarReviewActive = false;
-    std::vector<std::filesystem::path> similarGroupedPaths;
-    size_t similarGroupCount = 0;
     std::vector<float> thumbAspectRatios;
     uint64_t thumbAspectGen = 0;
     mutable ThumbGridMetrics cachedGalleryMetrics;
@@ -207,32 +196,6 @@ struct ExplorerWindow {
     int tearOffLastWinY = INT32_MIN;
     WindowId tearOffSourceWindowId = INVALID_WINDOW_ID;
     bool tearOffLeftSourceTabBar = true;
-    bool modalActive = false;
-    ModalDialogState modalState;
-    ModalDialogLayout modalLayout;
-    std::function<std::string(const std::string&)> modalValidator;
-    using ModalCompleteFn = std::function<void(bool accepted, std::string inputText, bool checkboxChecked)>;
-    ModalCompleteFn modalOnComplete;
-    std::chrono::steady_clock::time_point modalCaretEpoch{};
-    bool lastModalCaretVisible = true;
-    std::unique_ptr<ActiveProgressTask> activeProgressTask;
-
-    struct AsyncFilterJob {
-        std::atomic<bool> cancel{false};
-        std::atomic<bool> done{false};
-        std::mutex mutex;
-        std::vector<std::pair<std::string, uint16_t>> colorResults;
-        std::vector<std::pair<std::string, float>> aspectResults;
-        std::thread worker;
-        std::chrono::steady_clock::time_point lastRefresh{};
-        bool dirtySinceRefresh = false;
-
-        ~AsyncFilterJob() {
-            cancel.store(true, std::memory_order_relaxed);
-            if (worker.joinable()) worker.join();
-        }
-    };
-    std::unique_ptr<AsyncFilterJob> asyncFilterJob;
     bool navInitialized = false;
     std::vector<ExplorerTab> explorerTabs;
     size_t activeTabIndex = 0;
@@ -270,11 +233,8 @@ struct ExplorerWindow {
     // Thumbnail mode state.
     ThumbLayout thumbLayout;
     bool thumbnailMode = false;
-    bool thumbFavoritesOnly = false;
     bool pendingDoubleClickOpen = false;
 
-    // Active background transfer/scan state.
-    bool transferInProgress = false;
     bool thumbGridDirty = false;
     bool thumbQueueDirty = false;
     uint64_t thumbFolderGen = 0;
@@ -315,28 +275,10 @@ struct ExplorerWindow {
     FolderWatcher folderWatcher;
     ImagePrefetcher prefetcher;
     ThumbCache thumbCache;
-    FavoritesStore favorites;
-    uint64_t favoritesMutationGen = 0;
-    std::chrono::steady_clock::time_point lastFavoritesPollTime{};
-    mutable std::filesystem::path cachedHasFavDir;
-    mutable uint64_t cachedHasFavGen = UINT64_MAX;
-    mutable bool cachedHasFavResult = false;
 
     // -------------------------------------------------------------------------
     // Inline trivial accessors & helpers
     // -------------------------------------------------------------------------
-    void invalidateFavoritesCache() { favoritesMutationGen++; }
-
-    void reloadFavoritesIfChanged() {
-        if (favorites.reloadIfChanged()) {
-            invalidateFavoritesCache();
-        }
-    }
-
-    void enqueueCommand(const WindowCommandKind kind) {
-        enqueueCommand(WindowCommand::simple(kind));
-    }
-
     bool hasPendingCommands() const {
         return !pendingCommands.empty() ||
                 pendingThumbMoveX != 0 || pendingThumbMoveY != 0 ||
@@ -396,10 +338,6 @@ struct ExplorerWindow {
         return overlays.toast.isActive();
     }
 
-    bool hasFavoritesInFolder() const {
-        return hasFavoritesInFolder(activeFolderPath());
-    }
-
     float currentDpiScale() const {
         return windowHost.windowDpiScale(activeSlot);
     }
@@ -435,249 +373,18 @@ struct ExplorerWindow {
     void refreshSystemTheme();
     void destroy();
 
-    // -------------------------------------------------------------------------
-    // Rendering & Image View (src/explorer_renderer.cpp, src/explorer_image.cpp)
-    // -------------------------------------------------------------------------
-    std::optional<size_t> activeThumbIndex() const;   // The item that Rename, Copy, etc. act on. None if nothing is selected.
-    std::filesystem::path focusedThumbPath() const;   // Empty if the folder is empty.
-    void resetImageTransform();
-    bool selectFolderIndexByPath(const std::filesystem::path& path);
-    void stopSlideshow(bool notify = false);
-    void rebuildSlideshowOrder();
-    void toggleSlideshow();
-    void setSlideshowInterval(int ms);
-    void toggleSlideshowShuffle();
-    void advanceSlideshowIfDue();
-    void advanceAnimationIfDue();
-    void toggleAnimPause();
-    void stepAnimationFrame(int delta);
-    void activeImageViewportSize(int fbWidth, int fbHeight, int& vpLeft, int& vpTop, int& vpW, int& vpH) const;
-    void clampPan(int vpW, int vpH);
-    void applyImageQuadTransform(int vpW, int vpH);
-    void zoomImageAt(double factor, double clientX, double clientY);
-    void resetZoom();
-    void applyTransformChange(bool dimsChanged);
-    void rotateImage(int deltaQuad);
-    void flipImage(bool horizontal);
-    void toggleHudPinned();
-    void updateHudOverlay(int vpW, int vpH);
-    void applyExplorerRoundedCorners();
-    void applyBackgroundClearColors();
-    void toggleBlackBackground();
-    PixelRect fittedImageRectInMonitor() const;
-    void setSceneMode(bool showThumbnails);
-    void rebuildStarOverlayMesh(int fbWidth, int fbHeight);
-    void updateSlotLayout(WindowSlot& slot, int explicitWidth = 0, int explicitHeight = 0);
-    bool renderSlot(WindowSlot& slot, bool waitForPresent = false, bool revealIfFirst = false);
-    bool swapToStandby(const WindowRect& targetRect, const std::optional<PixelRect>& targetClip);
-    void uploadDecodedImage(LoadedImage& decoded, const std::string& label, bool resizeWindow);
-    bool loadImage(const std::filesystem::path& filePath, bool resizeWindow, bool updateFolderIndex);
-    void navigateFavorite(int delta);
-    void navigateFolder(int delta);
-    void toggleFavorite();
-    void syncFavoritesToSiblingWindows();
-    void pollExternalFavoritesChange(bool force = false);
-    bool hasFavoritesInFolder(const std::filesystem::path& activeDir) const;
-    std::vector<std::filesystem::path> favoritesInCurrentFolder() const;
-    void showEmptyFolderMessage();
-    bool loadNextNonPendingImage(const std::unordered_set<std::string>& pendingKeys);
-    void setViewSizeMode(ViewSizeMode targetMode);
-    void cycleViewSizeMode();
-
-    // -------------------------------------------------------------------------
-    // Explorer grid, tabs, filters, modals & toasts (src/explorer_{grid,tabs,filter,modals}.cpp)
-    // -------------------------------------------------------------------------
-    void applyFolderSettings(const std::filesystem::path& dirPath);
-    void updateFolderSettings(const std::function<void(AppSettings&)>& mutator) const;
-    void populateThumbMediaOverlays();
-    static platform::ToastSoundKind soundKindForTone(ModalTone tone);
-    void showToast(
-            const std::string& title,
-            const std::string& message = {},
-            ModalTone tone = ModalTone::Info,
-            int holdMs = 2000,
-            bool playChime = true);
-    void dismissToast();
-    bool isToastAnimating() const;
-    void tickToastTimer();
-    void adjustThumbCellSize(int deltaPx);
-    void toggleFavoritesFilter();
-    void populateThumbAspectRatios(bool probeUncachedImages = false);
-    ThumbGridMetrics computeThumbMetrics(int fbWidth, int fbHeight) const;
-    int hitTestThumbnail(int clientX, int clientY) const;
-    static std::vector<uint8_t> renderThumbPlaceholderRgba(
-            int dim, const std::string& label,
-            uint8_t bgR, uint8_t bgG, uint8_t bgB,
-            uint8_t borderR, uint8_t borderG, uint8_t borderB,
-            uint8_t textR, uint8_t textG, uint8_t textB);
-    void uploadThumbPlaceholderLayer(uint32_t layer, const std::vector<uint8_t>& rgba);
-    void ensureThumbResourcesInitialized();
-    static WindowRect defaultExplorerWindowRect(const MonitorBounds& monitor);
-    void syncUiFontTextureIfNeeded();
-    void ensureNavTreeLoaded();
-    NavTreeItem* findNavTreeItem(std::vector<NavTreeItem>& items, uint64_t nodeId);
-    void flattenNavTree(
-            const std::vector<NavTreeItem>& items,
-            const std::filesystem::path& activeDir,
-            std::vector<ExplorerNavRow>& out);
-    static std::vector<ExplorerBreadcrumb> buildBreadcrumbsForPath(const std::filesystem::path& dirPath);
-    static std::string folderDisplayName(const std::filesystem::path& dirPath);
-    void ensureUiResourcesInitialized();
-    void syncActiveTabState(const std::filesystem::path& dir);
-    const std::string& cachedThumbFilenameUtf8(size_t idx);
-    void prepareExplorerStateAndRegions(int fbWidth, int fbHeight);
-    void tryConfirmActiveModal();
-    void openModalDialog(
-            ModalDialogConfig cfg,
-            std::function<std::string(const std::string&)> validator = nullptr,
-            ModalCompleteFn onComplete = nullptr);
-    void openConfirmModal(
-            ModalTone tone,
-            const std::string& title,
-            const std::string& message,
-            const std::string& confirmLabel,
-            const std::string& cancelLabel = "Cancel",
-            std::function<void(bool accepted)> onComplete = nullptr,
-            ModalDefaultButton defaultButton = ModalDefaultButton::Confirm,
-            ModalConfirmStyle confirmStyle = ModalConfirmStyle::Neutral);
-    void promptRemoveMissingPinnedNavLink(const platform::NavNode& node);
-    void openInputModal(
-            ModalTone tone,
-            const std::string& title,
-            const std::string& message,
-            const std::string& initialValue,
-            bool selectStemOnly,
-            const std::string& confirmLabel,
-            std::function<std::string(const std::string&)> validator = nullptr,
-            std::function<void(std::optional<std::string>)> onComplete = nullptr);
-    ProgressModalHost makeProgressModalHost(
-            ModalTone tone,
-            const std::string& title,
-            const std::string& initialStatus);
-    void startProgressTask(
-            ModalTone tone,
-            const std::string& title,
-            const std::string& initialStatus,
-            size_t totalCount,
-            ActiveProgressTask::WorkerFn workerFn,
-            ActiveProgressTask::TickFn onTick,
-            ActiveProgressTask::CompleteFn onComplete,
-            int showAfterMs = 0);
-    void tickActiveModalAndTasks();
     bool hasActiveAsyncWork() const {
-        return activeProgressTask != nullptr || asyncFilterJob != nullptr;
+        return modals.hasActiveProgressTask() || filters.hasAsyncJob();
     }
-    void rebuildExplorerUiMesh(int fbWidth, int fbHeight, bool alreadyPrepared = false);
-    void ensureSelectedThumbVisible(int fbWidth, int fbHeight);
-    bool allVisibleThumbsReady(int fbWidth, int fbHeight) const;
-    void preloadVisibleThumbsBeforePresent(int fbWidth, int fbHeight, int maxWaitMs);
-    void scheduleVisibleThumbnails(int fbWidth, int fbHeight);
-    void invalidateFolderThumbForDir(const std::filesystem::path& dirPath);
-    bool pollAndUploadCompletedThumbs();
-    void stopVideoPreview();
-    void updateVideoHoverTarget(int hitIndex);
-    void tickVideoPreview();
-    void scrollNavToThumbTop(float desiredThumbY0);
-    void scrollGridToThumbTop(float desiredThumbY0);
-    void rebuildThumbGridMesh(int fbWidth, int fbHeight);
-    static bool filenameMatchesQuery(const std::filesystem::path& p, const std::string& lowerQuery);
-    static bool isAnimatedCandidateExtension(const std::filesystem::path& p);
-    void ensureOrientationsCachedForFolder();
-    void ensureColorMasksCachedForFolder();
-    void cancelAsyncFilterJob();
-    void pollAsyncFilterJob();
-    void applyActiveFiltersAndRefresh(bool resetScroll = true);
-    void clearAllFilters(bool refresh = true);
-    void syncThumbFilesFromFolderIndex(
-            const std::optional<std::filesystem::path>& focusPath = std::nullopt,
-            size_t fallbackIndex = 0);
-    void applySortOrder(FolderSortOrder order, std::optional<bool> ascending = std::nullopt);
-    void applySortDirection(bool ascending);
-    void cycleSortOrder();
-    void navigateThumbnailDirectory(
-            const std::filesystem::path& dirPath,
-            const std::optional<std::filesystem::path>& focusChildPath = std::nullopt,
-            bool recordHistory = true,
-            std::optional<double> restoreScrollY = std::nullopt,
-            int maxPreloadMs = 380);
-    void navigateBackInTab();
-    void navigateForwardInTab();
-    void openNewExplorerTab(const std::filesystem::path& dirPath);
-    void openFolderInNewWindow(const std::filesystem::path& dirPath);
-    void switchExplorerTab(size_t idx);
-    void closeExplorerTab(size_t idx, int maxPreloadMs = 380);
-    void cancelTabDrag();
-    void detachTabToNewWindow(size_t idx, float clientDropX, float clientDropY);
-    void toggleExplorerChrome();
-    void toggleThumbCaptions();
-    void setThumbGalleryMode(bool enabled);
-    void setOnlineMediaArt(bool enabled);
-    void setUseMoviePosters(bool enabled);
-    void promptTmdbApiKey();
-    void scheduleMediaArtForCurrentFolder();
-    void setThumbCellSizePreset(int px);
-    void closeDropdown();
-    void setOpenDropdown(ExplorerDropdownKind kind);
-    void closeContextMenu();
-    void contextMenuUiBounds(int& outOffX, int& outOffY, int& outW, int& outH) const;
-    void toggleExplorerMaximize();
-    void refreshCurrentFolder();
-    void navigateToParentFolder();
-    void enterThumbnailMode();
-    void exitThumbnailModeAndOpenSelected(
-            bool toggledByKey = false,
-            std::optional<ViewSizeMode> initialViewSizeMode = std::nullopt,
-            bool startSlideshow = false);
-    void selectThumbnailIndex(size_t newIndex, bool scrollToShow, SelectMode mode = SelectMode::Only);
-    void selectAllThumbnails();
-    void clearThumbSelection();
-    void handleThumbNavigation();
-    void openDirectoryInThumbnails(const std::filesystem::path& dirPath);
 
     // -------------------------------------------------------------------------
-    // File & batch operations + metadata window (src/explorer_{file_ops,batch,modals}.cpp)
+    // Metadata window (src/explorer_window.cpp)
     // -------------------------------------------------------------------------
-    void renameCurrentFile();
-    void deleteCurrentImage();
-    // Asks first, explains any links, and offers to delete what they point to. Then deletes and shows the result.
-    void confirmAndDelete(
-            const std::vector<std::filesystem::path>& items,
-            std::function<void(const DeleteResult&)> onComplete = nullptr);
-    // Sends paths to the Recycle Bin without asking. Asks before deleting anything that can't go there for good.
-    // Updates favorites, the folder index and the grid.
-    void deletePaths(
-            const std::vector<std::filesystem::path>& paths,
-            const std::string& progressTitle,
-            int showProgressAfterMs = 0,
-            std::function<void(const DeleteResult&)> onComplete = nullptr);
-    void showDeleteResult(
-            const DeleteResult& result,
-            const std::string& title,
-            const std::string& singleName,  // Set to name the one deleted item instead of counting.
-            const std::string& singular,
-            const std::string& plural);
     void buildMetadataTitleAndText(std::string& outTitle, std::string& outText) const;
     void refreshMetadataWindow();
     void openMetadataWindow();
     void closeMetadataWindow();
     void toggleMetadataWindow();
-    void moveFavorites();
-    void checkForDuplicates();
-    void checkForSimilarImages();
-    void extractArchives(const std::vector<std::filesystem::path>& archives, int mode);
-    void compressPathsToZip(const std::vector<std::filesystem::path>& sources);
-
-    // -------------------------------------------------------------------------
-    // Input, commands, context menu & Explorer actions (src/explorer_{input,commands,context_actions}.cpp)
-    // -------------------------------------------------------------------------
-    void enqueueCommand(WindowCommand cmd);
-    void processPendingCommands();
-    bool handleSharedViewKey(int key, int action, int mods);
-    void handleExplorerDropdownAction(ExplorerMenuAction act);
-    void handleExplorerAction(const ExplorerHitResult& hit, bool middleClick);
-    void handleDroppedPath(const std::filesystem::path& droppedPath);
-    void showContextMenu(int screenX, int screenY);
-    void executeContextMenuAction(ExplorerContextAction act);
 };
 
 // Registers all GLFW input/window callbacks for a ExplorerWindow window slot (src/explorer_input.cpp).

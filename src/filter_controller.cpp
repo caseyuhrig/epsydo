@@ -1,3 +1,4 @@
+#include "filter_controller.hpp"
 #include "explorer_window.hpp"
 #include "settings.hpp"
 
@@ -17,42 +18,71 @@
 // Instant search, async orientation/color filters, media overlays & folder sort
 // =============================================================================
 
-void ExplorerWindow::toggleFavoritesFilter() {
-    if (!thumbnailMode || showingEmptyMessage) return;
-    reloadFavoritesIfChanged();
-    if (!thumbFavoritesOnly) {
-        if (!hasFavoritesInFolder()) {
-            showToast("No Favorites", "No favorited images in this folder.", ModalTone::Warning);
+
+void FilterController::copyStateFrom(const FilterController& src) {
+    searchInput = src.searchInput;
+    searchFocused = false;
+    searchDragSelecting = false;
+    searchInput.clearSelectionTo(searchInput.text.size());
+    favoritesOnly = src.favoritesOnly;
+    filterType = src.filterType;
+    filterOrient = src.filterOrient;
+    filterColor = src.filterColor;
+    similarReviewActive = src.similarReviewActive;
+    similarGroupedPaths = src.similarGroupedPaths;
+    similarGroupCount = src.similarGroupCount;
+}
+
+void FilterController::moveStateFrom(FilterController& src) {
+    searchInput = std::move(src.searchInput);
+    searchFocused = false;
+    searchDragSelecting = false;
+    searchInput.clearSelectionTo(searchInput.text.size());
+    favoritesOnly = src.favoritesOnly;
+    filterType = src.filterType;
+    filterOrient = src.filterOrient;
+    filterColor = src.filterColor;
+    similarReviewActive = src.similarReviewActive;
+    similarGroupedPaths = std::move(src.similarGroupedPaths);
+    similarGroupCount = src.similarGroupCount;
+}
+
+void FilterController::toggleFavoritesFilter() {
+    if (!win_.thumbnailMode || win_.showingEmptyMessage) return;
+    win_.favorites.reloadIfChanged();
+    if (!favoritesOnly) {
+        if (!win_.favorites.hasInFolder()) {
+            win_.modals.showToast("No Favorites", "No favorited images in this folder.", ModalTone::Warning);
             return;
         }
-        thumbFavoritesOnly = true;
-        const std::filesystem::path focusPath = focusedThumbPath();
+        favoritesOnly = true;
+        const std::filesystem::path focusPath = win_.thumbGrid.focusedPath();
         syncThumbFilesFromFolderIndex(
                 focusPath.empty() ? std::nullopt : std::optional<std::filesystem::path>(focusPath), 0);
-        thumbScrollY = 0.0;
-        ensureSelectedThumbVisible(active().viewportWidth, active().viewportHeight);
-        thumbQueueDirty = true;
-        thumbGridDirty = true;
-        starDirty = true;
-        uiDirty = true;
-        needsRender = true;
-        if (thumbFavoritesOnly) {
-            log("Favorites filter enabled: " + std::to_string(thumbFiles.size()) + " items");
+        win_.thumbScrollY = 0.0;
+        win_.thumbGrid.ensureSelectedVisible(win_.active().viewportWidth, win_.active().viewportHeight);
+        win_.thumbQueueDirty = true;
+        win_.thumbGridDirty = true;
+        win_.starDirty = true;
+        win_.uiDirty = true;
+        win_.needsRender = true;
+        if (favoritesOnly) {
+            log("Favorites filter enabled: " + std::to_string(win_.thumbFiles.size()) + " items");
         }
     } else {
-        thumbFavoritesOnly = false;
-        const std::filesystem::path focusPath = focusedThumbPath();
+        favoritesOnly = false;
+        const std::filesystem::path focusPath = win_.thumbGrid.focusedPath();
         syncThumbFilesFromFolderIndex(
                 focusPath.empty() ? std::nullopt : std::optional<std::filesystem::path>(focusPath), 0);
-        ensureSelectedThumbVisible(active().viewportWidth, active().viewportHeight);
-        thumbQueueDirty = true;
-        thumbGridDirty = true;
-        starDirty = true;
-        needsRender = true;
+        win_.thumbGrid.ensureSelectedVisible(win_.active().viewportWidth, win_.active().viewportHeight);
+        win_.thumbQueueDirty = true;
+        win_.thumbGridDirty = true;
+        win_.starDirty = true;
+        win_.needsRender = true;
     }
 }
 
-bool ExplorerWindow::filenameMatchesQuery(const std::filesystem::path& p, const std::string& lowerQuery) {
+bool FilterController::filenameMatchesQuery(const std::filesystem::path& p, const std::string& lowerQuery) {
     if (lowerQuery.empty()) return true;
     std::string name = utf8FromPath(p.filename());
     for (char& ch : name) {
@@ -61,7 +91,7 @@ bool ExplorerWindow::filenameMatchesQuery(const std::filesystem::path& p, const 
     return name.find(lowerQuery) != std::string::npos;
 }
 
-bool ExplorerWindow::isAnimatedCandidateExtension(const std::filesystem::path& p) {
+bool FilterController::isAnimatedCandidateExtension(const std::filesystem::path& p) {
     std::string ext = p.extension().string();
     for (char& ch : ext) {
         if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
@@ -69,61 +99,61 @@ bool ExplorerWindow::isAnimatedCandidateExtension(const std::filesystem::path& p
     return ext == ".gif" || ext == ".webp";
 }
 
-void ExplorerWindow::cancelAsyncFilterJob() {
-    if (asyncFilterJob != nullptr) {
-        asyncFilterJob->cancel.store(true, std::memory_order_relaxed);
-        asyncFilterJob.reset();
+void FilterController::cancelAsyncJob() {
+    if (asyncJob != nullptr) {
+        asyncJob->cancel.store(true, std::memory_order_relaxed);
+        asyncJob.reset();
     }
 }
 
-void ExplorerWindow::pollAsyncFilterJob() {
-    if (asyncFilterJob == nullptr || shared == nullptr) return;
+void FilterController::pollAsyncJob() {
+    if (asyncJob == nullptr || win_.shared == nullptr) return;
     std::vector<std::pair<std::string, uint16_t>> colors;
     std::vector<std::pair<std::string, float>> aspects;
     {
-        const std::lock_guard<std::mutex> lock(asyncFilterJob->mutex);
-        colors.swap(asyncFilterJob->colorResults);
-        aspects.swap(asyncFilterJob->aspectResults);
+        const std::lock_guard<std::mutex> lock(asyncJob->mutex);
+        colors.swap(asyncJob->colorResults);
+        aspects.swap(asyncJob->aspectResults);
     }
 
     bool anyNew = false;
     for (const auto& [key, mask] : colors) {
-        shared->cacheColorMask(key, mask);
+        win_.shared->cacheColorMask(key, mask);
         anyNew = true;
     }
     for (const auto& [key, ar] : aspects) {
-        shared->cacheAspectRatio(key, ar);
+        win_.shared->cacheAspectRatio(key, ar);
         anyNew = true;
     }
     if (anyNew) {
-        asyncFilterJob->dirtySinceRefresh = true;
+        asyncJob->dirtySinceRefresh = true;
     }
 
-    const bool finished = asyncFilterJob->done.load(std::memory_order_acquire);
+    const bool finished = asyncJob->done.load(std::memory_order_acquire);
     const auto now = std::chrono::steady_clock::now();
-    const bool dueRefresh = asyncFilterJob->dirtySinceRefresh &&
-            (finished || (now - asyncFilterJob->lastRefresh) >= std::chrono::milliseconds(120));
+    const bool dueRefresh = asyncJob->dirtySinceRefresh &&
+            (finished || (now - asyncJob->lastRefresh) >= std::chrono::milliseconds(120));
     if (dueRefresh) {
-        asyncFilterJob->dirtySinceRefresh = false;
-        asyncFilterJob->lastRefresh = now;
-        if (thumbnailMode && (thumbFilterColor != 0 || thumbFilterOrient != ExplorerOrientationFilter::Any)) {
-            applyActiveFiltersAndRefresh(/*resetScroll=*/false);
+        asyncJob->dirtySinceRefresh = false;
+        asyncJob->lastRefresh = now;
+        if (win_.thumbnailMode && (filterColor != 0 || filterOrient != ExplorerOrientationFilter::Any)) {
+            applyAndRefresh(/*resetScroll=*/false);
         }
     }
     if (finished) {
-        asyncFilterJob.reset();
+        asyncJob.reset();
     }
 }
 
-void ExplorerWindow::ensureOrientationsCachedForFolder() {
-    if (shared == nullptr) return;
-    cancelAsyncFilterJob();
-    const std::vector<std::filesystem::path> imgs = folderIndex.allFiles();
+void FilterController::ensureOrientationsCachedForFolder() {
+    if (win_.shared == nullptr) return;
+    cancelAsyncJob();
+    const std::vector<std::filesystem::path> imgs = win_.folderIndex.allFiles();
     std::vector<std::filesystem::path> missing;
     missing.reserve(imgs.size());
     for (const auto& p : imgs) {
         const std::string key = utf8FromPath(p);
-        if (shared->aspectRatioCache.find(key) == shared->aspectRatioCache.end()) {
+        if (win_.shared->aspectRatioCache.find(key) == win_.shared->aspectRatioCache.end()) {
             missing.push_back(p);
         }
     }
@@ -146,18 +176,18 @@ void ExplorerWindow::ensureOrientationsCachedForFolder() {
         }
         raw->done.store(true, std::memory_order_release);
     });
-    asyncFilterJob = std::move(job);
+    asyncJob = std::move(job);
 }
 
-void ExplorerWindow::ensureColorMasksCachedForFolder() {
-    if (shared == nullptr) return;
-    cancelAsyncFilterJob();
-    const std::vector<std::filesystem::path> imgs = folderIndex.allFiles();
+void FilterController::ensureColorMasksCachedForFolder() {
+    if (win_.shared == nullptr) return;
+    cancelAsyncJob();
+    const std::vector<std::filesystem::path> imgs = win_.folderIndex.allFiles();
     std::vector<std::filesystem::path> missing;
     missing.reserve(imgs.size());
     for (const auto& p : imgs) {
         const std::string key = utf8FromPath(p);
-        if (shared->colorMaskCache.find(key) == shared->colorMaskCache.end()) {
+        if (win_.shared->colorMaskCache.find(key) == win_.shared->colorMaskCache.end()) {
             missing.push_back(p);
         }
     }
@@ -187,68 +217,68 @@ void ExplorerWindow::ensureColorMasksCachedForFolder() {
         }
         raw->done.store(true, std::memory_order_release);
     });
-    asyncFilterJob = std::move(job);
+    asyncJob = std::move(job);
 }
 
-void ExplorerWindow::applyActiveFiltersAndRefresh(const bool resetScroll) {
-    if (!thumbnailMode) return;
-    const std::filesystem::path focusPath = focusedThumbPath();
+void FilterController::applyAndRefresh(const bool resetScroll) {
+    if (!win_.thumbnailMode) return;
+    const std::filesystem::path focusPath = win_.thumbGrid.focusedPath();
     syncThumbFilesFromFolderIndex(
             focusPath.empty() ? std::nullopt : std::optional<std::filesystem::path>(focusPath), 0);
-    if (resetScroll) thumbScrollY = 0.0;
-    ensureSelectedThumbVisible(active().viewportWidth, active().viewportHeight);
-    thumbQueueDirty = true;
-    thumbGridDirty = true;
-    starDirty = true;
-    uiDirty = true;
-    needsRender = true;
+    if (resetScroll) win_.thumbScrollY = 0.0;
+    win_.thumbGrid.ensureSelectedVisible(win_.active().viewportWidth, win_.active().viewportHeight);
+    win_.thumbQueueDirty = true;
+    win_.thumbGridDirty = true;
+    win_.starDirty = true;
+    win_.uiDirty = true;
+    win_.needsRender = true;
 }
 
-void ExplorerWindow::clearAllFilters(const bool refresh) {
-    cancelAsyncFilterJob();
-    const bool hadAny = !searchInput.text.empty() || searchFocused || thumbFavoritesOnly ||
-            thumbFilterType != ExplorerFilterType::All ||
-            thumbFilterOrient != ExplorerOrientationFilter::Any ||
-            thumbFilterColor != 0 ||
+void FilterController::clearAll(const bool refresh) {
+    cancelAsyncJob();
+    const bool hadAny = !searchInput.text.empty() || searchFocused || favoritesOnly ||
+            filterType != ExplorerFilterType::All ||
+            filterOrient != ExplorerOrientationFilter::Any ||
+            filterColor != 0 ||
             similarReviewActive;
     searchInput.text.clear();
     searchInput.caretByte = 0;
     searchInput.selAnchorByte = 0;
     searchFocused = false;
     searchDragSelecting = false;
-    thumbFavoritesOnly = false;
-    thumbFilterType = ExplorerFilterType::All;
-    thumbFilterOrient = ExplorerOrientationFilter::Any;
-    thumbFilterColor = 0;
+    favoritesOnly = false;
+    filterType = ExplorerFilterType::All;
+    filterOrient = ExplorerOrientationFilter::Any;
+    filterColor = 0;
     similarReviewActive = false;
     similarGroupedPaths.clear();
     similarGroupCount = 0;
-    if (hadAny && refresh && thumbnailMode) {
-        applyActiveFiltersAndRefresh(true);
+    if (hadAny && refresh && win_.thumbnailMode) {
+        applyAndRefresh(true);
     }
 }
 
-void ExplorerWindow::populateThumbMediaOverlays() {
-    thumbMediaOverlays.clear();
-    thumbMediaOverlays.resize(thumbFiles.size());
+void FilterController::populateThumbMediaOverlays() {
+    win_.thumbMediaOverlays.clear();
+    win_.thumbMediaOverlays.resize(win_.thumbFiles.size());
     std::unordered_map<std::string, std::optional<std::string>> folderTitleDiskChecks;
-    for (size_t newIdx = thumbDirCount; newIdx < thumbFiles.size(); newIdx++) {
-        const media_art::ParsedMediaQuery q = media_art::interrogateVideoMedia(thumbFiles[newIdx], /*isDirectory=*/false);
+    for (size_t newIdx = win_.thumbDirCount; newIdx < win_.thumbFiles.size(); newIdx++) {
+        const media_art::ParsedMediaQuery q = media_art::interrogateVideoMedia(win_.thumbFiles[newIdx], /*isDirectory=*/false);
         if (!q.valid() || (q.kind != media_art::MediaQueryKind::TvEpisode &&
                            q.kind != media_art::MediaQueryKind::Movie)) {
             continue;
         }
         std::optional<std::string> officialTitle;
-        if (shared != nullptr) {
-            if (const auto tit = shared->mediaTitleCache.find(q.cacheKey);
-                tit != shared->mediaTitleCache.end() && !tit->second.empty()) {
+        if (win_.shared != nullptr) {
+            if (const auto tit = win_.shared->mediaTitleCache.find(q.cacheKey);
+                tit != win_.shared->mediaTitleCache.end() && !tit->second.empty()) {
                 officialTitle = tit->second;
             } else {
                 auto [it, inserted] = folderTitleDiskChecks.emplace(q.cacheKey, std::nullopt);
                 if (inserted) {
                     it->second = media_art::tryReadCachedMediaTitle(q.cacheKey);
                     if (it->second.has_value() && !it->second->empty()) {
-                        shared->cacheMediaTitle(q.cacheKey, *it->second);
+                        win_.shared->cacheMediaTitle(q.cacheKey, *it->second);
                     }
                 }
                 officialTitle = it->second;
@@ -265,15 +295,15 @@ void ExplorerWindow::populateThumbMediaOverlays() {
         info.episode = q.episode;
         info.title = officialTitle.has_value() ? *officialTitle : media_art::formatDisplayTitle(q.title);
         if (!info.title.empty()) {
-            thumbMediaOverlays[newIdx] = std::move(info);
+            win_.thumbMediaOverlays[newIdx] = std::move(info);
         }
     }
 }
 
-void ExplorerWindow::syncThumbFilesFromFolderIndex(
+void FilterController::syncThumbFilesFromFolderIndex(
         const std::optional<std::filesystem::path>& focusPath,
         const size_t fallbackIndex) {
-    stopVideoPreview();
+    win_.thumbGrid.stopVideoPreview();
     std::string lowerQuery = searchInput.text;
     for (char& ch : lowerQuery) {
         if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
@@ -291,70 +321,70 @@ void ExplorerWindow::syncThumbFilesFromFolderIndex(
             ec.clear();
         }
     } else {
-        dirs = folderIndex.allDirectories();
-        files = folderIndex.allNonDirectoryFiles();
+        dirs = win_.folderIndex.allDirectories();
+        files = win_.folderIndex.allNonDirectoryFiles();
 
-        if (thumbFavoritesOnly) {
-            reloadFavoritesIfChanged();
+        if (favoritesOnly) {
+            win_.favorites.reloadIfChanged();
             std::vector<std::filesystem::path> filtered;
             filtered.reserve(files.size());
             for (auto& f : files) {
-                if (favorites.contains(f)) {
+                if (win_.favorites.contains(f)) {
                     filtered.push_back(std::move(f));
                 }
             }
             if (filtered.empty()) {
-                thumbFavoritesOnly = false;
-                showToast("Favorites Cleared", "No favorites remain in this folder.", ModalTone::Warning);
+                favoritesOnly = false;
+                win_.modals.showToast("Favorites Cleared", "No favorites remain in this folder.", ModalTone::Warning);
             } else {
                 dirs.clear();
                 files = std::move(filtered);
             }
         }
 
-        if (thumbFilterType == ExplorerFilterType::Images) {
+        if (filterType == ExplorerFilterType::Images) {
             dirs.clear();
             std::erase_if(files, [](const std::filesystem::path& f) {
                 return !FolderIndex::isSupportedImageExtension(f);
             });
-        } else if (thumbFilterType == ExplorerFilterType::Videos) {
+        } else if (filterType == ExplorerFilterType::Videos) {
             dirs.clear();
             std::erase_if(files, [](const std::filesystem::path& f) {
                 return !isSupportedVideoExtension(f);
             });
-        } else if (thumbFilterType == ExplorerFilterType::Animated) {
+        } else if (filterType == ExplorerFilterType::Animated) {
             dirs.clear();
             std::erase_if(files, [](const std::filesystem::path& f) {
                 return !FolderIndex::isSupportedImageExtension(f) || !isAnimatedCandidateExtension(f);
             });
-        } else if (thumbFilterType == ExplorerFilterType::Folders) {
+        } else if (filterType == ExplorerFilterType::Folders) {
             files.clear();
         }
 
-        if (thumbFilterOrient != ExplorerOrientationFilter::Any && shared != nullptr) {
+        if (filterOrient != ExplorerOrientationFilter::Any && win_.shared != nullptr) {
             dirs.clear();
             std::vector<std::filesystem::path> shaped;
             for (auto& f : files) {
                 if (!FolderIndex::isSupportedImageExtension(f)) continue;
-                const auto it = shared->aspectRatioCache.find(utf8FromPath(f));
-                if (it == shared->aspectRatioCache.end()) continue;
+                const auto it = win_.shared->aspectRatioCache.find(utf8FromPath(f));
+                if (it == win_.shared->aspectRatioCache.end()) continue;
                 const float ar = it->second;
                 const bool match =
-                        (thumbFilterOrient == ExplorerOrientationFilter::Landscape && ar > 1.08f) ||
-                        (thumbFilterOrient == ExplorerOrientationFilter::Portrait && ar < 0.92f) ||
-                        (thumbFilterOrient == ExplorerOrientationFilter::Square && ar >= 0.92f && ar <= 1.08f);
+                        (filterOrient == ExplorerOrientationFilter::Landscape && ar > 1.08f) ||
+                        (filterOrient == ExplorerOrientationFilter::Portrait && ar < 0.92f) ||
+                        (filterOrient == ExplorerOrientationFilter::Square && ar >= 0.92f && ar <= 1.08f);
                 if (match) shaped.push_back(std::move(f));
             }
             files = std::move(shaped);
         }
 
-        if (thumbFilterColor >= 1 && thumbFilterColor <= 9 && shared != nullptr) {
+        if (filterColor >= 1 && filterColor <= 9 && win_.shared != nullptr) {
             dirs.clear();
-            const uint16_t wantBit = static_cast<uint16_t>(1u << (thumbFilterColor - 1));
+            const uint16_t wantBit = static_cast<uint16_t>(1u << (filterColor - 1));
             std::vector<std::filesystem::path> colored;
             for (auto& f : files) {
-                const auto it = shared->colorMaskCache.find(utf8FromPath(f));
-                if (it != shared->colorMaskCache.end() && (it->second & wantBit) != 0) {
+                const auto it = win_.shared->colorMaskCache.find(utf8FromPath(f));
+                if (it != win_.shared->colorMaskCache.end() && (it->second & wantBit) != 0) {
                     colored.push_back(std::move(f));
                 }
             }
@@ -375,55 +405,55 @@ void ExplorerWindow::syncThumbFilesFromFolderIndex(
         }
     }
     const size_t newDirCount = dirs.size();
-    const std::filesystem::path prevFocus = focusedThumbPath();
+    const std::filesystem::path prevFocus = win_.thumbGrid.focusedPath();
 
     std::vector<std::filesystem::path> combined;
     combined.reserve(dirs.size() + files.size());
     for (auto& d : dirs) combined.push_back(std::move(d));
     for (auto& f : files) combined.push_back(std::move(f));
 
-    if (combined != thumbFiles || newDirCount != thumbDirCount) {
+    if (combined != win_.thumbFiles || newDirCount != win_.thumbDirCount) {
         // Keep all 1022 GPU thumbnail slots warm across tabs & folder navigation (path-keyed LRU)
         // so switching back and forth between tabs or Back/Forward is 0ms with zero redraw.
         std::unordered_map<std::string, uint32_t> pathToSlot;
         pathToSlot.reserve(256);
         for (uint32_t i = 0; i < THUMB_DYNAMIC_SLOTS; i++) {
-            if (thumbGpuSlots[i].occupied && !thumbGpuSlots[i].pathKey.empty()) {
-                pathToSlot[thumbGpuSlots[i].pathKey] = i;
+            if (win_.thumbGpuSlots[i].occupied && !win_.thumbGpuSlots[i].pathKey.empty()) {
+                pathToSlot[win_.thumbGpuSlots[i].pathKey] = i;
             }
         }
         std::unordered_set<std::string> failedPaths;
-        failedPaths.reserve(thumbFailedIndices.size());
-        for (const size_t oldIdx : thumbFailedIndices) {
-            if (oldIdx < thumbFiles.size()) {
-                failedPaths.insert(utf8FromPath(thumbFiles[oldIdx]));
+        failedPaths.reserve(win_.thumbFailedIndices.size());
+        for (const size_t oldIdx : win_.thumbFailedIndices) {
+            if (oldIdx < win_.thumbFiles.size()) {
+                failedPaths.insert(utf8FromPath(win_.thumbFiles[oldIdx]));
             }
         }
 
-        thumbFolderGen++;
-        thumbFiles = std::move(combined);
-        thumbFilenamesUtf8.clear();
-        thumbDirCount = newDirCount;
-        thumbFileToSlot.clear();
-        thumbFailedIndices.clear();
+        win_.thumbFolderGen++;
+        win_.thumbFiles = std::move(combined);
+        win_.thumbFilenamesUtf8.clear();
+        win_.thumbDirCount = newDirCount;
+        win_.thumbFileToSlot.clear();
+        win_.thumbFailedIndices.clear();
         populateThumbMediaOverlays();
 
-        for (size_t newIdx = 0; newIdx < thumbFiles.size(); newIdx++) {
-            const std::string key = utf8FromPath(thumbFiles[newIdx]);
+        for (size_t newIdx = 0; newIdx < win_.thumbFiles.size(); newIdx++) {
+            const std::string key = utf8FromPath(win_.thumbFiles[newIdx]);
             if (const auto it = pathToSlot.find(key); it != pathToSlot.end()) {
                 const uint32_t slotIdx = it->second;
-                ThumbGpuSlot& gs = thumbGpuSlots[slotIdx];
+                ThumbGpuSlot& gs = win_.thumbGpuSlots[slotIdx];
                 bool stale = false;
-                if (!isThumbDirectory(newIdx) && gs.fileStamp.valid) {
-                    const file_utils::FileStamp curStamp = file_utils::readFileStamp(thumbFiles[newIdx]);
+                if (!win_.isThumbDirectory(newIdx) && gs.fileStamp.valid) {
+                    const file_utils::FileStamp curStamp = file_utils::readFileStamp(win_.thumbFiles[newIdx]);
                     if (!curStamp.valid || curStamp != gs.fileStamp) {
                         stale = true;
                     }
                 }
                 if (stale) {
-                    if (shared != nullptr && !gs.pathKey.empty()) {
-                        shared->aspectRatioCache.erase(gs.pathKey);
-                        shared->colorMaskCache.erase(gs.pathKey);
+                    if (win_.shared != nullptr && !gs.pathKey.empty()) {
+                        win_.shared->aspectRatioCache.erase(gs.pathKey);
+                        win_.shared->colorMaskCache.erase(gs.pathKey);
                     }
                     gs.occupied = false;
                     gs.packedQuadrant = false;
@@ -432,74 +462,74 @@ void ExplorerWindow::syncThumbFilesFromFolderIndex(
                     gs.fileStamp = {};
                     gs.pathKey.clear();
                 } else {
-                    gs.folderGeneration = thumbFolderGen;
+                    gs.folderGeneration = win_.thumbFolderGen;
                     gs.fileIndex = newIdx;
-                    gs.lastUsedTick = ++thumbLruTick;
-                    thumbFileToSlot[newIdx] = slotIdx;
+                    gs.lastUsedTick = ++win_.thumbLruTick;
+                    win_.thumbFileToSlot[newIdx] = slotIdx;
                 }
             }
             if (failedPaths.find(key) != failedPaths.end()) {
-                thumbFailedIndices.insert(newIdx);
+                win_.thumbFailedIndices.insert(newIdx);
             }
         }
-        thumbCache.setFolder(thumbFolderGen, thumbFiles);
-        scheduleMediaArtForCurrentFolder();
-        populateThumbAspectRatios(/*probeUncachedImages=*/thumbGalleryMode);
+        win_.thumbCache.setFolder(win_.thumbFolderGen, win_.thumbFiles);
+        win_.nav.scheduleMediaArtForCurrentFolder();
+        win_.thumbGrid.populateAspectRatios(/*probeUncachedImages=*/win_.thumbGalleryMode);
     }
 
     size_t nextSel = fallbackIndex;
     bool foundFocus = false;
     if (focusPath.has_value() && !focusPath->empty()) {
-        for (size_t i = 0; i < thumbFiles.size(); i++) {
-            if (pathsEqual(thumbFiles[i], *focusPath)) {
+        for (size_t i = 0; i < win_.thumbFiles.size(); i++) {
+            if (pathsEqual(win_.thumbFiles[i], *focusPath)) {
                 nextSel = i;
                 foundFocus = true;
                 break;
             }
         }
     }
-    thumbSelected = thumbFiles.empty() ? 0 : std::min(nextSel, thumbFiles.size() - 1);
+    win_.thumbSelected = win_.thumbFiles.empty() ? 0 : std::min(nextSel, win_.thumbFiles.size() - 1);
 
     // Keep what is still here selected. Select the focused item instead if the caller moved the focus to it
     // (a new or renamed file, say), or if everything that was selected is gone.
-    const std::filesystem::path focus = focusedThumbPath();
+    const std::filesystem::path focus = win_.thumbGrid.focusedPath();
     const bool focusMoved = focus != prevFocus;
-    const bool hadSelection = !thumbSelection.empty();
-    thumbSelection.keepOnly(thumbFiles);
+    const bool hadSelection = !win_.thumbSelection.empty();
+    win_.thumbSelection.keepOnly(win_.thumbFiles);
     if (focus.empty()) {
-        thumbSelection.clear();
-    } else if ((foundFocus && focusMoved) || (thumbSelection.empty() && (hadSelection || focusMoved))) {
-        thumbSelection.selectOnly(focus);
+        win_.thumbSelection.clear();
+    } else if ((foundFocus && focusMoved) || (win_.thumbSelection.empty() && (hadSelection || focusMoved))) {
+        win_.thumbSelection.selectOnly(focus);
     }
-    if (const std::optional<size_t> selected = activeThumbIndex(); focusMoved && selected.has_value()) {
-        thumbSelected = *selected;  // The old focus is gone, so move to something that is still selected.
+    if (const std::optional<size_t> selected = win_.thumbGrid.activeIndex(); focusMoved && selected.has_value()) {
+        win_.thumbSelected = *selected;  // The old focus is gone, so move to something that is still selected.
     }
-    updateWindowTitle(activeFolderPath());
+    win_.updateWindowTitle(win_.activeFolderPath());
 }
 
-void ExplorerWindow::applySortOrder(const FolderSortOrder order, const std::optional<bool> ascending) {
+void FilterController::applySortOrder(const FolderSortOrder order, const std::optional<bool> ascending) {
     const bool targetAsc = ascending.has_value()
             ? *ascending
-            : (order != folderIndex.sortOrder() ? defaultSortAscending(order) : folderIndex.sortAscending());
-    if (folderIndex.sortOrder() == order && folderIndex.sortAscending() == targetAsc) return;
-    const std::filesystem::path prevItemPath = focusedThumbPath();
-    const std::filesystem::path focusImgPath = activeContextFilePath();
+            : (order != win_.folderIndex.sortOrder() ? defaultSortAscending(order) : win_.folderIndex.sortAscending());
+    if (win_.folderIndex.sortOrder() == order && win_.folderIndex.sortAscending() == targetAsc) return;
+    const std::filesystem::path prevItemPath = win_.thumbGrid.focusedPath();
+    const std::filesystem::path focusImgPath = win_.activeContextFilePath();
     const std::optional<std::filesystem::path> focusImg =
             focusImgPath.empty() ? std::nullopt : std::optional<std::filesystem::path>(focusImgPath);
-    folderIndex.setSortOrder(order, focusImg, targetAsc);
-    prefetcher.requestNeighbors();
-    if (thumbnailMode) {
+    win_.folderIndex.setSortOrder(order, focusImg, targetAsc);
+    win_.prefetcher.requestNeighbors();
+    if (win_.thumbnailMode) {
         const std::optional<std::filesystem::path> thumbFocus =
                 prevItemPath.empty() ? std::nullopt : std::optional<std::filesystem::path>(prevItemPath);
-        syncThumbFilesFromFolderIndex(thumbFocus, thumbSelected);
-        ensureSelectedThumbVisible(active().viewportWidth, active().viewportHeight);
-        thumbQueueDirty = true;
-        thumbGridDirty = true;
-        uiDirty = true;
-        needsRender = true;
+        syncThumbFilesFromFolderIndex(thumbFocus, win_.thumbSelected);
+        win_.thumbGrid.ensureSelectedVisible(win_.active().viewportWidth, win_.active().viewportHeight);
+        win_.thumbQueueDirty = true;
+        win_.thumbGridDirty = true;
+        win_.uiDirty = true;
+        win_.needsRender = true;
     }
     const int savedSort = (order == FolderSortOrder::Name) ? 1 : 0;
-    updateFolderSettings([savedSort, targetAsc](AppSettings& s) {
+    win_.nav.updateFolderSettings([savedSort, targetAsc](AppSettings& s) {
         s.sortOrder = savedSort;
         s.sortAscending = targetAsc;
     });
@@ -508,12 +538,12 @@ void ExplorerWindow::applySortOrder(const FolderSortOrder order, const std::opti
             + (targetAsc ? " (Ascending)" : " (Descending)"));
 }
 
-void ExplorerWindow::applySortDirection(const bool ascending) {
-    applySortOrder(folderIndex.sortOrder(), ascending);
+void FilterController::applySortDirection(const bool ascending) {
+    applySortOrder(win_.folderIndex.sortOrder(), ascending);
 }
 
-void ExplorerWindow::cycleSortOrder() {
-    const FolderSortOrder next = (folderIndex.sortOrder() == FolderSortOrder::LastModified)
+void FilterController::cycleSortOrder() {
+    const FolderSortOrder next = (win_.folderIndex.sortOrder() == FolderSortOrder::LastModified)
             ? FolderSortOrder::Name
             : FolderSortOrder::LastModified;
     applySortOrder(next);

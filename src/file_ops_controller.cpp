@@ -1,5 +1,6 @@
-#include "explorer_window.hpp"
+#include "file_ops_controller.hpp"
 #include "delete_plan.hpp"
+#include "explorer_window.hpp"
 #include "file_utils.hpp"
 #include "progress_task.hpp"
 
@@ -25,19 +26,15 @@ constexpr int DELETE_PROGRESS_DELAY_MS = 400;
 
 }  // namespace
 
-// =============================================================================
-// File delete (Recycle Bin / permanent) & inline rename operations
-// =============================================================================
-
-void ExplorerWindow::deleteCurrentImage() {
-    if (transferInProgress || modalActive) return;
-    activeViewMode().onDeleteAction(*this);
+void FileOpsController::deleteCurrentImage() {
+    if (win_.modals.isTransferInProgress() || win_.modals.isActive()) return;
+    win_.activeViewMode().onDeleteAction(win_);
 }
 
-void ExplorerWindow::confirmAndDelete(
+void FileOpsController::confirmAndDelete(
         const std::vector<std::filesystem::path>& items,
         std::function<void(const DeleteResult&)> onComplete) {
-    if (transferInProgress || modalActive || showingEmptyMessage || items.empty()) {
+    if (win_.modals.isTransferInProgress() || win_.modals.isActive() || win_.showingEmptyMessage || items.empty()) {
         if (onComplete) onComplete({});
         return;
     }
@@ -54,7 +51,7 @@ void ExplorerWindow::confirmAndDelete(
     const size_t itemCount = items.size();
     const std::string singleName = (itemCount == 1) ? utf8FromPath(items[0].filename()) : std::string{};
 
-    openModalDialog(std::move(cfg), nullptr,
+    win_.modals.openModalDialog(std::move(cfg), nullptr,
             [this, plan, itemCount, singleName, cb = std::move(onComplete)](
                     const bool accepted, std::string, const bool checkboxChecked) mutable {
                 if (!accepted) {
@@ -74,24 +71,24 @@ void ExplorerWindow::confirmAndDelete(
             });
 }
 
-void ExplorerWindow::deletePaths(
+void FileOpsController::deletePaths(
         const std::vector<std::filesystem::path>& paths,
         const std::string& progressTitle,
         const int showProgressAfterMs,
         std::function<void(const DeleteResult&)> onComplete) {
-    if (transferInProgress || paths.empty()) {
+    if (win_.modals.isTransferInProgress() || paths.empty()) {
         if (onComplete) onComplete({});
         return;
     }
 
     // After the delete, focus lands where the first deleted item was, like in Windows Explorer.
-    size_t focusAfter = thumbSelected;
-    if (thumbnailMode) {
+    size_t focusAfter = win_.thumbSelected;
+    if (win_.thumbnailMode) {
         std::unordered_set<std::filesystem::path::string_type> doomed;
         for (const std::filesystem::path& p : paths) doomed.insert(p.native());
-        const auto first = std::find_if(thumbFiles.begin(), thumbFiles.end(),
+        const auto first = std::find_if(win_.thumbFiles.begin(), win_.thumbFiles.end(),
                 [&](const std::filesystem::path& p) { return doomed.count(p.native()) > 0; });
-        if (first != thumbFiles.end()) focusAfter = static_cast<size_t>(first - thumbFiles.begin());
+        if (first != win_.thumbFiles.end()) focusAfter = static_cast<size_t>(first - win_.thumbFiles.begin());
     }
 
     struct FinishedItem {
@@ -115,21 +112,21 @@ void ExplorerWindow::deletePaths(
     op->onComplete = std::move(onComplete);
 
     auto refreshGrid = [this, op]() {
-        const std::filesystem::path focus = focusedThumbPath();
-        syncThumbFilesFromFolderIndex(
+        const std::filesystem::path focus = win_.thumbGrid.focusedPath();
+        win_.filters.syncThumbFilesFromFolderIndex(
                 focus.empty() ? std::nullopt : std::optional<std::filesystem::path>(focus), op->focusAfter);
-        ensureSelectedThumbVisible(active().viewportWidth, active().viewportHeight);
-        thumbQueueDirty = true;
-        thumbGridDirty = true;
-        starDirty = true;
-        uiDirty = true;
-        needsRender = true;
+        win_.thumbGrid.ensureSelectedVisible(win_.active().viewportWidth, win_.active().viewportHeight);
+        win_.thumbQueueDirty = true;
+        win_.thumbGridDirty = true;
+        win_.starDirty = true;
+        win_.uiDirty = true;
+        win_.needsRender = true;
     };
 
     auto finishAll = [this, op, refreshGrid]() {
-        folderWatcher.clearPending();
-        if (thumbnailMode) refreshGrid();
-        windowHost.focusSlot(activeSlot);
+        win_.folderWatcher.clearPending();
+        if (win_.thumbnailMode) refreshGrid();
+        win_.windowHost.focusSlot(win_.activeSlot);
         log("Deleted " + std::to_string(op->result.recycled) + " to the Recycle Bin and " +
                 std::to_string(op->result.permanent) + " permanently (" +
                 std::to_string(op->result.failed) + " failed, " +
@@ -160,9 +157,9 @@ void ExplorerWindow::deletePaths(
 
         auto bs = std::make_shared<BatchState>();
         bs->batch = std::move(batch);
-        bs->owner = activeWindow();
+        bs->owner = win_.activeWindow();
 
-        startProgressTask(
+        win_.modals.startProgressTask(
                 ModalTone::Danger,
                 op->progressTitle,
                 "Preparing...",
@@ -210,16 +207,16 @@ void ExplorerWindow::deletePaths(
                         }
                     }
                     if (!gone.empty()) {
-                        favorites.removeBatch(gone);
-                        invalidateFavoritesCache();
-                        syncFavoritesToSiblingWindows();
-                        bs->gridStale = folderIndex.removeFiles(gone) > 0 || bs->gridStale;
+                        win_.favorites.removeBatch(gone);
+                        win_.favorites.invalidateCache();
+                        win_.favorites.syncToSiblingWindows();
+                        bs->gridStale = win_.folderIndex.removeFiles(gone) > 0 || bs->gridStale;
                         (mode == platform::DeleteMode::Permanent ? op->result.permanent : op->result.recycled) += gone.size();
                         op->result.deleted.insert(op->result.deleted.end(), gone.begin(), gone.end());
                     }
 
                     const auto now = std::chrono::steady_clock::now();
-                    if (bs->gridStale && thumbnailMode && now - bs->lastGridRefresh >= std::chrono::milliseconds(100)) {
+                    if (bs->gridStale && win_.thumbnailMode && now - bs->lastGridRefresh >= std::chrono::milliseconds(100)) {
                         bs->lastGridRefresh = now;
                         bs->gridStale = false;
                         refreshGrid();
@@ -243,7 +240,7 @@ void ExplorerWindow::deletePaths(
                 const std::string what = (noRecycleBin.size() == 1)
                         ? "\"" + utf8FromPath(noRecycleBin[0].filename()) + "\""
                         : countText(noRecycleBin.size(), "item", "items");
-                openConfirmModal(
+                win_.modals.openConfirmModal(
                         ModalTone::Danger,
                         "Delete Permanently?",
                         what + " can't go to the Recycle Bin. Delete permanently instead? This can't be undone.",
@@ -263,7 +260,7 @@ void ExplorerWindow::deletePaths(
             });
 }
 
-void ExplorerWindow::showDeleteResult(
+void FileOpsController::showDeleteResult(
         const DeleteResult& result,
         const std::string& title,
         const std::string& singleName,
@@ -272,9 +269,9 @@ void ExplorerWindow::showDeleteResult(
     const auto amount = [&](const size_t n) { return singleName.empty() ? countText(n, singular, plural) : singleName; };
     if (result.deleted.empty()) {
         if (result.failed > 0) {
-            showToast("Delete Failed", "Could not delete " + amount(result.failed), ModalTone::Danger, 3000);
+            win_.modals.showToast("Delete Failed", "Could not delete " + amount(result.failed), ModalTone::Danger, 3000);
         } else if (result.keptNoRecycleBin > 0) {
-            showToast("Not Deleted", "Nothing was deleted.", ModalTone::Info, 2500);
+            win_.modals.showToast("Not Deleted", "Nothing was deleted.", ModalTone::Info, 2500);
         }
         return;
     }
@@ -285,16 +282,16 @@ void ExplorerWindow::showDeleteResult(
     }
     const size_t left = result.failed + result.keptNoRecycleBin;
     if (left > 0) text += " (" + std::to_string(left) + " not deleted)";
-    showToast(title, text, (left > 0) ? ModalTone::Warning : ModalTone::Danger, 2800);
+    win_.modals.showToast(title, text, (left > 0) ? ModalTone::Warning : ModalTone::Danger, 2800);
 }
 
-void ExplorerWindow::renameCurrentFile() {
-    if (transferInProgress || modalActive || showingEmptyMessage) return;
-    if (thumbnailMode && thumbSelection.size() > 1) {
-        showToast("Rename", "Select just one item to rename it.", ModalTone::Info, 2500);
+void FileOpsController::renameCurrentFile() {
+    if (win_.modals.isTransferInProgress() || win_.modals.isActive() || win_.showingEmptyMessage) return;
+    if (win_.thumbnailMode && win_.thumbSelection.size() > 1) {
+        win_.modals.showToast("Rename", "Select just one item to rename it.", ModalTone::Info, 2500);
         return;
     }
-    const std::filesystem::path target = activeContextPath();
+    const std::filesystem::path target = win_.activeContextPath();
     if (target.empty()) return;
 
     std::error_code dirEc;
@@ -307,7 +304,7 @@ void ExplorerWindow::renameCurrentFile() {
         return s;
     };
 
-    openInputModal(
+    win_.modals.openInputModal(
             ModalTone::Positive,
             isDir ? "Rename Folder" : "Rename File",
             isDir ? "Enter a new name for this folder:" : "Enter a new filename:",
@@ -340,46 +337,45 @@ void ExplorerWindow::renameCurrentFile() {
                 std::error_code ec;
                 std::filesystem::rename(target, newPath, ec);
                 if (ec) {
-                    openConfirmModal(ModalTone::Danger, "Rename Failed",
+                    win_.modals.openConfirmModal(ModalTone::Danger, "Rename Failed",
                             "Could not rename \"" + oldName + "\": " + ec.message(), "OK", "");
                     return;
                 }
 
                 const std::filesystem::path resolvedNew = resolveFullPathKeepLink(newPath);
                 if (isDir) {
-                    if (favorites.renameDirectory(target, resolvedNew) > 0) {
-                        invalidateFavoritesCache();
-                        syncFavoritesToSiblingWindows();
+                    if (win_.favorites.renameDirectory(target, resolvedNew) > 0) {
+                        win_.favorites.invalidateCache();
+                        win_.favorites.syncToSiblingWindows();
                     }
                 } else {
-                    if (favorites.rename(target, resolvedNew)) {
-                        invalidateFavoritesCache();
-                        syncFavoritesToSiblingWindows();
+                    if (win_.favorites.rename(target, resolvedNew)) {
+                        win_.favorites.invalidateCache();
+                        win_.favorites.syncToSiblingWindows();
                     }
-                    for (auto& p : similarGroupedPaths) {
+                    for (auto& p : win_.filters.similarGroupedPaths) {
                         if (pathsEqual(p, target)) p = resolvedNew;
                     }
                 }
                 if (!isDir && FolderIndex::isSupportedImageExtension(target) && FolderIndex::isSupportedImageExtension(resolvedNew)) {
-                    folderIndex.renameFile(target, resolvedNew);
+                    win_.folderIndex.renameFile(target, resolvedNew);
                 } else {
-                    folderIndex.refresh(resolvedNew);
+                    win_.folderIndex.refresh(resolvedNew);
                 }
-                folderWatcher.clearPending();
-                if (!thumbnailMode && pathsEqual(currentFilePath, target)) {
-                    currentFilePath = resolvedNew;
-                    updateWindowTitle(currentFilePath);
-                    prefetcher.requestNeighbors();
-                } else if (thumbnailMode) {
-                    syncThumbFilesFromFolderIndex(resolvedNew, thumbSelected);
-                    ensureSelectedThumbVisible(active().viewportWidth, active().viewportHeight);
-                    thumbQueueDirty = true;
-                    thumbGridDirty = true;
-                    starDirty = true;
-                    uiDirty = true;
-                    needsRender = true;
+                win_.folderWatcher.clearPending();
+                if (!win_.thumbnailMode && pathsEqual(win_.currentFilePath, target)) {
+                    win_.currentFilePath = resolvedNew;
+                    win_.updateWindowTitle(win_.currentFilePath);
+                    win_.prefetcher.requestNeighbors();
+                } else if (win_.thumbnailMode) {
+                    win_.filters.syncThumbFilesFromFolderIndex(resolvedNew, win_.thumbSelected);
+                    win_.thumbGrid.ensureSelectedVisible(win_.active().viewportWidth, win_.active().viewportHeight);
+                    win_.thumbQueueDirty = true;
+                    win_.thumbGridDirty = true;
+                    win_.starDirty = true;
+                    win_.uiDirty = true;
+                    win_.needsRender = true;
                 }
                 log("Renamed " + oldName + " -> " + newName);
             });
 }
-

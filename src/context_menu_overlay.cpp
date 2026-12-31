@@ -40,7 +40,7 @@ bool ContextMenuOverlay::close() {
 bool ContextMenuOverlay::wantsClientHitTest(const ExplorerWindow& app, const int cx, const int cy) const {
     if (!menu_.isOpen()) return false;
     int uiOffX = 0, uiOffY = 0, uiW = 1, uiH = 1;
-    app.contextMenuUiBounds(uiOffX, uiOffY, uiW, uiH);
+    app.modals.contextMenuUiBounds(uiOffX, uiOffY, uiW, uiH);
     return menu_.hitTestAnyPanel(static_cast<float>(cx - uiOffX), static_cast<float>(cy - uiOffY));
 }
 
@@ -61,13 +61,13 @@ bool ContextMenuOverlay::onKey(
         }
         if (mk != UiMenuKey::None) {
             int uiOffX = 0, uiOffY = 0, uiW = 1, uiH = 1;
-            app.contextMenuUiBounds(uiOffX, uiOffY, uiW, uiH);
+            app.modals.contextMenuUiBounds(uiOffX, uiOffY, uiW, uiH);
             const UiMenu::ClickResult res = menu_.onKey(
                     mk, uiW, uiH, app.currentDpiScale(), app.uiFontForWindow());
             if (res.invokedActionId != 0) {
-                app.executeContextMenuAction(static_cast<ExplorerContextAction>(res.invokedActionId));
+                app.commands.executeContextMenuAction(static_cast<ExplorerContextAction>(res.invokedActionId));
             } else if (res.closed) {
-                app.closeContextMenu();
+                app.modals.closeContextMenu();
             } else if (res.consumed) {
                 app.uiDirty = true;
                 app.needsRender = true;
@@ -85,7 +85,7 @@ bool ContextMenuOverlay::onMouseButton(
         return true;
     }
     int uiOffX = 0, uiOffY = 0, uiW = 1, uiH = 1;
-    app.contextMenuUiBounds(uiOffX, uiOffY, uiW, uiH);
+    app.modals.contextMenuUiBounds(uiOffX, uiOffY, uiW, uiH);
     const UiMenu::ClickResult res = menu_.onMouseButton(
             static_cast<float>(cx - uiOffX),
             static_cast<float>(cy - uiOffY),
@@ -93,11 +93,11 @@ bool ContextMenuOverlay::onMouseButton(
             action == GLFW_PRESS,
             uiW, uiH, app.currentDpiScale(), app.uiFontForWindow());
     if (res.invokedActionId != 0) {
-        app.executeContextMenuAction(static_cast<ExplorerContextAction>(res.invokedActionId));
+        app.commands.executeContextMenuAction(static_cast<ExplorerContextAction>(res.invokedActionId));
         return true;
     }
     if (res.closed) {
-        app.closeContextMenu();
+        app.modals.closeContextMenu();
         // Clicked outside the menu: dismiss it and let the click/drag proceed immediately.
         return false;
     }
@@ -112,7 +112,7 @@ bool ContextMenuOverlay::onMouseButton(
 bool ContextMenuOverlay::onCursorPos(ExplorerWindow& app, const double cx, const double cy) {
     if (!menu_.isOpen()) return false;
     int uiOffX = 0, uiOffY = 0, uiW = 1, uiH = 1;
-    app.contextMenuUiBounds(uiOffX, uiOffY, uiW, uiH);
+    app.modals.contextMenuUiBounds(uiOffX, uiOffY, uiW, uiH);
     if (menu_.onMouseMove(
                 static_cast<float>(cx - uiOffX),
                 static_cast<float>(cy - uiOffY),
@@ -126,7 +126,7 @@ bool ContextMenuOverlay::onCursorPos(ExplorerWindow& app, const double cx, const
 
 bool ContextMenuOverlay::onScroll(ExplorerWindow& app, const double, const double) {
     if (!menu_.isOpen()) return false;
-    app.closeContextMenu();
+    app.modals.closeContextMenu();
     return true;
 }
 
@@ -137,7 +137,7 @@ void ContextMenuOverlay::appendMesh(
         UiFontAtlas& font,
         std::vector<UiVertex>& vertices,
         std::vector<uint32_t>& indices) {
-    if (!menu_.isOpen() || app.modalActive) return;
+    if (!menu_.isOpen() || app.modals.isActive()) return;
     UiMeshBuilder menuMb(uiW, uiH, vertices, indices);
     menu_.renderVulkan(menuMb, font, app.explorerTheme, uiW, uiH, dpi);
 }

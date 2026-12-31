@@ -10,7 +10,7 @@
 void EmptyFolderViewMode::onTick(ExplorerWindow&) {}
 
 void EmptyFolderViewMode::onExternalFolderChange(ExplorerWindow& app) {
-    if (app.transferInProgress) return;
+    if (app.modals.isTransferInProgress()) return;
     const std::filesystem::path watchedDir = app.activeFolderPath();
     if (watchedDir.empty()) return;
 
@@ -18,7 +18,7 @@ void EmptyFolderViewMode::onExternalFolderChange(ExplorerWindow& app) {
     const std::vector<std::filesystem::path> latestDirs = app.folderIndex.allDirectories();
     const std::vector<std::filesystem::path> latest = app.folderIndex.allFiles();
     const std::vector<std::filesystem::path> latestOther = app.folderIndex.allOtherFiles();
-    app.reloadFavoritesIfChanged();
+    app.favorites.reloadIfChanged();
     log("External folder change in " + utf8FromPath(watchedDir)
             + " (images=" + std::to_string(latest.size())
             + ", dirs=" + std::to_string(latestDirs.size())
@@ -27,13 +27,13 @@ void EmptyFolderViewMode::onExternalFolderChange(ExplorerWindow& app) {
     if (!latest.empty()) {
         for (size_t i = 0; i < latest.size(); i++) {
             if (const std::optional<std::filesystem::path> chosen = app.folderIndex.selectIndex(i);
-                chosen.has_value() && app.loadImage(*chosen, true, false)) {
+                chosen.has_value() && app.imageView.loadImage(*chosen, true, false)) {
                 return;
             }
         }
     }
     if (!latestDirs.empty() || !latestOther.empty()) {
-        app.navigateThumbnailDirectory(watchedDir);
+        app.nav.navigateDirectory(watchedDir);
     }
 }
 
@@ -51,14 +51,14 @@ void EmptyFolderViewMode::onDeleteAction(ExplorerWindow&) {}
 void EmptyFolderViewMode::onScroll(ExplorerWindow&, double, double) {}
 
 void EmptyFolderViewMode::onKey(ExplorerWindow& app, const int key, int, const int action, const int mods) {
-    if (app.handleSharedViewKey(key, action, mods)) return;
+    if (app.commands.handleSharedViewKey(key, action, mods)) return;
     if (action == GLFW_PRESS && key == GLFW_KEY_ESCAPE) {
-        if (app.openDropdown != ExplorerDropdownKind::None) {
-            app.closeDropdown();
+        if (app.modals.openDropdown() != ExplorerDropdownKind::None) {
+            app.modals.closeDropdown();
         } else if (app.windowHost.isMetadataWindowOpen()) {
             app.closeMetadataWindow();
         } else if (app.launchedIntoExplorer) {
-            app.enqueueCommand(WindowCommandKind::ToggleThumbnailMode);
+            app.commands.enqueue(WindowCommandKind::ToggleThumbnailMode);
         } else {
             app.closeRequested = true;
         }

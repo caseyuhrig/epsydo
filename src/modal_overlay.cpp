@@ -32,89 +32,90 @@ std::string encodeUtf8Codepoint(const unsigned int codepoint) {
 }  // namespace
 
 bool ModalOverlay::isVisible(const ExplorerWindow& app) const {
-    return app.modalActive;
+    return app.modals.isActive();
 }
 
 bool ModalOverlay::onKey(
         ExplorerWindow& app, const int key, const int, const int action, const int mods) {
-    if (!app.modalActive) return false;
+    if (!app.modals.isActive()) return false;
     if (action != GLFW_PRESS && action != GLFW_REPEAT) return true;
+    ModalDialogState& st = app.modals.state();
     const bool shift = (mods & GLFW_MOD_SHIFT) != 0;
     const bool ctrl = (mods & GLFW_MOD_CONTROL) != 0 && (mods & (GLFW_MOD_ALT | GLFW_MOD_SUPER)) == 0;
     if (action == GLFW_PRESS) {
         if (key == GLFW_KEY_ESCAPE) {
-            if (app.modalState.config.isProgress) {
-                if (!app.modalState.progressCanceling) {
-                    app.modalState.progressCanceling = true;
+            if (st.config.isProgress) {
+                if (!st.progressCanceling) {
+                    st.progressCanceling = true;
                     app.uiDirty = true;
                     app.needsRender = true;
                 }
             } else {
-                app.modalState.accepted = false;
-                app.modalState.finished = true;
+                st.accepted = false;
+                st.finished = true;
             }
             return true;
         }
         if (key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER) {
-            if (!app.modalState.config.isProgress && !app.modalState.config.hasInput &&
-                app.modalState.focusedButton == ModalHitId::CancelButton) {
-                app.modalState.accepted = false;
-                app.modalState.finished = true;
+            if (!st.config.isProgress && !st.config.hasInput &&
+                st.focusedButton == ModalHitId::CancelButton) {
+                st.accepted = false;
+                st.finished = true;
             } else {
-                app.tryConfirmActiveModal();
+                app.modals.tryConfirmActiveModal();
             }
             return true;
         }
-        if (app.modalState.hasBothButtons() && !app.modalState.config.hasInput) {
+        if (st.hasBothButtons() && !st.config.hasInput) {
             if (key == GLFW_KEY_TAB) {
-                app.modalState.focusedButton = (app.modalState.focusedButton == ModalHitId::CancelButton)
+                st.focusedButton = (st.focusedButton == ModalHitId::CancelButton)
                         ? ModalHitId::ConfirmButton
                         : ModalHitId::CancelButton;
                 app.uiDirty = true;
                 app.needsRender = true;
                 return true;
             }
-            if (key == GLFW_KEY_LEFT && app.modalState.focusedButton != ModalHitId::CancelButton) {
-                app.modalState.focusedButton = ModalHitId::CancelButton;
+            if (key == GLFW_KEY_LEFT && st.focusedButton != ModalHitId::CancelButton) {
+                st.focusedButton = ModalHitId::CancelButton;
                 app.uiDirty = true;
                 app.needsRender = true;
                 return true;
             }
-            if (key == GLFW_KEY_RIGHT && app.modalState.focusedButton != ModalHitId::ConfirmButton) {
-                app.modalState.focusedButton = ModalHitId::ConfirmButton;
+            if (key == GLFW_KEY_RIGHT && st.focusedButton != ModalHitId::ConfirmButton) {
+                st.focusedButton = ModalHitId::ConfirmButton;
                 app.uiDirty = true;
                 app.needsRender = true;
                 return true;
             }
         }
-        if (key == GLFW_KEY_SPACE && !app.modalState.config.hasInput) {
-            if (app.modalState.hasCheckbox()) {
-                app.modalState.toggleCheckbox();
+        if (key == GLFW_KEY_SPACE && !st.config.hasInput) {
+            if (st.hasCheckbox()) {
+                st.toggleCheckbox();
                 app.uiDirty = true;
                 app.needsRender = true;
-            } else if (!app.modalState.config.isProgress) {
-                if (app.modalState.focusedButton == ModalHitId::CancelButton) {
-                    app.modalState.accepted = false;
-                    app.modalState.finished = true;
+            } else if (!st.config.isProgress) {
+                if (st.focusedButton == ModalHitId::CancelButton) {
+                    st.accepted = false;
+                    st.finished = true;
                 } else {
-                    app.tryConfirmActiveModal();
+                    app.modals.tryConfirmActiveModal();
                 }
             }
             return true;
         }
     }
-    if (app.modalState.config.hasInput) {
+    if (st.config.hasInput) {
         GLFWwindow* window = app.activeWindow();
         if (ctrl && key == GLFW_KEY_A) {
-            app.modalState.selectAll();
+            st.selectAll();
         } else if (ctrl && key == GLFW_KEY_C) {
-            if (app.modalState.hasSelection()) {
-                platform::copyTextToClipboard(window, app.modalState.selectedText());
+            if (st.hasSelection()) {
+                platform::copyTextToClipboard(window, st.selectedText());
             }
         } else if (ctrl && key == GLFW_KEY_X) {
-            if (app.modalState.hasSelection()) {
-                platform::copyTextToClipboard(window, app.modalState.selectedText());
-                app.modalState.deleteSelection();
+            if (st.hasSelection()) {
+                platform::copyTextToClipboard(window, st.selectedText());
+                st.deleteSelection();
             }
         } else if (ctrl && key == GLFW_KEY_V) {
             if (const char* clip = glfwGetClipboardString(window); clip != nullptr && *clip != '\0') {
@@ -123,20 +124,20 @@ bool ModalOverlay::onKey(
                     if (*p == '\r' || *p == '\n') break;
                     clean.push_back(*p);
                 }
-                app.modalState.insertUtf8(clean);
+                st.insertUtf8(clean);
             }
         } else if (key == GLFW_KEY_BACKSPACE) {
-            app.modalState.backspace();
+            st.backspace();
         } else if (key == GLFW_KEY_DELETE) {
-            app.modalState.deleteForward();
+            st.deleteForward();
         } else if (key == GLFW_KEY_LEFT) {
-            app.modalState.moveLeft(shift);
+            st.moveLeft(shift);
         } else if (key == GLFW_KEY_RIGHT) {
-            app.modalState.moveRight(shift);
+            st.moveRight(shift);
         } else if (key == GLFW_KEY_HOME) {
-            app.modalState.moveHome(shift);
+            st.moveHome(shift);
         } else if (key == GLFW_KEY_END) {
-            app.modalState.moveEnd(shift);
+            st.moveEnd(shift);
         }
         app.uiDirty = true;
         app.needsRender = true;
@@ -145,11 +146,12 @@ bool ModalOverlay::onKey(
 }
 
 bool ModalOverlay::onChar(ExplorerWindow& app, const unsigned int codepoint) {
-    if (!app.modalActive) return false;
-    if (app.modalState.config.hasInput && codepoint >= 32u && codepoint != 127u) {
+    if (!app.modals.isActive()) return false;
+    ModalDialogState& st = app.modals.state();
+    if (st.config.hasInput && codepoint >= 32u && codepoint != 127u) {
         const std::string utf8 = encodeUtf8Codepoint(codepoint);
         if (!utf8.empty()) {
-            app.modalState.insertUtf8(utf8);
+            st.insertUtf8(utf8);
             app.uiDirty = true;
             app.needsRender = true;
         }
@@ -159,38 +161,40 @@ bool ModalOverlay::onChar(ExplorerWindow& app, const unsigned int codepoint) {
 
 bool ModalOverlay::onMouseButton(
         ExplorerWindow& app, const int button, const int action, const int, const double cx, const double cy) {
-    if (!app.modalActive) return false;
+    if (!app.modals.isActive()) return false;
     if (button != GLFW_MOUSE_BUTTON_LEFT) return true;
+    ModalDialogState& st = app.modals.state();
+    const ModalDialogLayout& layout = app.modals.layout();
     const ModalHitId hit = hitTestModalDialog(
-            app.modalLayout, app.modalState, static_cast<float>(cx), static_cast<float>(cy));
+            layout, st, static_cast<float>(cx), static_cast<float>(cy));
     if (action == GLFW_PRESS) {
-        if (hit == ModalHitId::InputBox && app.modalState.config.hasInput) {
-            const size_t pos = app.modalState.byteIndexForInputX(
-                    app.modalLayout, app.uiFontForWindow(), static_cast<float>(cx));
-            app.modalState.clearSelectionTo(pos);
-            app.modalState.draggingSelection = true;
+        if (hit == ModalHitId::InputBox && st.config.hasInput) {
+            const size_t pos = st.byteIndexForInputX(
+                    layout, app.uiFontForWindow(), static_cast<float>(cx));
+            st.clearSelectionTo(pos);
+            st.draggingSelection = true;
         } else if (hit == ModalHitId::CancelButton || hit == ModalHitId::ConfirmButton || hit == ModalHitId::Checkbox) {
-            app.modalState.pressed = hit;
+            st.pressed = hit;
         }
         app.uiDirty = true;
         app.needsRender = true;
     } else if (action == GLFW_RELEASE) {
-        app.modalState.draggingSelection = false;
-        const ModalHitId pressed = std::exchange(app.modalState.pressed, ModalHitId::None);
+        st.draggingSelection = false;
+        const ModalHitId pressed = std::exchange(st.pressed, ModalHitId::None);
         app.uiDirty = true;
         app.needsRender = true;
         if (pressed == hit) {
             if (hit == ModalHitId::CancelButton) {
-                if (app.modalState.config.isProgress) {
-                    app.modalState.progressCanceling = true;
+                if (st.config.isProgress) {
+                    st.progressCanceling = true;
                 } else {
-                    app.modalState.accepted = false;
-                    app.modalState.finished = true;
+                    st.accepted = false;
+                    st.finished = true;
                 }
             } else if (hit == ModalHitId::ConfirmButton) {
-                app.tryConfirmActiveModal();
+                app.modals.tryConfirmActiveModal();
             } else if (hit == ModalHitId::Checkbox) {
-                app.modalState.toggleCheckbox();
+                st.toggleCheckbox();
             }
         }
     }
@@ -198,24 +202,26 @@ bool ModalOverlay::onMouseButton(
 }
 
 bool ModalOverlay::onCursorPos(ExplorerWindow& app, const double cx, const double cy) {
-    if (!app.modalActive) return false;
-    if (app.modalState.draggingSelection && app.modalState.config.hasInput) {
+    if (!app.modals.isActive()) return false;
+    ModalDialogState& st = app.modals.state();
+    const ModalDialogLayout& layout = app.modals.layout();
+    if (st.draggingSelection && st.config.hasInput) {
         GLFWwindow* window = app.activeWindow();
         if (window == nullptr || glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) != GLFW_PRESS) {
-            app.modalState.draggingSelection = false;
+            st.draggingSelection = false;
         } else {
-            app.modalState.caretPos = app.modalState.byteIndexForInputX(
-                    app.modalLayout, app.uiFontForWindow(), static_cast<float>(cx));
-            app.modalState.resetBlink();
+            st.caretPos = st.byteIndexForInputX(
+                    layout, app.uiFontForWindow(), static_cast<float>(cx));
+            st.resetBlink();
             app.uiDirty = true;
             app.needsRender = true;
             return true;
         }
     }
     const ModalHitId hit = hitTestModalDialog(
-            app.modalLayout, app.modalState, static_cast<float>(cx), static_cast<float>(cy));
-    if (hit != app.modalState.hovered) {
-        app.modalState.hovered = hit;
+            layout, st, static_cast<float>(cx), static_cast<float>(cy));
+    if (hit != st.hovered) {
+        st.hovered = hit;
         app.uiDirty = true;
         app.needsRender = true;
     }
@@ -228,7 +234,7 @@ bool ModalOverlay::onCursorPos(ExplorerWindow& app, const double cx, const doubl
 }
 
 bool ModalOverlay::onScroll(ExplorerWindow& app, const double, const double) {
-    return app.modalActive;
+    return app.modals.isActive();
 }
 
 void ModalOverlay::appendMesh(
@@ -238,13 +244,15 @@ void ModalOverlay::appendMesh(
         UiFontAtlas& font,
         std::vector<UiVertex>& vertices,
         std::vector<uint32_t>& indices) {
-    if (!app.modalActive) {
-        app.modalLayout = {};
+    if (!app.modals.isActive()) {
+        app.modals.clearLayout();
         return;
     }
-    const ModalDialogLayout localModal = computeModalDialogLayout(uiW, uiH, dpi, app.modalState, font);
-    appendModalDialogMesh(localModal, app.explorerTheme, app.modalState, font, vertices, indices);
-    app.modalLayout = localModal;
+    const ModalDialogState& st = app.modals.state();
+    ModalDialogLayout& layout = app.modals.layout();
+    const ModalDialogLayout localModal = computeModalDialogLayout(uiW, uiH, dpi, st, font);
+    appendModalDialogMesh(localModal, app.explorerTheme, st, font, vertices, indices);
+    layout = localModal;
     if (uiOffX != 0 || uiOffY != 0) {
         const auto offsetRect = [uiOffX, uiOffY](UiRect& r) {
             if (!r.valid()) return;
@@ -253,13 +261,14 @@ void ModalOverlay::appendMesh(
             r.x1 += static_cast<float>(uiOffX);
             r.y1 += static_cast<float>(uiOffY);
         };
-        offsetRect(app.modalLayout.card);
-        offsetRect(app.modalLayout.footer);
-        offsetRect(app.modalLayout.bannerArea);
-        offsetRect(app.modalLayout.contentArea);
-        offsetRect(app.modalLayout.inputBox);
-        offsetRect(app.modalLayout.progressTrack);
-        offsetRect(app.modalLayout.cancelBtn);
-        offsetRect(app.modalLayout.confirmBtn);
+        offsetRect(layout.card);
+        offsetRect(layout.footer);
+        offsetRect(layout.bannerArea);
+        offsetRect(layout.contentArea);
+        offsetRect(layout.inputBox);
+        offsetRect(layout.progressTrack);
+        offsetRect(layout.checkboxRow);
+        offsetRect(layout.cancelBtn);
+        offsetRect(layout.confirmBtn);
     }
 }

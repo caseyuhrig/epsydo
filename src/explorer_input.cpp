@@ -16,96 +16,16 @@
 // Shared keyboard shortcuts & GLFW window input callbacks
 // =============================================================================
 
-bool ExplorerWindow::handleSharedViewKey(const int key, const int action, const int mods) {
-    const bool noMods = (mods & (GLFW_MOD_CONTROL | GLFW_MOD_ALT | GLFW_MOD_SUPER)) == 0;
-    const bool ctrlOnly = (mods & GLFW_MOD_CONTROL) != 0 && (mods & (GLFW_MOD_ALT | GLFW_MOD_SUPER)) == 0;
-
-    if (action == GLFW_PRESS) {
-        if (ctrlOnly && key == GLFW_KEY_C) {
-            if ((mods & GLFW_MOD_SHIFT) != 0) {
-                enqueueCommand(WindowCommandKind::CopyPath);
-            } else {
-                enqueueCommand(WindowCommandKind::CopyImage);
-            }
-            return true;
-        }
-        if (key == GLFW_KEY_F2 && noMods) {
-            enqueueCommand(WindowCommandKind::Rename);
-            return true;
-        }
-        if (key == GLFW_KEY_T && noMods) {
-            enqueueCommand(WindowCommandKind::ToggleThumbnailMode);
-            return true;
-        }
-        if (key == GLFW_KEY_B && noMods) {
-            enqueueCommand(WindowCommandKind::ToggleBlackBackground);
-            return true;
-        }
-        if (key == GLFW_KEY_S && noMods) {
-            enqueueCommand(WindowCommandKind::CycleSort);
-            return true;
-        }
-        if (key == GLFW_KEY_SPACE && noMods) {
-            enqueueCommand(WindowCommandKind::ToggleFavorite);
-            return true;
-        }
-        if (key == GLFW_KEY_M && noMods) {
-            enqueueCommand(WindowCommandKind::MoveFavorites);
-            return true;
-        }
-        if (key == GLFW_KEY_I && noMods) {
-            enqueueCommand(WindowCommandKind::ToggleInfo);
-            return true;
-        }
-        if ((key == GLFW_KEY_D || key == GLFW_KEY_DELETE) && noMods) {
-            enqueueCommand(WindowCommandKind::Delete);
-            return true;
-        }
-        if (key == GLFW_KEY_TAB && noMods) {
-            enqueueCommand(WindowCommandKind::ToggleHud);
-            return true;
-        }
-        if (key == GLFW_KEY_P && noMods) {
-            enqueueCommand(WindowCommandKind::ToggleSlideshow);
-            return true;
-        }
-        if ((key == GLFW_KEY_BACKSPACE && noMods) ||
-            (key == GLFW_KEY_UP && (mods & GLFW_MOD_ALT) != 0)) {
-            enqueueCommand(WindowCommandKind::ParentFolder);
-            return true;
-        }
-        if (key == GLFW_KEY_F11 ||
-            ((key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER) && (mods & GLFW_MOD_ALT))) {
-            enqueueCommand(WindowCommandKind::ToggleFullscreen);
-            return true;
-        }
-    }
-
-    if (action == GLFW_PRESS || action == GLFW_REPEAT) {
-        if (noMods) {
-            if (key == GLFW_KEY_RIGHT_BRACKET) {
-                enqueueCommand(WindowCommand::withDelta(WindowCommandKind::StepFavorite, 1));
-                return true;
-            }
-            if (key == GLFW_KEY_LEFT_BRACKET) {
-                enqueueCommand(WindowCommand::withDelta(WindowCommandKind::StepFavorite, -1));
-                return true;
-            }
-        }
-    }
-    return false;
-}
-
 namespace {
 
 size_t searchByteIndexForX(ExplorerWindow& app, const float clientX) {
     const float s = std::max(1.0f, app.explorerRegions.dpiScale);
     const UiRect& pill = app.explorerRegions.searchPill;
-    if (!pill.valid()) return app.searchInput.text.size();
+    if (!pill.valid()) return app.filters.searchInput.text.size();
     const float textX = pill.x0 + dip(EXPLORER_SEARCH_PAD_LEFT_DIP, s);
     const float textRight = pill.x1 - dip(EXPLORER_SEARCH_PAD_RIGHT_DIP, s);
     const float availW = std::max(0.0f, textRight - textX);
-    return app.searchInput.byteIndexForX(
+    return app.filters.searchInput.byteIndexForX(
             app.uiFontForWindow(), UiFontSize::Regular,
             textX, availW, dip(EXPLORER_SEARCH_CARET_MARGIN_DIP, s), clientX);
 }
@@ -114,7 +34,7 @@ void onChar(GLFWwindow* window, const unsigned int codepoint) {
     auto* app = static_cast<ExplorerWindow*>(glfwGetWindowUserPointer(window));
     if (app == nullptr) return;
     if (app->overlays.dispatchChar(*app, codepoint)) return;
-    if (!app->thumbnailMode || !app->searchFocused) return;
+    if (!app->thumbnailMode || !app->filters.searchFocused) return;
     if (codepoint < 32u || codepoint == 127u) return;
 
     std::string utf8;
@@ -134,12 +54,12 @@ void onChar(GLFWwindow* window, const unsigned int codepoint) {
         utf8.push_back(static_cast<char>(0x80u | (codepoint & 0x3Fu)));
     }
     if (!utf8.empty()) {
-        if (codepoint == '/' && std::exchange(app->ignoreNextSearchSlash, false)) {
+        if (codepoint == '/' && std::exchange(app->filters.ignoreNextSearchSlash, false)) {
             return;
         }
-        if (app->searchInput.insertUtf8(utf8)) {
-            app->searchCaretEpoch = std::chrono::steady_clock::now();
-            app->applyActiveFiltersAndRefresh(true);
+        if (app->filters.searchInput.insertUtf8(utf8)) {
+            app->filters.searchCaretEpoch = std::chrono::steady_clock::now();
+            app->filters.applyAndRefresh(true);
         }
     }
 }
@@ -148,7 +68,7 @@ void onKey(GLFWwindow* window, const int key, const int scancode, const int acti
     auto* app = static_cast<ExplorerWindow*>(glfwGetWindowUserPointer(window));
     if (app == nullptr) return;
     if (app->overlays.dispatchKey(*app, key, scancode, action, mods)) return;
-    if (app->transferInProgress) return;
+    if (app->modals.isTransferInProgress()) return;
     app->activeViewMode().onKey(*app, key, scancode, action, mods);
 }
 
@@ -159,11 +79,11 @@ void onMouseButton(GLFWwindow* window, const int button, const int action, const
     double cx = 0.0, cy = 0.0;
     glfwGetCursorPos(window, &cx, &cy);
     if (app->overlays.dispatchMouseButton(*app, button, action, mods, cx, cy)) return;
-    if (app->transferInProgress) return;
+    if (app->modals.isTransferInProgress()) return;
 
     if (!app->thumbnailMode) {
         if (button == GLFW_MOUSE_BUTTON_MIDDLE && action == GLFW_PRESS) {
-            app->enqueueCommand(WindowCommandKind::ResetZoom);
+            app->commands.enqueue(WindowCommandKind::ResetZoom);
             return;
         }
         if (button == GLFW_MOUSE_BUTTON_LEFT) {
@@ -188,20 +108,20 @@ void onMouseButton(GLFWwindow* window, const int button, const int action, const
 
     if ((button == GLFW_MOUSE_BUTTON_LEFT || button == GLFW_MOUSE_BUTTON_MIDDLE) && action == GLFW_RELEASE) {
         if (button == GLFW_MOUSE_BUTTON_LEFT) {
-            if (app->searchDragSelecting) {
-                app->searchDragSelecting = false;
+            if (app->filters.searchDragSelecting) {
+                app->filters.searchDragSelecting = false;
                 app->uiDirty = true;
                 app->needsRender = true;
                 return;
             }
             if (app->tabDragging) {
-                app->cancelTabDrag();
+                app->nav.cancelTabDrag();
                 return;
             }
             if (app->navSplitterDragging) {
                 app->navSplitterDragging = false;
                 const int savedNavW = app->navPaneWidthDip;
-                app->updateFolderSettings([savedNavW](AppSettings& s) { s.navPaneWidthDip = savedNavW; });
+                app->nav.updateFolderSettings([savedNavW](AppSettings& s) { s.navPaneWidthDip = savedNavW; });
             }
             if (app->navScrollbarDragging) {
                 app->navScrollbarDragging = false;
@@ -214,9 +134,9 @@ void onMouseButton(GLFWwindow* window, const int button, const int action, const
                 app->needsRender = true;
             }
             if (std::exchange(app->pendingDoubleClickOpen, false)) {
-                const int releaseHit = app->hitTestThumbnail(static_cast<int>(cx), static_cast<int>(cy));
+                const int releaseHit = app->thumbGrid.hitTest(static_cast<int>(cx), static_cast<int>(cy));
                 if (releaseHit >= 0 && static_cast<size_t>(releaseHit) == app->lastClickedThumb) {
-                    app->enqueueCommand(WindowCommandKind::OpenSelectedThumb);
+                    app->commands.enqueue(WindowCommandKind::OpenSelectedThumb);
                 }
                 return;
             }
@@ -234,7 +154,7 @@ void onMouseButton(GLFWwindow* window, const int button, const int action, const
             if (releaseHit.action == pressed.action &&
                 releaseHit.index == pressed.index &&
                 releaseHit.nodeId == pressed.nodeId) {
-                app->handleExplorerAction(pressed, middleClick);
+                app->commands.handleExplorerAction(pressed, middleClick);
             }
         }
         return;
@@ -245,39 +165,39 @@ void onMouseButton(GLFWwindow* window, const int button, const int action, const
     const ExplorerHitResult uiHit = hitTestExplorerUi(
             app->explorerRegions, app->explorerState, static_cast<float>(cx), static_cast<float>(cy));
     if (uiHit.action == ExplorerActionId::SearchClear && !middleClick) {
-        app->searchInput.text.clear();
-        app->searchInput.caretByte = 0;
-        app->searchInput.selAnchorByte = 0;
-        app->searchDragSelecting = false;
-        app->searchCaretEpoch = std::chrono::steady_clock::now();
-        app->applyActiveFiltersAndRefresh(true);
+        app->filters.searchInput.text.clear();
+        app->filters.searchInput.caretByte = 0;
+        app->filters.searchInput.selAnchorByte = 0;
+        app->filters.searchDragSelecting = false;
+        app->filters.searchCaretEpoch = std::chrono::steady_clock::now();
+        app->filters.applyAndRefresh(true);
         return;
     }
     if (uiHit.action == ExplorerActionId::SearchBoxClick && !middleClick) {
-        app->closeDropdown();
-        const bool wasFocused = app->searchFocused;
+        app->modals.closeDropdown();
+        const bool wasFocused = app->filters.searchFocused;
         const bool shift = (mods & GLFW_MOD_SHIFT) != 0;
         const size_t pos = searchByteIndexForX(*app, static_cast<float>(cx));
-        app->searchFocused = true;
+        app->filters.searchFocused = true;
         if (wasFocused && shift) {
-            app->searchInput.caretByte = pos;
+            app->filters.searchInput.caretByte = pos;
         } else {
-            app->searchInput.clearSelectionTo(pos);
+            app->filters.searchInput.clearSelectionTo(pos);
         }
-        app->searchDragSelecting = true;
-        app->searchCaretEpoch = std::chrono::steady_clock::now();
+        app->filters.searchDragSelecting = true;
+        app->filters.searchCaretEpoch = std::chrono::steady_clock::now();
         app->uiDirty = true;
         app->needsRender = true;
         return;
     }
-    if (app->searchFocused) {
-        app->searchFocused = false;
-        app->searchDragSelecting = false;
+    if (app->filters.searchFocused) {
+        app->filters.searchFocused = false;
+        app->filters.searchDragSelecting = false;
         app->uiDirty = true;
         app->needsRender = true;
     }
     if (uiHit.action == ExplorerActionId::DropdownDismiss) {
-        app->closeDropdown();
+        app->modals.closeDropdown();
         return;
     }
     if (uiHit.action == ExplorerActionId::DropdownBackdrop) {
@@ -288,7 +208,7 @@ void onMouseButton(GLFWwindow* window, const int button, const int action, const
          uiHit.action == ExplorerActionId::CmdViewMenu ||
          uiHit.action == ExplorerActionId::CmdFilterMenu ||
          uiHit.action == ExplorerActionId::CmdToolsMenu)) {
-        app->handleExplorerAction(uiHit, false);
+        app->commands.handleExplorerAction(uiHit, false);
         return;
     }
     if (uiHit.action == ExplorerActionId::NavSplitter && !middleClick) {
@@ -316,7 +236,7 @@ void onMouseButton(GLFWwindow* window, const int button, const int action, const
             app->navScrollbarDragOffsetY = static_cast<float>(cy) - th.y0;
         } else {
             app->navScrollbarDragOffsetY = th.height() * 0.5f;
-            app->scrollNavToThumbTop(static_cast<float>(cy) - app->navScrollbarDragOffsetY);
+            app->nav.scrollNavToThumbTop(static_cast<float>(cy) - app->navScrollbarDragOffsetY);
         }
         app->uiDirty = true;
         app->needsRender = true;
@@ -347,7 +267,7 @@ void onMouseButton(GLFWwindow* window, const int button, const int action, const
             app->gridScrollbarDragOffsetY = static_cast<float>(cy) - th.y0;
         } else {
             app->gridScrollbarDragOffsetY = th.height() * 0.5f;
-            app->scrollGridToThumbTop(static_cast<float>(cy) - app->gridScrollbarDragOffsetY);
+            app->thumbGrid.scrollToThumbTop(static_cast<float>(cy) - app->gridScrollbarDragOffsetY);
         }
         app->uiDirty = true;
         app->needsRender = true;
@@ -356,7 +276,7 @@ void onMouseButton(GLFWwindow* window, const int button, const int action, const
     // Switching tabs with left-click fires immediately on press and arms tab drag/tear-off;
     // all window/toolbar/nav buttons arm on press and execute on mouse-up.
     if (uiHit.action == ExplorerActionId::TabSelect && !middleClick) {
-        app->handleExplorerAction(uiHit, false);
+        app->commands.handleExplorerAction(uiHit, false);
         if (uiHit.index >= 0 && static_cast<size_t>(uiHit.index) < app->explorerTabs.size()) {
             app->tabDragging = true;
             app->tabDragIndex = static_cast<size_t>(uiHit.index);
@@ -386,12 +306,12 @@ void onMouseButton(GLFWwindow* window, const int button, const int action, const
         return;
     }
 
-    const int hit = app->hitTestThumbnail(static_cast<int>(cx), static_cast<int>(cy));
+    const int hit = app->thumbGrid.hitTest(static_cast<int>(cx), static_cast<int>(cy));
     const bool ctrl = (mods & GLFW_MOD_CONTROL) != 0;
     const bool shift = (mods & GLFW_MOD_SHIFT) != 0;
     if (hit < 0) {
         // Clicking the empty space around the items deselects everything.
-        if (!middleClick && !ctrl && !shift && uiHit.action == ExplorerActionId::GridArea) app->clearThumbSelection();
+        if (!middleClick && !ctrl && !shift && uiHit.action == ExplorerActionId::GridArea) app->thumbGrid.clearSelection();
         return;
     }
 
@@ -399,11 +319,11 @@ void onMouseButton(GLFWwindow* window, const int button, const int action, const
     if (middleClick) {
         if (hitIdx < app->thumbFiles.size()) {
             if (app->isThumbDirectory(hitIdx)) {
-                app->openNewExplorerTab(app->thumbFiles[hitIdx]);
+                app->nav.openNewTab(app->thumbFiles[hitIdx]);
             } else {
                 const platform::ShellShortcutInfo lnk = platform::resolveShellShortcut(app->thumbFiles[hitIdx]);
                 if (lnk.isShortcut && !lnk.hasArguments && lnk.targetExists && lnk.targetIsDirectory) {
-                    app->openNewExplorerTab(lnk.targetPath);
+                    app->nav.openNewTab(lnk.targetPath);
                 }
             }
         }
@@ -411,7 +331,7 @@ void onMouseButton(GLFWwindow* window, const int button, const int action, const
     }
 
     if (ctrl || shift) {
-        app->selectThumbnailIndex(hitIdx, false,
+        app->thumbGrid.selectIndex(hitIdx, false,
                 !shift ? SelectMode::Toggle : (ctrl ? SelectMode::AddRange : SelectMode::Range));
         app->lastClickedThumb = static_cast<size_t>(-1);  // Never the first half of a double-click.
         app->pendingDoubleClickOpen = false;
@@ -425,7 +345,7 @@ void onMouseButton(GLFWwindow* window, const int button, const int action, const
 
     app->lastClickedThumb = hitIdx;
     app->lastClickTime = now;
-    app->selectThumbnailIndex(hitIdx, false);
+    app->thumbGrid.selectIndex(hitIdx, false);
     app->uiDirty = true;
     app->pendingDoubleClickOpen = isDoubleClick;
 }
@@ -437,14 +357,14 @@ void onCursorPos(GLFWwindow* window, const double xpos, const double ypos) {
     if (app->overlays.dispatchCursorPos(*app, xpos, ypos)) return;
 
     if (app->thumbnailMode) {
-        if (app->searchDragSelecting) {
-            if (!app->searchFocused || glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) != GLFW_PRESS) {
-                app->searchDragSelecting = false;
+        if (app->filters.searchDragSelecting) {
+            if (!app->filters.searchFocused || glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) != GLFW_PRESS) {
+                app->filters.searchDragSelecting = false;
             } else {
                 const size_t pos = searchByteIndexForX(*app, static_cast<float>(xpos));
-                if (pos != app->searchInput.caretByte) {
-                    app->searchInput.caretByte = pos;
-                    app->searchCaretEpoch = std::chrono::steady_clock::now();
+                if (pos != app->filters.searchInput.caretByte) {
+                    app->filters.searchInput.caretByte = pos;
+                    app->filters.searchCaretEpoch = std::chrono::steady_clock::now();
                     app->uiDirty = true;
                     app->needsRender = true;
                 }
@@ -454,7 +374,7 @@ void onCursorPos(GLFWwindow* window, const double xpos, const double ypos) {
         }
         if (app->tabDragging) {
             if (!platform::isPrimaryMouseButtonDown()) {
-                app->cancelTabDrag();
+                app->nav.cancelTabDrag();
                 return;
             }
             const float mx = static_cast<float>(xpos);
@@ -467,7 +387,7 @@ void onCursorPos(GLFWwindow* window, const double xpos, const double ypos) {
                     const int grabX = std::clamp(static_cast<int>(std::lround(app->tabDragStartX)), 12,
                             std::max(12, app->active().viewportWidth - 12));
                     const int grabY = std::clamp(static_cast<int>(std::lround(app->tabDragStartY)), 8, 44);
-                    app->cancelTabDrag();
+                    app->nav.cancelTabDrag();
                     if (app->shared != nullptr && app->shared->windows.size() > 1) {
                         app->tearOffDragActive = true;
                         app->tearOffDragGrabX = grabX;
@@ -504,8 +424,8 @@ void onCursorPos(GLFWwindow* window, const double xpos, const double ypos) {
             if (pulledOffTabBar) {
                 // Immediately detach & spawn the new window right under the cursor (no preview box!).
                 const size_t draggedIdx = app->tabDragIndex;
-                app->cancelTabDrag();
-                app->detachTabToNewWindow(draggedIdx, mx, my);
+                app->nav.cancelTabDrag();
+                app->nav.detachTabToNewWindow(draggedIdx, mx, my);
                 return;
             }
 
@@ -546,7 +466,7 @@ void onCursorPos(GLFWwindow* window, const double xpos, const double ypos) {
             if (glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) != GLFW_PRESS) {
                 app->navSplitterDragging = false;
                 const int savedNavW = app->navPaneWidthDip;
-                app->updateFolderSettings([savedNavW](AppSettings& s) { s.navPaneWidthDip = savedNavW; });
+                app->nav.updateFolderSettings([savedNavW](AppSettings& s) { s.navPaneWidthDip = savedNavW; });
                 return;
             }
             app->windowHost.setCursorShape(app->activeSlot, platform::CursorShape::ResizeEW);
@@ -554,7 +474,7 @@ void onCursorPos(GLFWwindow* window, const double xpos, const double ypos) {
             const int newDip = std::clamp(static_cast<int>(std::lround(xpos / dpi)), 140, 520);
             if (newDip != app->navPaneWidthDip) {
                 app->navPaneWidthDip = newDip;
-                app->prepareExplorerStateAndRegions(app->active().viewportWidth, app->active().viewportHeight);
+                app->nav.prepareExplorerStateAndRegions(app->active().viewportWidth, app->active().viewportHeight);
                 app->thumbQueueDirty = true;
                 app->thumbGridDirty = true;
                 app->uiDirty = true;
@@ -570,7 +490,7 @@ void onCursorPos(GLFWwindow* window, const double xpos, const double ypos) {
                 return;
             }
             app->windowHost.setCursorShape(app->activeSlot, platform::CursorShape::Arrow);
-            app->scrollNavToThumbTop(static_cast<float>(ypos) - app->navScrollbarDragOffsetY);
+            app->nav.scrollNavToThumbTop(static_cast<float>(ypos) - app->navScrollbarDragOffsetY);
             return;
         }
         if (app->gridScrollbarDragging) {
@@ -581,22 +501,22 @@ void onCursorPos(GLFWwindow* window, const double xpos, const double ypos) {
                 return;
             }
             app->windowHost.setCursorShape(app->activeSlot, platform::CursorShape::Arrow);
-            app->scrollGridToThumbTop(static_cast<float>(ypos) - app->gridScrollbarDragOffsetY);
+            app->thumbGrid.scrollToThumbTop(static_cast<float>(ypos) - app->gridScrollbarDragOffsetY);
             return;
         }
 
         const ExplorerHitResult hit = hitTestExplorerUi(
                 app->explorerRegions, app->explorerState, static_cast<float>(xpos), static_cast<float>(ypos));
         // When a toolbar dropdown is open, hovering onto another dropdown trigger smoothly switches menus.
-        if (app->openDropdown != ExplorerDropdownKind::None) {
-            if (hit.action == ExplorerActionId::CmdSortMenu && app->openDropdown != ExplorerDropdownKind::Sort) {
-                app->setOpenDropdown(ExplorerDropdownKind::Sort);
-            } else if (hit.action == ExplorerActionId::CmdViewMenu && app->openDropdown != ExplorerDropdownKind::View) {
-                app->setOpenDropdown(ExplorerDropdownKind::View);
-            } else if (hit.action == ExplorerActionId::CmdFilterMenu && app->openDropdown != ExplorerDropdownKind::Filter) {
-                app->setOpenDropdown(ExplorerDropdownKind::Filter);
-            } else if (hit.action == ExplorerActionId::CmdToolsMenu && app->openDropdown != ExplorerDropdownKind::Tools) {
-                app->setOpenDropdown(ExplorerDropdownKind::Tools);
+        if (app->modals.openDropdown() != ExplorerDropdownKind::None) {
+            if (hit.action == ExplorerActionId::CmdSortMenu && app->modals.openDropdown() != ExplorerDropdownKind::Sort) {
+                app->modals.setOpenDropdown(ExplorerDropdownKind::Sort);
+            } else if (hit.action == ExplorerActionId::CmdViewMenu && app->modals.openDropdown() != ExplorerDropdownKind::View) {
+                app->modals.setOpenDropdown(ExplorerDropdownKind::View);
+            } else if (hit.action == ExplorerActionId::CmdFilterMenu && app->modals.openDropdown() != ExplorerDropdownKind::Filter) {
+                app->modals.setOpenDropdown(ExplorerDropdownKind::Filter);
+            } else if (hit.action == ExplorerActionId::CmdToolsMenu && app->modals.openDropdown() != ExplorerDropdownKind::Tools) {
+                app->modals.setOpenDropdown(ExplorerDropdownKind::Tools);
             }
         }
         if (hit.action != app->explorerState.hovered.action ||
@@ -618,7 +538,7 @@ void onCursorPos(GLFWwindow* window, const double xpos, const double ypos) {
                    hit.action == ExplorerActionId::DropdownDismiss) {
             desiredCursor = platform::CursorShape::Arrow;
         } else if (hit.action == ExplorerActionId::GridArea) {
-            hoveredThumbIdx = app->hitTestThumbnail(static_cast<int>(xpos), static_cast<int>(ypos));
+            hoveredThumbIdx = app->thumbGrid.hitTest(static_cast<int>(xpos), static_cast<int>(ypos));
             if (hoveredThumbIdx >= 0) {
                 desiredCursor = platform::CursorShape::Hand;
             }
@@ -626,7 +546,7 @@ void onCursorPos(GLFWwindow* window, const double xpos, const double ypos) {
                    hit.action != ExplorerActionId::CaptionDrag) {
             desiredCursor = platform::CursorShape::Hand;
         }
-        app->updateVideoHoverTarget(hoveredThumbIdx);
+        app->thumbGrid.updateVideoHoverTarget(hoveredThumbIdx);
         app->windowHost.setCursorShape(app->activeSlot, desiredCursor);
         return;
     }
@@ -648,7 +568,7 @@ void onCursorPos(GLFWwindow* window, const double xpos, const double ypos) {
         const int fbW = app->active().viewportWidth;
         const int fbH = app->active().viewportHeight;
         int vpLeft = 0, vpTop = 0, vpW = fbW, vpH = fbH;
-        app->activeImageViewportSize(fbW, fbH, vpLeft, vpTop, vpW, vpH);
+        app->imageView.activeViewportSize(fbW, fbH, vpLeft, vpTop, vpW, vpH);
         const int effW = app->effectiveImageWidth();
         const int effH = app->effectiveImageHeight();
         double maxPanX = 0.0;
@@ -682,7 +602,7 @@ void onCursorPos(GLFWwindow* window, const double xpos, const double ypos) {
             }
         }
         if (panned) {
-            app->updateSlotLayout(app->active(), fbW, fbH);
+            app->renderer.updateSlotLayout(app->active(), fbW, fbH);
             app->needsRender = true;
         }
     }
@@ -690,7 +610,7 @@ void onCursorPos(GLFWwindow* window, const double xpos, const double ypos) {
 
 void onScroll(GLFWwindow* window, const double xoffset, const double yoffset) {
     auto* app = static_cast<ExplorerWindow*>(glfwGetWindowUserPointer(window));
-    if (app == nullptr || app->transferInProgress ||
+    if (app == nullptr || app->modals.isTransferInProgress() ||
         window != app->activeWindow() || yoffset == 0.0) {
         return;
     }
@@ -707,7 +627,7 @@ void onFramebufferSize(GLFWwindow* window, const int width, const int height) {
         if (!app->shown) return;
         // Render synchronously on WM_SIZE (Windows coalesces mouse moves during SC_SIZE)
         // so the newly-sized SwapChain is already presented before DWM composites the frame.
-        app->renderSlot(app->active());
+        app->renderer.renderSlot(app->active());
     }
 }
 
@@ -722,15 +642,15 @@ void onWindowRefresh(GLFWwindow* window) {
             curH == app->lastPresentedHeight) {
             return;
         }
-        app->renderSlot(app->active());
+        app->renderer.renderSlot(app->active());
     }
 }
 
 void onDrop(GLFWwindow* window, const int pathCount, const char** paths) {
     if (pathCount <= 0 || paths == nullptr || paths[0] == nullptr) return;
     if (auto* app = static_cast<ExplorerWindow*>(glfwGetWindowUserPointer(window))) {
-        if (app->transferInProgress) return;
-        app->enqueueCommand(WindowCommand::dropPath(pathFromUtf8(paths[0])));
+        if (app->modals.isTransferInProgress()) return;
+        app->commands.enqueue(WindowCommand::dropPath(pathFromUtf8(paths[0])));
     }
 }
 
@@ -761,7 +681,7 @@ void attachViewerGlfwCallbacks(GLFWwindow* window) {
         try {
             if (entered == GLFW_FALSE) {
                 if (auto* a = static_cast<ExplorerWindow*>(glfwGetWindowUserPointer(w)); a != nullptr) {
-                    a->stopVideoPreview();
+                    a->thumbGrid.stopVideoPreview();
                 }
             }
         } catch (...) {}

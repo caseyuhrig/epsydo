@@ -31,29 +31,29 @@ bool HoverPreviewPlayer::stop() {
 }
 
 void HoverPreviewPlayer::updateTarget(ExplorerWindow& app, const int hitIndex) {
-    if (!app.thumbnailMode || app.openDropdown != ExplorerDropdownKind::None ||
+    if (!app.thumbnailMode || app.modals.openDropdown() != ExplorerDropdownKind::None ||
         app.overlays.blocksHoverPreview(app) ||
         app.tabDragging || app.tearOffDragActive ||
         app.navSplitterDragging || app.navScrollbarDragging || app.gridScrollbarDragging ||
         hitIndex < 0) {
-        if (isBusy()) app.stopVideoPreview();
+        if (isBusy()) app.thumbGrid.stopVideoPreview();
         return;
     }
     int curSX = 0, curSY = 0;
     if (!platform::cursorScreenPos(curSX, curSY) ||
         !app.windowHost.isSlotTopmostAtScreenPoint(app.activeSlot, curSX, curSY)) {
-        if (isBusy()) app.stopVideoPreview();
+        if (isBusy()) app.thumbGrid.stopVideoPreview();
         return;
     }
     const size_t idx = static_cast<size_t>(hitIndex);
     if (idx >= app.thumbFiles.size() || app.isThumbDirectory(idx)) {
-        if (isBusy()) app.stopVideoPreview();
+        if (isBusy()) app.thumbGrid.stopVideoPreview();
         return;
     }
     const bool isVid = isSupportedVideoExtension(app.thumbFiles[idx]);
     const bool isAud = !isVid && isSupportedAudioExtension(app.thumbFiles[idx]);
     if (!isVid && !isAud) {
-        if (isBusy()) app.stopVideoPreview();
+        if (isBusy()) app.thumbGrid.stopVideoPreview();
         return;
     }
     // Don't start video hover playback on tiles currently showing a vertical movie/show poster.
@@ -62,7 +62,7 @@ void HoverPreviewPlayer::updateTarget(ExplorerWindow& app, const int hitIndex) {
         if (const auto slotIt = app.thumbFileToSlot.find(idx); slotIt != app.thumbFileToSlot.end()) {
             const ThumbGpuSlot& gs = app.thumbGpuSlots[slotIt->second];
             if (gs.occupied && gs.folderGeneration == app.thumbFolderGen && gs.isMoviePoster) {
-                if (isBusy()) app.stopVideoPreview();
+                if (isBusy()) app.thumbGrid.stopVideoPreview();
                 return;
             }
         }
@@ -70,13 +70,13 @@ void HoverPreviewPlayer::updateTarget(ExplorerWindow& app, const int hitIndex) {
     // Only play audible audio previews while the epsydo window is focused.
     if (isAud && (app.activeWindow() == nullptr ||
             glfwGetWindowAttrib(app.activeWindow(), GLFW_FOCUSED) != GLFW_TRUE)) {
-        if (isBusy()) app.stopVideoPreview();
+        if (isBusy()) app.thumbGrid.stopVideoPreview();
         return;
     }
     if (isBusy() && fileIndex_ == idx && path_ == app.thumbFiles[idx]) {
         return;
     }
-    app.stopVideoPreview();
+    app.thumbGrid.stopVideoPreview();
     pending_ = true;
     isAudio_ = isAud;
     fileIndex_ = idx;
@@ -88,11 +88,11 @@ void HoverPreviewPlayer::tick(ExplorerWindow& app) {
     if (app.shared != nullptr) {
         app.shared->flushAudioHoverVolumeIfDue(/*force=*/false);
     }
-    if (!app.thumbnailMode || app.openDropdown != ExplorerDropdownKind::None ||
+    if (!app.thumbnailMode || app.modals.openDropdown() != ExplorerDropdownKind::None ||
         app.overlays.blocksHoverPreview(app) ||
         app.tabDragging || app.tearOffDragActive ||
         app.navSplitterDragging || app.navScrollbarDragging || app.gridScrollbarDragging) {
-        if (isBusy()) app.stopVideoPreview();
+        if (isBusy()) app.thumbGrid.stopVideoPreview();
         return;
     }
     if (isBusy()) {
@@ -100,12 +100,12 @@ void HoverPreviewPlayer::tick(ExplorerWindow& app) {
         if (!platform::cursorScreenPos(curSX, curSY) ||
             !app.windowHost.isSlotTopmostAtScreenPoint(app.activeSlot, curSX, curSY) ||
             !app.windowHost.screenToClient(app.activeSlot, curSX, curSY, curCX, curCY)) {
-            app.stopVideoPreview();
+            app.thumbGrid.stopVideoPreview();
             return;
         }
         const ExplorerHitResult uiHit = hitTestExplorerUi(
                 app.explorerRegions, app.explorerState, static_cast<float>(curCX), static_cast<float>(curCY));
-        const int hit = (uiHit.action == ExplorerActionId::GridArea) ? app.hitTestThumbnail(curCX, curCY) : -1;
+        const int hit = (uiHit.action == ExplorerActionId::GridArea) ? app.thumbGrid.hitTest(curCX, curCY) : -1;
         updateTarget(app, hit);
         if (!isBusy()) {
             return;
@@ -152,14 +152,14 @@ void HoverPreviewPlayer::tick(ExplorerWindow& app) {
             active_ = true;
             hasFrame_ = false;
         } else {
-            app.stopVideoPreview();
+            app.thumbGrid.stopVideoPreview();
         }
         return;
     }
 
     if (active_) {
         if (!stream_) {
-            app.stopVideoPreview();
+            app.thumbGrid.stopVideoPreview();
             return;
         }
         int fw = 0, fh = 0;
@@ -189,7 +189,7 @@ void HoverPreviewPlayer::tick(ExplorerWindow& app) {
                 app.needsRender = true;
             }
         } else if (!stream_->isRunning()) {
-            app.stopVideoPreview();
+            app.thumbGrid.stopVideoPreview();
         }
     }
 }

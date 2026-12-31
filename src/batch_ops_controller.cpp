@@ -1,3 +1,4 @@
+#include "batch_ops_controller.hpp"
 #include "explorer_window.hpp"
 #include "compressed_file.hpp"
 #include "delete_plan.hpp"
@@ -37,31 +38,31 @@ std::vector<std::filesystem::path> withoutLinks(std::vector<std::filesystem::pat
 // Async batch tools: move favorites, duplicate finder, similar images & archives
 // =============================================================================
 
-void ExplorerWindow::moveFavorites() {
-    if (transferInProgress || modalActive) return;
-    reloadFavoritesIfChanged();
-    const std::vector<std::filesystem::path> list = favoritesInCurrentFolder();
+void BatchOpsController::moveFavorites() {
+    if (win_.modals.isTransferInProgress() || win_.modals.isActive()) return;
+    win_.favorites.reloadIfChanged();
+    const std::vector<std::filesystem::path> list = win_.favorites.inCurrentFolder();
     if (list.empty()) {
         log("Move Favorites: no favorites in current folder");
         return;
     }
 
-    resetCursorIdle(true);
+    win_.resetCursorIdle(true);
     const std::optional<std::filesystem::path> destOpt =
-            platform::pickFolderDialog(activeWindow(), "Move Favorites", "Move");
-    resetCursorIdle(true);
+            platform::pickFolderDialog(win_.activeWindow(), "Move Favorites", "Move");
+    win_.resetCursorIdle(true);
     if (!destOpt.has_value() || destOpt->empty()) return;
 
     const std::filesystem::path destDir = resolveFullPath(stripTrailingSeparators(*destOpt));
-    const std::filesystem::path activeDir = activeFolderPath();
+    const std::filesystem::path activeDir = win_.activeFolderPath();
     const bool destIsCurrentDir = !activeDir.empty() && pathsEqual(activeDir, destDir);
     if (destIsCurrentDir) {
-        showToast("Already in Folder", "Favorites are already in that folder.", ModalTone::Info, 2400);
+        win_.modals.showToast("Already in Folder", "Favorites are already in that folder.", ModalTone::Info, 2400);
         return;
     }
 
-    if (thumbnailMode && !isThumbDirectory(thumbSelected) && thumbSelected < thumbFiles.size()) {
-        selectFolderIndexByPath(thumbFiles[thumbSelected]);
+    if (win_.thumbnailMode && !win_.isThumbDirectory(win_.thumbSelected) && win_.thumbSelected < win_.thumbFiles.size()) {
+        win_.imageView.selectFolderIndexByPath(win_.thumbFiles[win_.thumbSelected]);
     }
 
     struct CompletedMoveEvent {
@@ -99,7 +100,7 @@ void ExplorerWindow::moveFavorites() {
         st->pendingKeys.insert(FavoritesStore::normalizeKey(item));
     }
 
-    startProgressTask(
+    win_.modals.startProgressTask(
             ModalTone::Custom,
             "Moving Favorites",
             "Preparing...",
@@ -174,39 +175,39 @@ void ExplorerWindow::moveFavorites() {
                         if (st->destIsCurrentDir) {
                             st->anyMovedIntoCurrentDir = true;
                         }
-                        if (!thumbnailMode && !currentFilePath.empty() && pathsEqual(ev.src, currentFilePath)) {
-                            if (!loadNextNonPendingImage(st->pendingKeys)) {
+                        if (!win_.thumbnailMode && !win_.currentFilePath.empty() && pathsEqual(ev.src, win_.currentFilePath)) {
+                            if (!win_.imageView.loadNextNonPendingImage(st->pendingKeys)) {
                                 st->currentImageMoved = true;
                             }
                         }
-                    } else if (thumbnailMode) {
-                        starDirty = true;
+                    } else if (win_.thumbnailMode) {
+                        win_.starDirty = true;
                         thumbNeedsUpdate = true;
                     }
                 }
 
                 if (!goneFavs.empty()) {
-                    favorites.removeBatch(goneFavs);
-                    invalidateFavoritesCache();
-                    syncFavoritesToSiblingWindows();
+                    win_.favorites.removeBatch(goneFavs);
+                    win_.favorites.invalidateCache();
+                    win_.favorites.syncToSiblingWindows();
                 }
                 if (!goneFolder.empty()) {
-                    if (folderIndex.removeFiles(goneFolder) > 0 && thumbnailMode) {
+                    if (win_.folderIndex.removeFiles(goneFolder) > 0 && win_.thumbnailMode) {
                         thumbNeedsUpdate = true;
                     }
                 }
 
-                if (thumbNeedsUpdate && thumbnailMode) {
-                    syncThumbFilesFromFolderIndex(std::nullopt, thumbDirCount + folderIndex.currentIndex());
-                    if (thumbFiles.empty()) {
-                        updateWindowTitle({});
+                if (thumbNeedsUpdate && win_.thumbnailMode) {
+                    win_.filters.syncThumbFilesFromFolderIndex(std::nullopt, win_.thumbDirCount + win_.folderIndex.currentIndex());
+                    if (win_.thumbFiles.empty()) {
+                        win_.updateWindowTitle({});
                     }
-                    ensureSelectedThumbVisible(active().viewportWidth, active().viewportHeight);
-                    thumbQueueDirty = true;
-                    thumbGridDirty = true;
-                    starDirty = true;
-                    uiDirty = true;
-                    needsRender = true;
+                    win_.thumbGrid.ensureSelectedVisible(win_.active().viewportWidth, win_.active().viewportHeight);
+                    win_.thumbQueueDirty = true;
+                    win_.thumbGridDirty = true;
+                    win_.starDirty = true;
+                    win_.uiDirty = true;
+                    win_.needsRender = true;
                 }
 
                 ProgressTickUpdate upd;
@@ -225,54 +226,54 @@ void ExplorerWindow::moveFavorites() {
             },
             [this, st](const bool taskCancelled) {
                 if (taskCancelled) st->cancelled = true;
-                folderWatcher.clearPending();
+                win_.folderWatcher.clearPending();
 
                 if (st->anyMovedIntoCurrentDir) {
-                    const std::optional<std::filesystem::path> focus = thumbnailMode
-                            ? (thumbSelected < thumbFiles.size() ? std::optional<std::filesystem::path>(thumbFiles[thumbSelected]) : std::nullopt)
-                            : (currentFilePath.empty() ? std::nullopt : std::optional<std::filesystem::path>(currentFilePath));
-                    folderIndex.refresh(focus);
+                    const std::optional<std::filesystem::path> focus = win_.thumbnailMode
+                            ? (win_.thumbSelected < win_.thumbFiles.size() ? std::optional<std::filesystem::path>(win_.thumbFiles[win_.thumbSelected]) : std::nullopt)
+                            : (win_.currentFilePath.empty() ? std::nullopt : std::optional<std::filesystem::path>(win_.currentFilePath));
+                    win_.folderIndex.refresh(focus);
                 }
 
-                const size_t remainingCount = folderIndex.imageCount();
-                if (thumbnailMode) {
-                    syncThumbFilesFromFolderIndex(std::nullopt, thumbDirCount + folderIndex.currentIndex());
-                    ensureSelectedThumbVisible(active().viewportWidth, active().viewportHeight);
-                    thumbQueueDirty = true;
-                    thumbGridDirty = true;
-                    starDirty = true;
-                    uiDirty = true;
-                    needsRender = true;
+                const size_t remainingCount = win_.folderIndex.imageCount();
+                if (win_.thumbnailMode) {
+                    win_.filters.syncThumbFilesFromFolderIndex(std::nullopt, win_.thumbDirCount + win_.folderIndex.currentIndex());
+                    win_.thumbGrid.ensureSelectedVisible(win_.active().viewportWidth, win_.active().viewportHeight);
+                    win_.thumbQueueDirty = true;
+                    win_.thumbGridDirty = true;
+                    win_.starDirty = true;
+                    win_.uiDirty = true;
+                    win_.needsRender = true;
                 } else if (remainingCount == 0) {
-                    showEmptyFolderMessage();
+                    win_.imageView.showEmptyFolderMessage();
                 } else if (st->currentImageMoved) {
                     bool loadedNext = false;
-                    size_t idx = folderIndex.currentIndex();
+                    size_t idx = win_.folderIndex.currentIndex();
                     for (size_t attempt = 0; attempt < remainingCount; attempt++) {
-                        const std::optional<std::filesystem::path> nextPath = folderIndex.selectIndex(idx % remainingCount);
-                        if (nextPath.has_value() && loadImage(*nextPath, !fullscreen, false)) {
+                        const std::optional<std::filesystem::path> nextPath = win_.folderIndex.selectIndex(idx % remainingCount);
+                        if (nextPath.has_value() && win_.imageView.loadImage(*nextPath, !win_.fullscreen, false)) {
                             loadedNext = true;
                             break;
                         }
                         idx++;
                     }
                     if (!loadedNext) {
-                        showEmptyFolderMessage();
+                        win_.imageView.showEmptyFolderMessage();
                     }
                 } else {
-                    prefetcher.requestNeighbors();
-                    starDirty = true;
-                    needsRender = true;
+                    win_.prefetcher.requestNeighbors();
+                    win_.starDirty = true;
+                    win_.needsRender = true;
                 }
 
-                windowHost.focusSlot(activeSlot);
+                win_.windowHost.focusSlot(win_.activeSlot);
 
                 log("Moved " + std::to_string(st->movedCount) + " favorite(s) to " + utf8FromPath(st->destDir)
                         + (st->cancelled ? " (canceled)" : "")
                         + (st->failedCount > 0 ? (" (" + std::to_string(st->failedCount) + " failed)") : ""));
 
                 if (st->failedCount > 0 && st->movedCount == 0) {
-                    showToast("Move Failed",
+                    win_.modals.showToast("Move Failed",
                             "Could not move " + countText(static_cast<size_t>(st->failedCount), "favorite", "favorites") + ".",
                             ModalTone::Danger, 3200);
                 } else if (st->movedCount > 0 || st->failedCount > 0) {
@@ -283,7 +284,7 @@ void ExplorerWindow::moveFavorites() {
                     if (st->cancelled) {
                         text += " (canceled)";
                     }
-                    showToast(
+                    win_.modals.showToast(
                             st->failedCount > 0 ? "Moved With Errors" : "Favorites Moved",
                             text,
                             st->failedCount > 0 ? ModalTone::Warning : ModalTone::Positive,
@@ -292,22 +293,22 @@ void ExplorerWindow::moveFavorites() {
             });
 }
 
-void ExplorerWindow::checkForDuplicates() {
-    if (transferInProgress || modalActive || showingEmptyMessage) return;
+void BatchOpsController::checkForDuplicates() {
+    if (win_.modals.isTransferInProgress() || win_.modals.isActive() || win_.showingEmptyMessage) return;
 
-    const std::vector<std::filesystem::path> files = withoutLinks(folderIndex.allFiles());
+    const std::vector<std::filesystem::path> files = withoutLinks(win_.folderIndex.allFiles());
     log("Check for Duplicates started (images=" + std::to_string(files.size()) + ")");
     if (files.size() < 2) {
-        openConfirmModal(ModalTone::Info, "Check for Duplicates",
+        win_.modals.openConfirmModal(ModalTone::Info, "Check for Duplicates",
                 "No duplicate images were found in this folder.", "OK", "");
         return;
     }
 
     const std::string scanPrompt =
             "Scan " + std::to_string(files.size()) + " images in \"" +
-            utf8FromPath(activeFolderPath().filename().empty() ? activeFolderPath() : activeFolderPath().filename()) +
+            utf8FromPath(win_.activeFolderPath().filename().empty() ? win_.activeFolderPath() : win_.activeFolderPath().filename()) +
             "\" for exact duplicates?";
-    openConfirmModal(ModalTone::Positive, "Scan for Duplicates?", scanPrompt, "Scan", "Cancel",
+    win_.modals.openConfirmModal(ModalTone::Positive, "Scan for Duplicates?", scanPrompt, "Scan", "Cancel",
             [this, files](const bool accepted) {
                 if (!accepted) return;
 
@@ -351,13 +352,13 @@ void ExplorerWindow::checkForDuplicates() {
                 }
 
                 if (st->candidates.empty()) {
-                    openConfirmModal(ModalTone::Info, "Check for Duplicates",
+                    win_.modals.openConfirmModal(ModalTone::Info, "Check for Duplicates",
                             "No duplicate images were found in this folder.", "OK", "");
                     return;
                 }
 
                 // Stage 2: Compute SHA-256 checksums across CPU cores for all size-matched candidates.
-                startProgressTask(
+                win_.modals.startProgressTask(
                         ModalTone::Info,
                         "Checking for Duplicates",
                         "Preparing...",
@@ -418,7 +419,7 @@ void ExplorerWindow::checkForDuplicates() {
                         },
                         [this, st](const bool cancelled) {
                             if (cancelled) {
-                                windowHost.focusSlot(activeSlot);
+                                win_.windowHost.focusSlot(win_.activeSlot);
                                 return;
                             }
 
@@ -446,7 +447,7 @@ void ExplorerWindow::checkForDuplicates() {
                             }
 
                             if (duplicates->empty()) {
-                                openConfirmModal(ModalTone::Info, "Check for Duplicates",
+                                win_.modals.openConfirmModal(ModalTone::Info, "Check for Duplicates",
                                         "No duplicate images were found in this folder.", "OK", "");
                                 return;
                             }
@@ -458,7 +459,7 @@ void ExplorerWindow::checkForDuplicates() {
                                     " across " + std::to_string(duplicateGroups) + " " + grpWord +
                                     " (" + formatBytes(totalDuplicateBytes) + "). The oldest copy of each image will be kept.";
 
-                            openConfirmModal(ModalTone::Danger, "Delete Duplicates?", prompt, "Delete Duplicates", "Cancel",
+                            win_.modals.openConfirmModal(ModalTone::Danger, "Delete Duplicates?", prompt, "Delete Duplicates", "Cancel",
                                     [this, duplicates](const bool confirmDelete) {
                                         if (!confirmDelete) return;
                                         std::vector<std::filesystem::path> dupPaths;
@@ -466,28 +467,28 @@ void ExplorerWindow::checkForDuplicates() {
                                         for (const DuplicateItem& item : *duplicates) {
                                             dupPaths.push_back(item.path);
                                         }
-                                        deletePaths(dupPaths, "Deleting Duplicates", 0,
+                                        win_.fileOps.deletePaths(dupPaths, "Deleting Duplicates", 0,
                                                 [this, duplicates](const DeleteResult& result) {
-                                                    if (!thumbnailMode) {
+                                                    if (!win_.thumbnailMode) {
                                                         const auto wasDeleted = [&](const std::filesystem::path& p) {
                                                             return std::any_of(result.deleted.begin(), result.deleted.end(),
                                                                     [&](const std::filesystem::path& d) { return pathsEqual(d, p); });
                                                         };
                                                         const auto shown = std::find_if(duplicates->begin(), duplicates->end(),
-                                                                [&](const DuplicateItem& item) { return pathsEqual(item.path, currentFilePath); });
+                                                                [&](const DuplicateItem& item) { return pathsEqual(item.path, win_.currentFilePath); });
                                                         if (shown != duplicates->end() && wasDeleted(shown->path)) {
-                                                            if (!selectFolderIndexByPath(shown->keptPath) || !loadImage(shown->keptPath, !fullscreen, false)) {
-                                                                if (const auto next = folderIndex.selectIndex(folderIndex.currentIndex()); next.has_value()) {
-                                                                    loadImage(*next, !fullscreen, false);
+                                                            if (!win_.imageView.selectFolderIndexByPath(shown->keptPath) || !win_.imageView.loadImage(shown->keptPath, !win_.fullscreen, false)) {
+                                                                if (const auto next = win_.folderIndex.selectIndex(win_.folderIndex.currentIndex()); next.has_value()) {
+                                                                    win_.imageView.loadImage(*next, !win_.fullscreen, false);
                                                                 }
                                                             }
                                                         } else {
-                                                            prefetcher.requestNeighbors();
-                                                            starDirty = true;
-                                                            needsRender = true;
+                                                            win_.prefetcher.requestNeighbors();
+                                                            win_.starDirty = true;
+                                                            win_.needsRender = true;
                                                         }
                                                     }
-                                                    showDeleteResult(result, "Duplicates Removed", "", "duplicate", "duplicates");
+                                                    win_.fileOps.showDeleteResult(result, "Duplicates Removed", "", "duplicate", "duplicates");
                                                 });
                                     },
                                     ModalDefaultButton::Confirm,
@@ -496,23 +497,23 @@ void ExplorerWindow::checkForDuplicates() {
             });
 }
 
-void ExplorerWindow::checkForSimilarImages() {
-    if (transferInProgress || modalActive || showingEmptyMessage) return;
+void BatchOpsController::checkForSimilarImages() {
+    if (win_.modals.isTransferInProgress() || win_.modals.isActive() || win_.showingEmptyMessage) return;
 
-    const std::vector<std::filesystem::path> files = withoutLinks(folderIndex.allFiles());
+    const std::vector<std::filesystem::path> files = withoutLinks(win_.folderIndex.allFiles());
     log("Find Visually Similar started (images=" + std::to_string(files.size()) + ")");
     if (files.size() < 2) {
-        openConfirmModal(ModalTone::Info, "Find Visually Similar",
+        win_.modals.openConfirmModal(ModalTone::Info, "Find Visually Similar",
                 "Need at least 2 images in this folder to compare.", "OK", "");
         return;
     }
 
     const std::string folderLabel = utf8FromPath(
-            activeFolderPath().filename().empty() ? activeFolderPath() : activeFolderPath().filename());
+            win_.activeFolderPath().filename().empty() ? win_.activeFolderPath() : win_.activeFolderPath().filename());
     const std::string scanPrompt =
             "Analyze " + std::to_string(files.size()) + " images in \"" + folderLabel +
             "\" using perceptual hashing to group visually similar images side-by-side for review?";
-    openConfirmModal(ModalTone::Custom, "Find Visually Similar?", scanPrompt, "Scan", "Cancel",
+    win_.modals.openConfirmModal(ModalTone::Custom, "Find Visually Similar?", scanPrompt, "Scan", "Cancel",
             [this, files](const bool accepted) {
                 if (!accepted) return;
 
@@ -530,7 +531,7 @@ void ExplorerWindow::checkForSimilarImages() {
                 st->files = files;
                 st->metas.resize(files.size());
 
-                startProgressTask(
+                win_.modals.startProgressTask(
                         ModalTone::Custom,
                         "Finding Visually Similar Images",
                         "Preparing...",
@@ -620,7 +621,7 @@ void ExplorerWindow::checkForSimilarImages() {
                             return upd;
                         },
                         [this, st](const bool cancelled) {
-                            windowHost.focusSlot(activeSlot);
+                            win_.windowHost.focusSlot(win_.activeSlot);
                             if (cancelled) return;
 
                             const std::vector<SimilarGroup> groups = groupSimilarImages(st->metas);
@@ -633,7 +634,7 @@ void ExplorerWindow::checkForSimilarImages() {
                             }
 
                             if (groupCount == 0) {
-                                openConfirmModal(ModalTone::Info, "Find Visually Similar",
+                                win_.modals.openConfirmModal(ModalTone::Info, "Find Visually Similar",
                                         "No visually similar images were found in this folder.", "OK", "");
                                 return;
                             }
@@ -644,26 +645,26 @@ void ExplorerWindow::checkForSimilarImages() {
                                     std::to_string(groupCount) + " " + grpWord + ". "
                                     "Show them grouped side-by-side in the grid so you can inspect them manually?";
 
-                            openConfirmModal(ModalTone::Custom, "Visually Similar Images Found", prompt, "Show Grouped", "Cancel",
+                            win_.modals.openConfirmModal(ModalTone::Custom, "Visually Similar Images Found", prompt, "Show Grouped", "Cancel",
                                     [this, grouped, groupCount](const bool showGrouped) {
                                         if (!showGrouped) return;
-                                        similarReviewActive = true;
-                                        similarGroupedPaths = std::move(*grouped);
-                                        similarGroupCount = groupCount;
-                                        if (!thumbnailMode) {
-                                            enterThumbnailMode();
+                                        win_.filters.similarReviewActive = true;
+                                        win_.filters.similarGroupedPaths = std::move(*grouped);
+                                        win_.filters.similarGroupCount = groupCount;
+                                        if (!win_.thumbnailMode) {
+                                            win_.nav.enterThumbnailMode();
                                         }
-                                        applyActiveFiltersAndRefresh(true);
-                                        showToast("Similar Review Active",
-                                                std::to_string(similarGroupCount) + " groups shown · Inspect manually or press Esc to exit",
+                                        win_.filters.applyAndRefresh(true);
+                                        win_.modals.showToast("Similar Review Active",
+                                                std::to_string(win_.filters.similarGroupCount) + " groups shown · Inspect manually or press Esc to exit",
                                                 ModalTone::Custom, 3200);
                                     });
                         });
             });
 }
 
-void ExplorerWindow::extractArchives(const std::vector<std::filesystem::path>& archives, const int mode) {
-    if (transferInProgress || modalActive || archives.empty()) return;
+void BatchOpsController::extractArchives(const std::vector<std::filesystem::path>& archives, const int mode) {
+    if (win_.modals.isTransferInProgress() || win_.modals.isActive() || archives.empty()) return;
 
     std::vector<std::filesystem::path> targets;
     targets.reserve(archives.size());
@@ -676,7 +677,7 @@ void ExplorerWindow::extractArchives(const std::vector<std::filesystem::path>& a
 
     std::filesystem::path pickedDest;
     if (mode == 2) {
-        const auto chosen = platform::pickFolderDialog(activeWindow(), "Extract Archive", "Extract Here");
+        const auto chosen = platform::pickFolderDialog(win_.activeWindow(), "Extract Archive", "Extract Here");
         if (!chosen.has_value() || chosen->empty()) return;
         pickedDest = *chosen;
     }
@@ -703,7 +704,7 @@ void ExplorerWindow::extractArchives(const std::vector<std::filesystem::path>& a
     const std::string title = (st->archives.size() == 1) ? "Extracting Archive" : "Extracting Archives";
     const std::string initStatus = "Extracting " + utf8FromPath(st->archives[0].filename()) + "...";
 
-    startProgressTask(
+    win_.modals.startProgressTask(
             ModalTone::Positive,
             title,
             initStatus,
@@ -792,11 +793,11 @@ void ExplorerWindow::extractArchives(const std::vector<std::filesystem::path>& a
                 return upd;
             },
             [this, st](const bool cancelled) {
-                windowHost.focusSlot(activeSlot);
-                if (thumbnailMode) {
-                    refreshCurrentFolder();
+                win_.windowHost.focusSlot(win_.activeSlot);
+                if (win_.thumbnailMode) {
+                    win_.nav.refreshCurrentFolder();
                 } else {
-                    folderIndex.refresh(std::nullopt);
+                    win_.folderIndex.refresh(std::nullopt);
                 }
                 const size_t okCount = st->succeeded.load(std::memory_order_relaxed);
                 const size_t failCount = st->failed.load(std::memory_order_relaxed);
@@ -808,27 +809,27 @@ void ExplorerWindow::extractArchives(const std::vector<std::filesystem::path>& a
                     destDir = st->lastDestDir;
                 }
                 if (cancelled) {
-                    showToast("Extraction Cancelled",
+                    win_.modals.showToast("Extraction Cancelled",
                             okCount > 0 ? (std::to_string(okCount) + " completed before cancel") : std::string{},
                             ModalTone::Warning, 2600);
                 } else if (failCount > 0) {
-                    showToast("Extraction Failed", err, ModalTone::Danger, 3800);
+                    win_.modals.showToast("Extraction Failed", err, ModalTone::Danger, 3800);
                 } else if (okCount == 1) {
                     const std::string destName = utf8FromPath(
                             destDir.filename().empty() ? destDir : destDir.filename());
-                    showToast("Archive Extracted", "Extracted to " + destName, ModalTone::Positive, 2600);
+                    win_.modals.showToast("Archive Extracted", "Extracted to " + destName, ModalTone::Positive, 2600);
                 } else {
-                    showToast("Archives Extracted",
+                    win_.modals.showToast("Archives Extracted",
                             std::to_string(okCount) + " archives extracted", ModalTone::Positive, 2600);
                 }
             });
 }
 
-void ExplorerWindow::compressPathsToZip(const std::vector<std::filesystem::path>& sources) {
-    if (transferInProgress || modalActive || sources.empty()) return;
+void BatchOpsController::compressPathsToZip(const std::vector<std::filesystem::path>& sources) {
+    if (win_.modals.isTransferInProgress() || win_.modals.isActive() || sources.empty()) return;
 
     std::filesystem::path destDir = sources[0].parent_path();
-    if (destDir.empty()) destDir = activeFolderPath();
+    if (destDir.empty()) destDir = win_.activeFolderPath();
     if (destDir.empty()) return;
 
     std::string baseName;
@@ -858,7 +859,7 @@ void ExplorerWindow::compressPathsToZip(const std::vector<std::filesystem::path>
     st->sources = sources;
     st->destZip = destZip;
 
-    startProgressTask(
+    win_.modals.startProgressTask(
             ModalTone::Custom,
             "Creating Zip Archive",
             "Preparing " + utf8FromPath(destZip.filename()) + "...",
@@ -910,33 +911,33 @@ void ExplorerWindow::compressPathsToZip(const std::vector<std::filesystem::path>
                 return upd;
             },
             [this, st](const bool cancelled) {
-                windowHost.focusSlot(activeSlot);
+                win_.windowHost.focusSlot(win_.activeSlot);
                 const bool ok = st->ok.load(std::memory_order_relaxed);
-                if (ok && thumbnailMode) {
-                    folderIndex.refresh(std::nullopt);
-                    folderWatcher.clearPending();
-                    syncThumbFilesFromFolderIndex(st->destZip, thumbSelected);
-                    ensureSelectedThumbVisible(active().viewportWidth, active().viewportHeight);
-                    thumbQueueDirty = true;
-                    thumbGridDirty = true;
-                    starDirty = true;
-                    uiDirty = true;
-                    needsRender = true;
+                if (ok && win_.thumbnailMode) {
+                    win_.folderIndex.refresh(std::nullopt);
+                    win_.folderWatcher.clearPending();
+                    win_.filters.syncThumbFilesFromFolderIndex(st->destZip, win_.thumbSelected);
+                    win_.thumbGrid.ensureSelectedVisible(win_.active().viewportWidth, win_.active().viewportHeight);
+                    win_.thumbQueueDirty = true;
+                    win_.thumbGridDirty = true;
+                    win_.starDirty = true;
+                    win_.uiDirty = true;
+                    win_.needsRender = true;
                 } else if (ok) {
-                    folderIndex.refresh(std::nullopt);
+                    win_.folderIndex.refresh(std::nullopt);
                 }
 
                 if (cancelled) {
-                    showToast("Zip Cancelled", {}, ModalTone::Warning, 2400);
+                    win_.modals.showToast("Zip Cancelled", {}, ModalTone::Warning, 2400);
                 } else if (!ok) {
                     std::string err;
                     {
                         const std::lock_guard<std::mutex> lock(st->mu);
                         err = st->error;
                     }
-                    showToast("Zip Failed", err.empty() ? "Could not create archive." : err, ModalTone::Danger, 3600);
+                    win_.modals.showToast("Zip Failed", err.empty() ? "Could not create archive." : err, ModalTone::Danger, 3600);
                 } else {
-                    showToast("Zip Created", utf8FromPath(st->destZip.filename()), ModalTone::Positive, 2600);
+                    win_.modals.showToast("Zip Created", utf8FromPath(st->destZip.filename()), ModalTone::Positive, 2600);
                 }
             });
 }

@@ -10,12 +10,12 @@
 #include <vector>
 
 void ImageViewMode::onTick(ExplorerWindow& app) {
-    app.advanceAnimationIfDue();
-    app.advanceSlideshowIfDue();
+    app.imageView.advanceAnimationIfDue();
+    app.imageView.advanceSlideshowIfDue();
 }
 
 void ImageViewMode::onExternalFolderChange(ExplorerWindow& app) {
-    if (app.transferInProgress) return;
+    if (app.modals.isTransferInProgress()) return;
     const std::filesystem::path watchedDir = app.activeFolderPath();
     if (watchedDir.empty()) return;
 
@@ -26,14 +26,14 @@ void ImageViewMode::onExternalFolderChange(ExplorerWindow& app) {
     const std::vector<std::filesystem::path> latestDirs = app.folderIndex.allDirectories();
     const std::vector<std::filesystem::path> latest = app.folderIndex.allFiles();
     const std::vector<std::filesystem::path> latestOther = app.folderIndex.allOtherFiles();
-    app.reloadFavoritesIfChanged();
+    app.favorites.reloadIfChanged();
     log("External folder change in " + utf8FromPath(watchedDir)
             + " (images=" + std::to_string(latest.size())
             + ", dirs=" + std::to_string(latestDirs.size())
             + ", other=" + std::to_string(latestOther.size()) + ")");
 
     if (latest.empty()) {
-        app.showEmptyFolderMessage();
+        app.imageView.showEmptyFolderMessage();
         return;
     }
 
@@ -44,7 +44,7 @@ void ImageViewMode::onExternalFolderChange(ExplorerWindow& app) {
         app.prefetcher.invalidateAll();
         const file_utils::FileStamp latestStamp = file_utils::readFileStamp(app.currentFilePath);
         if (app.currentFileStamp.valid && latestStamp.valid && latestStamp != app.currentFileStamp) {
-            app.loadImage(app.currentFilePath, /*resizeWindow=*/false, /*updateFolderIndex=*/false);
+            app.imageView.loadImage(app.currentFilePath, /*resizeWindow=*/false, /*updateFolderIndex=*/false);
             return;
         }
         app.prefetcher.requestNeighbors();
@@ -56,12 +56,12 @@ void ImageViewMode::onExternalFolderChange(ExplorerWindow& app) {
     size_t idx = app.folderIndex.currentIndex();
     for (size_t attempt = 0; attempt < latest.size(); attempt++) {
         const std::optional<std::filesystem::path> nextPath = app.folderIndex.selectIndex(idx % latest.size());
-        if (nextPath.has_value() && app.loadImage(*nextPath, !app.fullscreen, false)) {
+        if (nextPath.has_value() && app.imageView.loadImage(*nextPath, !app.fullscreen, false)) {
             return;
         }
         idx++;
     }
-    app.showEmptyFolderMessage();
+    app.imageView.showEmptyFolderMessage();
 }
 
 void ImageViewMode::onDisplayChanged(ExplorerWindow& app) {
@@ -77,8 +77,8 @@ void ImageViewMode::onDisplayChanged(ExplorerWindow& app) {
                 monitor.width, monitor.height + WINDOW_ROWS_BELOW_MONITOR};
         const std::optional<PixelRect> targetClip = app.blackBackground
                 ? std::nullopt
-                : std::optional<PixelRect>(app.fittedImageRectInMonitor());
-        app.swapToStandby(monRect, targetClip);
+                : std::optional<PixelRect>(app.imageView.fittedRectInMonitor());
+        app.renderer.swapToStandby(monRect, targetClip);
     } else {
         app.needsRender = true;
     }
@@ -87,25 +87,25 @@ void ImageViewMode::onDisplayChanged(ExplorerWindow& app) {
 void ImageViewMode::onDeleteAction(ExplorerWindow& app) {
     const std::filesystem::path target = activeContextPath(app);
     if (target.empty()) return;
-    app.confirmAndDelete({target}, [&app, target](const DeleteResult& result) {
+    app.fileOps.confirmAndDelete({target}, [&app, target](const DeleteResult& result) {
         if (std::find(result.deleted.begin(), result.deleted.end(), target) == result.deleted.end()) return;
         if (app.thumbnailMode) return;
 
         const size_t remainingImgs = app.folderIndex.imageCount();
         if (remainingImgs == 0) {
-            app.showEmptyFolderMessage();
+            app.imageView.showEmptyFolderMessage();
             return;
         }
 
         size_t idx = app.folderIndex.currentIndex();
         for (size_t attempt = 0; attempt < remainingImgs; attempt++) {
             const std::optional<std::filesystem::path> nextPath = app.folderIndex.selectIndex(idx % remainingImgs);
-            if (nextPath.has_value() && app.loadImage(*nextPath, !app.fullscreen, false)) {
+            if (nextPath.has_value() && app.imageView.loadImage(*nextPath, !app.fullscreen, false)) {
                 return;
             }
             idx++;
         }
-        app.showEmptyFolderMessage();
+        app.imageView.showEmptyFolderMessage();
     });
 }
 
@@ -115,48 +115,48 @@ void ImageViewMode::onScroll(ExplorerWindow& app, double, const double yoffset) 
         double cy = 0.0;
         glfwGetCursorPos(app.activeWindow(), &cx, &cy);
         const double stepFactor = std::pow(1.15, yoffset);
-        app.enqueueCommand(WindowCommand::zoomAt(stepFactor, cx, cy));
+        app.commands.enqueue(WindowCommand::zoomAt(stepFactor, cx, cy));
     }
 }
 
 void ImageViewMode::onKey(ExplorerWindow& app, const int key, int, const int action, const int mods) {
-    if (app.handleSharedViewKey(key, action, mods)) return;
+    if (app.commands.handleSharedViewKey(key, action, mods)) return;
     const bool noMods = (mods & (GLFW_MOD_CONTROL | GLFW_MOD_ALT | GLFW_MOD_SUPER)) == 0;
     const bool ctrlOnly = (mods & GLFW_MOD_CONTROL) != 0 && (mods & (GLFW_MOD_ALT | GLFW_MOD_SUPER)) == 0;
 
     if (action == GLFW_PRESS) {
         if (key == GLFW_KEY_K && noMods) {
-            app.enqueueCommand(WindowCommandKind::ToggleAnimPause);
+            app.commands.enqueue(WindowCommandKind::ToggleAnimPause);
             return;
         }
         if (key == GLFW_KEY_R && noMods) {
-            app.enqueueCommand(WindowCommand::withDelta(
+            app.commands.enqueue(WindowCommand::withDelta(
                     WindowCommandKind::RotateImage, ((mods & GLFW_MOD_SHIFT) != 0) ? -1 : 1));
             return;
         }
         if (key == GLFW_KEY_H && noMods) {
-            app.enqueueCommand(WindowCommandKind::FlipH);
+            app.commands.enqueue(WindowCommandKind::FlipH);
             return;
         }
         if (key == GLFW_KEY_V && noMods) {
-            app.enqueueCommand(WindowCommandKind::FlipV);
+            app.commands.enqueue(WindowCommandKind::FlipV);
             return;
         }
         if ((key == GLFW_KEY_0 || key == GLFW_KEY_KP_0) && (noMods || ctrlOnly)) {
-            app.enqueueCommand(WindowCommandKind::ResetZoom);
+            app.commands.enqueue(WindowCommandKind::ResetZoom);
             return;
         }
         if (key == GLFW_KEY_ESCAPE) {
-            if (app.openDropdown != ExplorerDropdownKind::None) {
-                app.closeDropdown();
+            if (app.modals.openDropdown() != ExplorerDropdownKind::None) {
+                app.modals.closeDropdown();
             } else if (app.tabDragging) {
-                app.cancelTabDrag();
+                app.nav.cancelTabDrag();
             } else if (app.windowHost.isMetadataWindowOpen()) {
                 app.closeMetadataWindow();
             } else if (app.slideshow.isActive()) {
-                app.stopSlideshow(true);
+                app.imageView.stopSlideshow(true);
             } else if (app.launchedIntoExplorer) {
-                app.enqueueCommand(WindowCommandKind::ToggleThumbnailMode);
+                app.commands.enqueue(WindowCommandKind::ToggleThumbnailMode);
             } else {
                 app.closeRequested = true;
             }
@@ -167,32 +167,32 @@ void ImageViewMode::onKey(ExplorerWindow& app, const int key, int, const int act
     if (action == GLFW_PRESS || action == GLFW_REPEAT) {
         if (noMods) {
             if (key == GLFW_KEY_PERIOD) {
-                app.enqueueCommand(WindowCommand::withDelta(WindowCommandKind::StepAnimFrame, 1));
+                app.commands.enqueue(WindowCommand::withDelta(WindowCommandKind::StepAnimFrame, 1));
                 return;
             }
             if (key == GLFW_KEY_COMMA) {
-                app.enqueueCommand(WindowCommand::withDelta(WindowCommandKind::StepAnimFrame, -1));
+                app.commands.enqueue(WindowCommand::withDelta(WindowCommandKind::StepAnimFrame, -1));
                 return;
             }
         }
         if (key == GLFW_KEY_EQUAL || key == GLFW_KEY_KP_ADD) {
-            app.enqueueCommand(WindowCommand::zoomAt(
+            app.commands.enqueue(WindowCommand::zoomAt(
                     1.2,
                     static_cast<double>(app.active().viewportWidth) * 0.5,
                     static_cast<double>(app.active().viewportHeight) * 0.5));
             return;
         }
         if (key == GLFW_KEY_MINUS || key == GLFW_KEY_KP_SUBTRACT) {
-            app.enqueueCommand(WindowCommand::zoomAt(
+            app.commands.enqueue(WindowCommand::zoomAt(
                     1.0 / 1.2,
                     static_cast<double>(app.active().viewportWidth) * 0.5,
                     static_cast<double>(app.active().viewportHeight) * 0.5));
             return;
         }
         if (key == GLFW_KEY_RIGHT) {
-            app.enqueueCommand(WindowCommand::withDelta(WindowCommandKind::StepImage, 1));
+            app.commands.enqueue(WindowCommand::withDelta(WindowCommandKind::StepImage, 1));
         } else if (key == GLFW_KEY_LEFT) {
-            app.enqueueCommand(WindowCommand::withDelta(WindowCommandKind::StepImage, -1));
+            app.commands.enqueue(WindowCommand::withDelta(WindowCommandKind::StepImage, -1));
         }
     }
 }

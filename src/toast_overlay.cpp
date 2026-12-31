@@ -324,7 +324,7 @@ bool ToastOverlay::tick(const bool modalBlocking) {
 }
 
 bool ToastOverlay::isVisible(const ExplorerWindow& app) const {
-    return isActive() && !app.modalActive;
+    return isActive() && !app.modals.isActive();
 }
 
 bool ToastOverlay::onMouseButton(
@@ -332,7 +332,7 @@ bool ToastOverlay::onMouseButton(
     if (!isVisible(app) || !layout_.card.valid()) return false;
     if (button == GLFW_MOUSE_BUTTON_LEFT && action == GLFW_PRESS &&
         layout_.card.contains(static_cast<float>(cx), static_cast<float>(cy))) {
-        app.dismissToast();
+        app.modals.dismissToast();
         return true;
     }
     return false;

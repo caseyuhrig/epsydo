@@ -63,13 +63,14 @@ All user data lives under `~/.epsydo/`:
 
 ## Source Layout
 
-- `src/main.cpp`, `src/shared_runtime.{hpp,cpp}`, `src/explorer_window.{hpp,cpp}` — application lifecycle, shared Vulkan runtime, multi-window management
-- `src/explorer_grid.cpp`, `src/explorer_ui.{hpp,cpp}`, `src/explorer_theme.{hpp,cpp}` — Explorer grid/gallery layout, tabs, chrome, filtering
-- `src/explorer_image.cpp`, `src/image_io.{hpp,cpp}`, `src/image_prefetcher.{hpp,cpp}` — Image View, decoding, animation, neighbor pre-decoding
-- `src/explorer_input.cpp`, `src/modal_dialog.{hpp,cpp}`, `src/toast_overlay.{hpp,cpp}` — input handling, modals, notifications
+- `src/main.cpp`, `src/shared_runtime.{hpp,cpp}`, `src/explorer_window.{hpp,cpp}` — application lifecycle, shared Vulkan runtime, multi-window coordinator
+- `src/window_renderer.{hpp,cpp}`, `src/explorer_ui.{hpp,cpp}`, `src/explorer_theme.{hpp,cpp}` — Filament rendering, Explorer chrome, system theming
+- `src/thumb_grid_controller.{hpp,cpp}`, `src/navigation_controller.{hpp,cpp}`, `src/filter_controller.{hpp,cpp}` — thumbnail grid/gallery, tabs/nav tree, search & filtering
+- `src/image_view_controller.{hpp,cpp}`, `src/favorites_controller.{hpp,cpp}`, `src/image_io.{hpp,cpp}`, `src/image_prefetcher.{hpp,cpp}` — Image View, favorites sync, decoding, animation, neighbor pre-decoding
+- `src/command_router.{hpp,cpp}`, `src/explorer_input.cpp`, `src/modal_controller.{hpp,cpp}`, `src/modal_dialog.{hpp,cpp}`, `src/toast_overlay.{hpp,cpp}` — input callbacks, command/context-menu routing, modals, notifications
 - `src/thumb_cache.{hpp,cpp}`, `src/thumb_generator.{hpp,cpp}` — multi-lane thumbnail workers and providers
 - `src/media_decode.{hpp,cpp}`, `src/audio_waveform.{hpp,cpp}` — static FFmpeg decoding and FFT waveform rendering
-- `src/explorer_batch.cpp`, `src/delete_plan.{hpp,cpp}`, `src/item_selection.{hpp,cpp}`, `src/similar_images.{hpp,cpp}` — selection, delete planning, duplicate/similarity tools
+- `src/file_ops_controller.{hpp,cpp}`, `src/batch_ops_controller.{hpp,cpp}`, `src/delete_plan.{hpp,cpp}`, `src/item_selection.{hpp,cpp}`, `src/similar_images.{hpp,cpp}` — file ops, selection, delete planning, duplicate/similarity/archive tools
 - `src/folder_index.{hpp,cpp}`, `src/folder_watcher.{hpp,cpp}`, `src/favorites.{hpp,cpp}`, `src/settings.{hpp,cpp}`, `src/metadata.{hpp,cpp}` — indexing, persistence, metadata parsing
 - `src/platform.hpp`, `src/platform/win32_*.cpp` — OS abstraction boundary and Win32 implementation
 - `materials/*.mat` — Filament shader materials (`image`, `thumb_grid`, `star`, `hud`, `ui`)

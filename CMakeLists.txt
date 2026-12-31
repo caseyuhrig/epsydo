@@ -169,34 +169,30 @@ endif()
 add_executable(epsydo
     src/main.cpp
     src/shared_runtime.cpp
-    src/explorer_batch.cpp
-    src/explorer_commands.cpp
-    src/explorer_context_actions.cpp
     src/explorer_context_menu.cpp
-    src/explorer_file_ops.cpp
-    src/explorer_filter.cpp
-    src/explorer_grid.cpp
-    src/explorer_image.cpp
     src/explorer_input.cpp
-    src/explorer_modals.cpp
-    src/explorer_renderer.cpp
-    src/explorer_tabs.cpp
     src/explorer_theme.cpp
     src/explorer_ui.cpp
     src/explorer_window.cpp
     src/animation_player.cpp
     src/audio_waveform.cpp
+    src/batch_ops_controller.cpp
+    src/command_router.cpp
     src/compressed_file.cpp
     src/context_menu_overlay.cpp
     src/delete_plan.cpp
     src/favorites.cpp
+    src/favorites_controller.cpp
+    src/file_ops_controller.cpp
     src/file_utils.cpp
+    src/filter_controller.cpp
     src/folder_index.cpp
     src/folder_watcher.cpp
     src/hover_preview_player.cpp
     src/hud_overlay.cpp
     src/image_io.cpp
     src/image_prefetcher.cpp
+    src/image_view_controller.cpp
     src/install.cpp
     src/item_selection.cpp
     src/libarchive_file.cpp
@@ -210,13 +206,16 @@ add_executable(epsydo
     src/media_art/wikipedia_media_art_provider.cpp
     src/media_decode.cpp
     src/metadata.cpp
+    src/modal_controller.cpp
     src/modal_dialog.cpp
     src/modal_overlay.cpp
+    src/navigation_controller.cpp
     src/settings.cpp
     src/similar_images.cpp
     src/slideshow_controller.cpp
     src/thumb_cache.cpp
     src/thumb_generator.cpp
+    src/thumb_grid_controller.cpp
     src/toast_overlay.cpp
     src/ui_font.cpp
     src/ui_menu.cpp
@@ -225,6 +224,7 @@ add_executable(epsydo
     src/view_mode/empty_folder_view_mode.cpp
     src/view_mode/explorer_view_mode.cpp
     src/view_mode/image_view_mode.cpp
+    src/window_renderer.cpp
     src/zip_file.cpp
     ${EPSYDO_PLATFORM_SOURCES}
     ${MATERIAL_INCLUDES}
