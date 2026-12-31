@@ -202,6 +202,8 @@ struct ExplorerWindow : public IUiWindowHost {
     std::vector<NavTreeItem> navRoots;
     ExplorerRegions explorerRegions;
     ExplorerUiState explorerState;
+    std::unique_ptr<LayoutManager> layoutManager =
+            std::make_unique<ExplorerLayout>(explorerRegions, explorerState);
     std::vector<ExplorerTileCaption> currentVisibleCaptions;
     std::vector<ExplorerTileTvOverlay> currentVisibleTvOverlays;
     std::vector<UiRect> currentSelectedTiles;
@@ -340,6 +342,25 @@ struct ExplorerWindow : public IUiWindowHost {
 
     float currentDpiScale() const {
         return windowHost.windowDpiScale(activeSlot);
+    }
+
+    void setLayoutManager(std::unique_ptr<LayoutManager> lm) {
+        layoutManager = std::move(lm);
+        if (layoutManager != nullptr) layoutManager->invalidate();
+    }
+
+    LayoutManager* getLayoutManager() const {
+        return layoutManager.get();
+    }
+
+    void performLayout(const int fbWidth, const int fbHeight) {
+        if (layoutManager == nullptr) return;
+        LayoutContext ctx;
+        ctx.bounds = {0.0f, 0.0f, static_cast<float>(fbWidth), static_cast<float>(fbHeight)};
+        ctx.dpiScale = currentDpiScale();
+        ctx.theme = &explorerTheme;
+        ctx.font = &uiFontForWindow();
+        layoutManager->layout(ctx);
     }
 
     UiFontAtlas& uiFontForWindow() {

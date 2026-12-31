@@ -152,7 +152,6 @@ const std::string& NavigationController::cachedThumbFilenameUtf8(const size_t id
 
 void NavigationController::prepareExplorerStateAndRegions(const int fbWidth, const int fbHeight) {
     win_.renderer.ensureUiResourcesInitialized();
-    const float dpi = win_.currentDpiScale();
     const std::filesystem::path curDir = win_.activeFolderPath();
     syncActiveTabState(curDir);
 
@@ -304,7 +303,7 @@ void NavigationController::prepareExplorerStateAndRegions(const int fbWidth, con
     win_.explorerState.statusLeftText = std::move(leftStatus);
     win_.explorerState.statusRightText = std::to_string(win_.thumbLayout.cellSize) + "px";
 
-    win_.explorerRegions = computeExplorerRegions(fbWidth, fbHeight, dpi, win_.explorerTheme, win_.explorerState, win_.uiFontForWindow());
+    win_.performLayout(fbWidth, fbHeight);
     const ThumbGridMetrics gm = win_.thumbGrid.computeMetrics(fbWidth, fbHeight);
     win_.explorerState.gridMaxScrollY = gm.maxScrollY;
     win_.explorerState.gridViewportH = static_cast<double>(gm.gridH);

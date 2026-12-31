@@ -104,15 +104,64 @@ std::vector<UiDropdownItem> buildDropdownItems(const ExplorerUiState& state) {
 
 }  // namespace
 
-ExplorerRegions computeExplorerRegions(
-        const int fbWidth, const int fbHeight, const float dpiScale,
-        const Theme& theme,
-        const ExplorerUiState& state,
-        UiFontAtlas& font) {
-    ExplorerRegions r;
+void ExplorerRegions::clear() {
+    fbWidth = 0;
+    fbHeight = 0;
+    dpiScale = 1.0f;
+    borderPx = 1;
+
+    titleBar = {};
+    addressBar = {};
+    commandBar = {};
+    navPane = {};
+    navSplitter = {};
+    gridRect = {};
+    statusBar = {};
+
+    tabRects.clear();
+    tabCloseRects.clear();
+    newTabRect = {};
+    btnMinimize = {};
+    btnMaximize = {};
+    btnClose = {};
+
+    btnBack = {};
+    btnForward = {};
+    btnUp = {};
+    btnRefresh = {};
+    addressPill = {};
+    breadcrumbRects.clear();
+    searchPill = {};
+    searchClearRect = {};
+
+    commandToolbar.buttons.clear();
+    commandToolbar.separatorsX.clear();
+    dropdown.rect = {};
+    dropdown.items.clear();
+    dropdown.colorSwatchRects.clear();
+
+    navRowHeight = 28.0f;
+    navMaxScrollY = 0.0f;
+    navScrollbar.clear();
+    gridScrollbar.clear();
+
+    statusThumbMinus = {};
+    statusThumbPlus = {};
+}
+
+void ExplorerLayout::computeExplicit(const LayoutContext& ctx) {
+    ExplorerRegions& r = regions_;
+    const ExplorerUiState& state = state_;
+    r.clear();
+    if (ctx.theme == nullptr || ctx.font == nullptr) return;
+    const Theme& theme = *ctx.theme;
+    UiFontAtlas& font = *ctx.font;
+
+    const int fbWidth = static_cast<int>(std::lround(ctx.bounds.width()));
+    const int fbHeight = static_cast<int>(std::lround(ctx.bounds.height()));
     r.fbWidth = fbWidth;
     r.fbHeight = fbHeight;
-    r.dpiScale = std::clamp(dpiScale, 1.0f, 3.0f);
+    r.dpiScale = std::clamp(ctx.dpiScale, 1.0f, 3.0f);
     r.borderPx = state.maximized ? 0 : std::max(1, static_cast<int>(std::lround(theme.borderThicknessDip * r.dpiScale)));
 
     const float b = static_cast<float>(r.borderPx);
@@ -122,7 +171,7 @@ ExplorerRegions computeExplorerRegions(
     if (!state.chromeVisible) {
         r.gridRect = {b, b, std::max(b, fw - b), std::max(b, fh - b)};
         updateExplorerGridScrollbar(r, state);
-        return r;
+        return;
     }
 
     const float titleH = dip(38.0f, r.dpiScale);
@@ -233,8 +282,6 @@ ExplorerRegions computeExplorerRegions(
     const UiStatusBarLayout sbLayout = computeUiStatusBarLayout(r.statusBar, r.dpiScale);
     r.statusThumbMinus = sbLayout.minusBtn;
     r.statusThumbPlus = sbLayout.plusBtn;
-
-    return r;
 }
 
 void updateExplorerGridScrollbar(ExplorerRegions& r, const ExplorerUiState& state) {

@@ -2,6 +2,7 @@
 
 #include "explorer/tile_overlays.hpp"
 #include "platform/platform.hpp"
+#include "ui/layout_manager.hpp"
 #include "ui/theme.hpp"
 #include "ui/ui_breadcrumb_bar.hpp"
 #include "ui/ui_dropdown_menu.hpp"
@@ -184,6 +185,8 @@ struct ExplorerRegions {
 
     UiRect statusThumbMinus;
     UiRect statusThumbPlus;
+
+    void clear();
 };
 
 constexpr float EXPLORER_SEARCH_PAD_LEFT_DIP = UI_SEARCH_PAD_LEFT_DIP;
@@ -255,15 +258,23 @@ struct ExplorerUiState {
     float draggingTabOffsetX = 0.0f;
 };
 
-// Direct arithmetic region computation (no layout manager).
-ExplorerRegions computeExplorerRegions(
-        int fbWidth, int fbHeight, float dpiScale,
-        const Theme& theme,
-        const ExplorerUiState& state,
-        UiFontAtlas& font);
+// Explicit layout manager for an Explorer window (arranges title bar, address bar,
+// command bar, nav sidebar, thumbnail grid, status bar, and active dropdown).
+class ExplorerLayout final : public ExplicitLayout {
+public:
+    ExplorerLayout(ExplorerRegions& regions, const ExplorerUiState& state)
+            : regions_(regions), state_(state) {}
 
-// Updates only the grid scrollbar rects after thumbnail grid scroll metrics are known,
-// avoiding a full second computeExplorerRegions() pass.
+protected:
+    void computeExplicit(const LayoutContext& ctx) override;
+
+private:
+    ExplorerRegions& regions_;
+    const ExplorerUiState& state_;
+};
+
+// Updates only the grid scrollbar layout after thumbnail grid scroll metrics are known,
+// avoiding a full second ExplorerLayout pass.
 void updateExplorerGridScrollbar(ExplorerRegions& regions, const ExplorerUiState& state);
 
 // Hit-tests client pixel coordinates against computed Explorer regions.
