@@ -22,7 +22,7 @@ This document covers the internal architecture, rendering pipeline, media/thumbn
 - **Notifications & Modals:** Themed Vulkan modals (Rename, Delete with link-target detection, New Folder, confirmation prompts), a 5-tone toast overlay (Info, Positive, Warning, Danger, Custom) with distinct chimes, and a toggleable HUD status pill.
 - **System Integration:** Automatic light/dark system theme tracking, live folder watching, resizable OS shell navigation tree (Quick Access, drives, lazy-loaded folders), and built-in `install`/`uninstall` commands managing `~/.epsydo/bin`, user `PATH`, file associations, and shell context-menu entries.
 
-See [UI.md](UI.md) for the planned unified Vulkan UI toolkit refactor (`src/ui/`).
+See [ui.md](ui.md) for the planned unified Vulkan UI toolkit refactor (`src/ui/`).
 
 ---
 

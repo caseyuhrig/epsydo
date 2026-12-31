@@ -27,6 +27,11 @@ enum class ModalDefaultButton {
     Cancel,
 };
 
+enum class ModalConfirmStyle {
+    Neutral,  // Default neutral button surface for non-destructive actions
+    Tone,     // Explicit tone-colored button (e.g., red reserved for destructive data operations)
+};
+
 struct ModalDialogConfig {
     ModalTone tone = ModalTone::Positive;
     std::string title;
@@ -34,6 +39,7 @@ struct ModalDialogConfig {
     std::string confirmLabel = "OK";
     std::string cancelLabel = "Cancel";
     ModalDefaultButton defaultButton = ModalDefaultButton::Confirm;
+    ModalConfirmStyle confirmStyle = ModalConfirmStyle::Neutral;
     bool hasInput = false;
     bool isProgress = false;
     std::string initialInput;

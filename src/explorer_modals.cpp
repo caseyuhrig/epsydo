@@ -105,7 +105,8 @@ void ExplorerWindow::openConfirmModal(
         const std::string& confirmLabel,
         const std::string& cancelLabel,
         std::function<void(bool accepted)> onComplete,
-        const ModalDefaultButton defaultButton) {
+        const ModalDefaultButton defaultButton,
+        const ModalConfirmStyle confirmStyle) {
     ModalDialogConfig cfg;
     cfg.tone = tone;
     cfg.title = title;
@@ -113,6 +114,7 @@ void ExplorerWindow::openConfirmModal(
     cfg.confirmLabel = confirmLabel;
     cfg.cancelLabel = cancelLabel;
     cfg.defaultButton = defaultButton;
+    cfg.confirmStyle = confirmStyle;
     cfg.hasInput = false;
     openModalDialog(std::move(cfg), nullptr,
             [cb = std::move(onComplete)](const bool accepted, std::string, bool) {
@@ -133,13 +135,13 @@ void ExplorerWindow::promptRemoveMissingPinnedNavLink(const platform::NavNode& n
     } else {
         message += ".";
     }
-    message += "\n\nDo you want to delete this pinned link?";
+    message += "\n\nDo you want to remove this pinned link?";
 
     openConfirmModal(
             ModalTone::Danger,
-            "Delete Broken Link?",
+            "Remove Broken Link?",
             message,
-            "Delete",
+            "Remove",
             "Cancel",
             [this, node, displayName](const bool accepted) {
                 if (!accepted) return;
@@ -148,7 +150,7 @@ void ExplorerWindow::promptRemoveMissingPinnedNavLink(const platform::NavNode& n
                     if (shared != nullptr) {
                         shared->removePinnedNavNode(node);
                     }
-                    showToast("Link Deleted",
+                    showToast("Link Removed",
                             "Removed \"" + displayName + "\" from Quick Access.",
                             ModalTone::Positive, 2400);
                 } else {
@@ -157,7 +159,7 @@ void ExplorerWindow::promptRemoveMissingPinnedNavLink(const platform::NavNode& n
                             : err;
                     openConfirmModal(
                             ModalTone::Danger,
-                            "Could Not Delete Link",
+                            "Could Not Remove Link",
                             detail,
                             "OK",
                             "");

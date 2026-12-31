@@ -489,7 +489,9 @@ void ExplorerWindow::checkForDuplicates() {
                                                     }
                                                     showDeleteResult(result, "Duplicates Removed", "", "duplicate", "duplicates");
                                                 });
-                                    });
+                                    },
+                                    ModalDefaultButton::Confirm,
+                                    ModalConfirmStyle::Tone);
                         });
             });
 }

@@ -23,6 +23,7 @@ This project aims to replace Windows 11 File Explorer and eventually evolve into
 - Follow the established class model and inheritance hierarchy of existing widgets.
 - Reuse existing controls, styles, and shared functionality wherever possible.
 - Maintain a consistent appearance and behavior, following the project's current design language.
+- Follow the UX and dialog guidelines in `docs/design/` (e.g., `docs/design/dialogs.md`).
 - Consider accessibility, responsiveness, and usability.
 
 ## Development Principles

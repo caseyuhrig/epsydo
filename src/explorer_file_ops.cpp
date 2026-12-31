@@ -46,6 +46,7 @@ void ExplorerWindow::confirmAndDelete(
     const DeletePrompt prompt = describeDelete(*plan);
     ModalDialogConfig cfg;
     cfg.tone = ModalTone::Danger;
+    cfg.confirmStyle = ModalConfirmStyle::Tone;
     cfg.title = prompt.title;
     cfg.message = prompt.message;
     cfg.checkboxLabel = prompt.checkboxLabel;
@@ -256,7 +257,9 @@ void ExplorerWindow::deletePaths(
                                 op->result.keptNoRecycleBin = remaining.size();
                                 finishAll();
                             }
-                        });
+                        },
+                        ModalDefaultButton::Confirm,
+                        ModalConfirmStyle::Tone);
             });
 }
 

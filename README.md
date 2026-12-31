@@ -113,4 +113,4 @@ cmake --build --preset release
 
 ## Technical Documentation
 
-For rendering details, thumbnail/media pipelines, algorithms, dependencies, and source layout, see [ARCHITECTURE.md](ARCHITECTURE.md).
+For rendering details, thumbnail/media pipelines, algorithms, dependencies, and source layout, see [docs/architecture.md](docs/architecture.md) (and [docs/design/dialogs.md](docs/design/dialogs.md) / [docs/themes/fluent.md](docs/themes/fluent.md) for UI design and theme specs).
