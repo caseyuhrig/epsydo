@@ -63,7 +63,7 @@ All user data lives under `~/.epsydo/`:
 
 ## Source Layout
 
-- `src/main.cpp`, `src/shared_runtime.{h,cpp}`, `src/explorer_window.h` — application lifecycle, shared Vulkan runtime, multi-window management
+- `src/main.cpp`, `src/shared_runtime.{h,cpp}`, `src/explorer_window.{h,cpp}` — application lifecycle, shared Vulkan runtime, multi-window management
 - `src/explorer_grid.cpp`, `src/explorer_ui.{h,cpp}`, `src/explorer_theme.{h,cpp}` — Explorer grid/gallery layout, tabs, chrome, filtering
 - `src/explorer_image.cpp`, `src/image_io.{h,cpp}`, `src/image_prefetcher.{h,cpp}` — Image View, decoding, animation, neighbor pre-decoding
 - `src/explorer_input.cpp`, `src/modal_dialog.{h,cpp}`, `src/toast_overlay.{h,cpp}` — input handling, modals, notifications

@@ -421,20 +421,25 @@ struct ExplorerWindow {
     }
 
     // -------------------------------------------------------------------------
-    // Polymorphic view mode dispatch (implemented in explorer_image.cpp / explorer_grid.cpp)
+    // Window core: view-mode dispatch, active path/title, theme & lifecycle (src/explorer_window.cpp)
     // -------------------------------------------------------------------------
     IViewMode& activeViewMode();
     const IViewMode& activeViewMode() const;
-
-    // -------------------------------------------------------------------------
-    // Lifecycle, rendering & image view (src/explorer_image.cpp)
-    // -------------------------------------------------------------------------
     std::filesystem::path activeContextPath() const;
     std::filesystem::path activeContextFilePath() const;
+    std::filesystem::path activeFolderPath() const;
+    std::string buildPinnedHudText();
+    void handleExternalFolderChange();
+    void handleDisplayChanged();
+    void updateWindowTitle(const std::filesystem::path& filePath);
+    void refreshSystemTheme();
+    void destroy();
+
+    // -------------------------------------------------------------------------
+    // Rendering & Image View (src/explorer_renderer.cpp, src/explorer_image.cpp)
+    // -------------------------------------------------------------------------
     std::optional<size_t> activeThumbIndex() const;   // The item that Rename, Copy, etc. act on. None if nothing is selected.
     std::filesystem::path focusedThumbPath() const;   // Empty if the folder is empty.
-    std::filesystem::path activeFolderPath() const;
-    void updateWindowTitle(const std::filesystem::path& filePath);
     void resetImageTransform();
     bool selectFolderIndexByPath(const std::filesystem::path& path);
     void stopSlideshow(bool notify = false);
@@ -455,7 +460,6 @@ struct ExplorerWindow {
     void rotateImage(int deltaQuad);
     void flipImage(bool horizontal);
     void toggleHudPinned();
-    std::string buildPinnedHudText();
     void updateHudOverlay(int vpW, int vpH);
     void applyExplorerRoundedCorners();
     void applyBackgroundClearColors();
@@ -470,8 +474,6 @@ struct ExplorerWindow {
     bool loadImage(const std::filesystem::path& filePath, bool resizeWindow, bool updateFolderIndex);
     void navigateFavorite(int delta);
     void navigateFolder(int delta);
-    void handleExternalFolderChange();
-    void handleDisplayChanged();
     void toggleFavorite();
     void syncFavoritesToSiblingWindows();
     void pollExternalFavoritesChange(bool force = false);
@@ -481,10 +483,9 @@ struct ExplorerWindow {
     bool loadNextNonPendingImage(const std::unordered_set<std::string>& pendingKeys);
     void setViewSizeMode(ViewSizeMode targetMode);
     void cycleViewSizeMode();
-    void destroy();
 
     // -------------------------------------------------------------------------
-    // Explorer, thumbnails, tabs, filters, hover preview, modals & toasts (src/explorer_grid.cpp)
+    // Explorer grid, tabs, filters, modals & toasts (src/explorer_{grid,tabs,filter,modals}.cpp)
     // -------------------------------------------------------------------------
     void applyFolderSettings(const std::filesystem::path& dirPath);
     void updateFolderSettings(const std::function<void(AppSettings&)>& mutator) const;
@@ -620,7 +621,6 @@ struct ExplorerWindow {
     void closeContextMenu();
     void contextMenuUiBounds(int& outOffX, int& outOffY, int& outW, int& outH) const;
     void toggleExplorerMaximize();
-    void refreshSystemTheme();
     void refreshCurrentFolder();
     void navigateToParentFolder();
     void enterThumbnailMode();
@@ -635,7 +635,7 @@ struct ExplorerWindow {
     void openDirectoryInThumbnails(const std::filesystem::path& dirPath);
 
     // -------------------------------------------------------------------------
-    // Batch & file operations + metadata window (src/explorer_batch.cpp)
+    // File & batch operations + metadata window (src/explorer_{file_ops,batch,modals}.cpp)
     // -------------------------------------------------------------------------
     void renameCurrentFile();
     void deleteCurrentImage();
@@ -668,7 +668,7 @@ struct ExplorerWindow {
     void compressPathsToZip(const std::vector<std::filesystem::path>& sources);
 
     // -------------------------------------------------------------------------
-    // Input, commands, context menu & Explorer actions (src/explorer_input.cpp)
+    // Input, commands, context menu & Explorer actions (src/explorer_{input,commands,context_actions}.cpp)
     // -------------------------------------------------------------------------
     void enqueueCommand(WindowCommand cmd);
     void processPendingCommands();

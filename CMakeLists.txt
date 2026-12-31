@@ -183,6 +183,7 @@ add_executable(epsydo
     src/explorer_tabs.cpp
     src/explorer_theme.cpp
     src/explorer_ui.cpp
+    src/explorer_window.cpp
     src/animation_player.cpp
     src/audio_waveform.cpp
     src/compressed_file.cpp
@@ -224,7 +225,6 @@ add_executable(epsydo
     src/view_mode/empty_folder_view_mode.cpp
     src/view_mode/explorer_view_mode.cpp
     src/view_mode/image_view_mode.cpp
-    src/view_mode/view_mode.cpp
     src/zip_file.cpp
     ${EPSYDO_PLATFORM_SOURCES}
     ${MATERIAL_INCLUDES}

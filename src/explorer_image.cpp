@@ -29,54 +29,6 @@ using filament::math::mat4f;
 // Image View: loading, viewport transforms, zoom/pan, slideshow, HUD & favorites
 // =============================================================================
 
-std::filesystem::path ExplorerWindow::activeContextFilePath() const {
-    if (showingEmptyMessage) return {};
-    if (thumbnailMode) {
-        const std::optional<size_t> idx = activeThumbIndex();
-        return (idx.has_value() && !isThumbDirectory(*idx)) ? thumbFiles[*idx] : std::filesystem::path{};
-    }
-    return currentFilePath;
-}
-
-std::filesystem::path ExplorerWindow::activeFolderPath() const {
-    std::filesystem::path dir = folderIndex.directory();
-    if (dir.empty()) {
-        const std::filesystem::path target = activeContextFilePath();
-        if (!target.empty()) {
-            dir = resolveFullPathKeepLink(target).parent_path();
-        }
-    }
-    if (!dir.empty()) {
-        dir = stripTrailingSeparators(resolveFullPath(dir));
-    }
-    return dir;
-}
-
-void ExplorerWindow::updateWindowTitle(const std::filesystem::path& filePath) {
-    std::string title = "epsydo";
-    if (thumbnailMode) {
-        const std::filesystem::path folder = activeFolderPath();
-        const std::filesystem::path& titleTarget = !folder.empty() ? folder : filePath;
-        if (!titleTarget.empty()) {
-            const std::string name = folderDisplayName(titleTarget);
-            if (!name.empty()) title = name;
-        }
-    } else if (!filePath.empty()) {
-        const std::string filename = utf8FromPath(resolveFullPathKeepLink(filePath).filename());
-        if (!filename.empty()) title = filename;
-    }
-    currentTitle = std::move(title);
-    windowHost.setTitle(currentTitle);
-    if (thumbnailMode) {
-        windowHost.setWindowIconForPath(activeFolderPath(), /*isDirectory=*/true);
-    } else {
-        windowHost.setWindowIconForPath(filePath, /*isDirectory=*/false);
-    }
-    if (windowHost.isMetadataWindowOpen()) {
-        refreshMetadataWindow();
-    }
-}
-
 void ExplorerWindow::resetImageTransform() {
     zoomLevel = 1.0;
     panPxX = 0.0;
