@@ -6,9 +6,10 @@
 UiTabBarLayout computeUiTabBarLayout(
         const UiRect& titleBar,
         const float dpiScale,
-        const size_t tabCount) {
+        const IUiTabModel& model) {
     UiTabBarLayout l;
     if (!titleBar.valid()) return l;
+    const size_t tabCount = model.tabCount();
 
     // Window caption buttons (Min, Max, Close) at top-right of titleBar.
     const float capW = dip(46.0f, dpiScale);
@@ -75,44 +76,47 @@ void drawUiTabBar(
         const Theme& theme,
         const float dpiScale,
         const UiTabBarLayout& l,
-        const std::vector<UiTabItem>& tabs,
+        const IUiTabModel& model,
         const UiTabBarVisualState& state) {
     const float s = dpiScale;
     const float stroke1 = std::max(1.0f, std::round(1.1f * s));
     const float tabRad = dip(6.0f, s);
     const float iconSz = dip(16.0f, s);
+    const size_t count = model.tabCount();
 
     auto drawTab = [&](const size_t i, const float offsetX, const bool lifted) {
-        const UiTabItem& tab = tabs[i];
+        const bool isActive = model.tabActive(i);
+        const int iconLayer = model.tabIconLayer(i);
+        const std::string& title = model.tabTitle(i);
         const UiRect baseR = l.tabRects[i];
         const UiRect tr{baseR.x0 + offsetX, baseR.y0, baseR.x1 + offsetX, baseR.y1};
         const UiRect baseClose = l.tabCloseRects[i];
         const UiRect closeR{baseClose.x0 + offsetX, baseClose.y0, baseClose.x1 + offsetX, baseClose.y1};
         const bool tabHovered = (state.hoveredTabIndex == static_cast<int>(i)) ||
                                 (state.hoveredCloseTabIndex == static_cast<int>(i));
-        if (tab.active || lifted) {
+        if (isActive || lifted) {
             mb.rect(tr.x0, tr.y0, tr.x1, tr.y1 + tabRad, theme.activeTabBg, tabRad);
             if (lifted) {
                 mb.rect(tr.x0, tr.y0, tr.x1, tr.y1, theme.accent, tabRad, 1.0f);
             }
         } else if (tabHovered) {
             mb.rect(tr.x0, tr.y0, tr.x1, tr.y1 - dip(2.0f, s), theme.tabHoverBg, tabRad);
-        } else if (i + 1 < tabs.size() && !tabs[i + 1].active) {
+        } else if (i + 1 < count && !model.tabActive(i + 1)) {
             mb.rect(tr.x1, tr.y0 + dip(7.0f, s), tr.x1 + 1.0f, tr.y1 - dip(7.0f, s), theme.separator);
         }
 
         float textX = tr.x0 + dip(10.0f, s);
         const float cy = (tr.y0 + tr.y1) * 0.5f;
-        if (tab.iconLayer >= 0 && textX + iconSz <= tr.x1 - dip(4.0f, s)) {
-            mb.iconQuad(textX, cy - iconSz * 0.5f, textX + iconSz, cy + iconSz * 0.5f, tab.iconLayer);
+        if (iconLayer >= 0 && textX + iconSz <= tr.x1 - dip(4.0f, s)) {
+            mb.iconQuad(textX, cy - iconSz * 0.5f, textX + iconSz, cy + iconSz * 0.5f, iconLayer);
             textX += iconSz + dip(7.0f, s);
         }
         const float labelRight = closeR.valid() ? (closeR.x0 - dip(4.0f, s)) : (tr.x1 - dip(4.0f, s));
         const float maxLabelW = std::max(0.0f, labelRight - textX);
         if (maxLabelW > dip(4.0f, s)) {
-            const std::string label = font.truncateToWidth(tab.title, UiFontSize::Regular, maxLabelW);
+            const std::string label = font.truncateToWidth(title, UiFontSize::Regular, maxLabelW);
             mb.text(font, label, UiFontSize::Regular, textX, tr.y0, tr.height(), true,
-                    tab.active ? theme.textPrimary : theme.textSecondary, &tr);
+                    isActive ? theme.textPrimary : theme.textSecondary, &tr);
         }
 
         if (closeR.valid()) {
@@ -120,7 +124,7 @@ void drawUiTabBar(
             if (closeHover) {
                 mb.rect(closeR, theme.itemHover, dip(4.0f, s));
             }
-            if (tab.active || tabHovered || closeHover) {
+            if (isActive || tabHovered || closeHover) {
                 const float ccx = (closeR.x0 + closeR.x1) * 0.5f;
                 const float ccy = (closeR.y0 + closeR.y1) * 0.5f;
                 const ThemeColor col = closeHover ? theme.textPrimary : theme.iconMuted;
@@ -134,11 +138,11 @@ void drawUiTabBar(
     };
 
     const int dragIdx = state.draggingTabIndex;
-    for (size_t i = 0; i < tabs.size() && i < l.tabRects.size(); i++) {
+    for (size_t i = 0; i < count && i < l.tabRects.size(); i++) {
         if (static_cast<int>(i) == dragIdx) continue;
         drawTab(i, 0.0f, false);
     }
-    if (dragIdx >= 0 && static_cast<size_t>(dragIdx) < tabs.size() &&
+    if (dragIdx >= 0 && static_cast<size_t>(dragIdx) < count &&
         static_cast<size_t>(dragIdx) < l.tabRects.size()) {
         const UiRect& baseR = l.tabRects[static_cast<size_t>(dragIdx)];
         const float stripLeft = l.tabRects.front().x0;

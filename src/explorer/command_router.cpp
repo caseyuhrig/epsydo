@@ -304,8 +304,8 @@ void CommandRouter::handleExplorerAction(const ExplorerHitResult& hit, const boo
             enqueue(WindowCommandKind::RefreshFolder);
             break;
         case ExplorerActionId::BreadcrumbClick:
-            if (hit.index >= 0 && static_cast<size_t>(hit.index) < win_.explorerState.breadcrumbs.size()) {
-                const std::filesystem::path& target = win_.explorerState.breadcrumbs[static_cast<size_t>(hit.index)].targetPath;
+            if (hit.index >= 0 && static_cast<size_t>(hit.index) < win_.explorerState.breadcrumbs.segmentCount()) {
+                const std::filesystem::path& target = win_.explorerState.breadcrumbs.targetPath(static_cast<size_t>(hit.index));
                 if (middleClick) win_.nav.openNewTab(target);
                 else win_.nav.navigateDirectory(target, std::nullopt, true);
             }
@@ -370,10 +370,10 @@ void CommandRouter::handleExplorerAction(const ExplorerHitResult& hit, const boo
             }
             break;
         case ExplorerActionId::DropdownItem:
-            if (hit.index >= 0 && static_cast<size_t>(hit.index) < win_.explorerRegions.dropdownItems.size()) {
-                const auto& item = win_.explorerRegions.dropdownItems[static_cast<size_t>(hit.index)];
+            if (hit.index >= 0 && static_cast<size_t>(hit.index) < win_.explorerRegions.dropdown.items.size()) {
+                const auto& item = win_.explorerRegions.dropdown.items[static_cast<size_t>(hit.index)];
                 if (!item.isSeparator && item.enabled) {
-                    handleExplorerDropdownAction(item.menuAction);
+                    handleExplorerDropdownAction(static_cast<ExplorerMenuAction>(item.actionId));
                 }
             }
             break;
@@ -689,9 +689,9 @@ void CommandRouter::showContextMenu(const int screenX, const int screenY) {
             if (req.selectedPaths.empty()) return;
         } else if (uiHit.action == ExplorerActionId::BreadcrumbClick &&
                    uiHit.index >= 0 &&
-                   static_cast<size_t>(uiHit.index) < win_.explorerState.breadcrumbs.size()) {
+                   static_cast<size_t>(uiHit.index) < win_.explorerState.breadcrumbs.segmentCount()) {
             const std::filesystem::path& crumbPath =
-                    win_.explorerState.breadcrumbs[static_cast<size_t>(uiHit.index)].targetPath;
+                    win_.explorerState.breadcrumbs.targetPath(static_cast<size_t>(uiHit.index));
             std::error_code dirEc;
             if (!crumbPath.empty() && std::filesystem::is_directory(crumbPath, dirEc) && !dirEc) {
                 req.selectedPaths.push_back(crumbPath);

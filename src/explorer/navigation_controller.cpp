@@ -111,28 +111,6 @@ void NavigationController::flattenNavTree(
     }
 }
 
-std::vector<ExplorerBreadcrumb> NavigationController::buildBreadcrumbsForPath(const std::filesystem::path& dirPath) {
-    std::vector<ExplorerBreadcrumb> crumbs;
-    if (dirPath.empty()) return crumbs;
-    std::filesystem::path acc;
-    for (const std::filesystem::path& part : dirPath) {
-        const std::string s = utf8FromPath(part);
-        if (s.empty() || s == "\\" || s == "/") {
-            acc /= part;
-            continue;
-        }
-        acc /= part;
-        std::filesystem::path target = acc;
-        // Ensure Windows drive roots keep their trailing separator ("C:\") for directory validity.
-        if (s.size() == 2 && s[1] == ':') {
-            target = pathFromUtf8(s + "\\");
-            acc = target;
-        }
-        crumbs.push_back({s, target});
-    }
-    return crumbs;
-}
-
 std::string NavigationController::folderDisplayName(const std::filesystem::path& dirPath) {
     if (dirPath.empty()) return "Explorer";
     const std::filesystem::path clean = stripTrailingSeparators(dirPath);
@@ -231,27 +209,28 @@ void NavigationController::prepareExplorerStateAndRegions(const int fbWidth, con
     if (win_.cachedBreadcrumbDir.empty() || !pathsEqual(win_.cachedBreadcrumbDir, curDir)) {
         win_.cachedBreadcrumbDir = curDir;
         win_.explorerState.activeFolderName = folderDisplayName(curDir);
-        win_.explorerState.breadcrumbs = buildBreadcrumbsForPath(curDir);
+        win_.explorerState.breadcrumbs.setPath(curDir);
     }
 
     // Only rebuild tab views if count, active index, or any tab directory/icon changed.
-    bool tabsNeedRebuild = win_.explorerState.tabs.size() != win_.explorerTabs.size();
+    auto& tabViews = win_.explorerState.tabs.items;
+    bool tabsNeedRebuild = tabViews.size() != win_.explorerTabs.size();
     if (!tabsNeedRebuild) {
         for (size_t i = 0; i < win_.explorerTabs.size(); i++) {
             const int tabIconLayer = (win_.shared != nullptr)
                     ? win_.shared->getOrLoadFolderIconLayer(win_.explorerTabs[i].directory)
                     : -1;
-            if (win_.explorerState.tabs[i].active != (i == win_.activeTabIndex) ||
-                win_.explorerState.tabs[i].iconLayer != tabIconLayer ||
-                win_.explorerState.tabs[i].directory != win_.explorerTabs[i].directory) {
+            if (tabViews[i].active != (i == win_.activeTabIndex) ||
+                tabViews[i].iconLayer != tabIconLayer ||
+                tabViews[i].directory != win_.explorerTabs[i].directory) {
                 tabsNeedRebuild = true;
                 break;
             }
         }
     }
     if (tabsNeedRebuild) {
-        win_.explorerState.tabs.clear();
-        win_.explorerState.tabs.reserve(win_.explorerTabs.size());
+        tabViews.clear();
+        tabViews.reserve(win_.explorerTabs.size());
         for (size_t i = 0; i < win_.explorerTabs.size(); i++) {
             ExplorerTabView tv;
             tv.title = folderDisplayName(win_.explorerTabs[i].directory);
@@ -260,7 +239,7 @@ void NavigationController::prepareExplorerStateAndRegions(const int fbWidth, con
             tv.iconLayer = (win_.shared != nullptr)
                     ? win_.shared->getOrLoadFolderIconLayer(win_.explorerTabs[i].directory)
                     : -1;
-            win_.explorerState.tabs.push_back(std::move(tv));
+            tabViews.push_back(std::move(tv));
         }
     }
 

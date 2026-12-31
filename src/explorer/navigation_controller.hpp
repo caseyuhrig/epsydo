@@ -31,7 +31,6 @@ public:
             const std::vector<NavTreeItem>& items,
             const std::filesystem::path& activeDir,
             std::vector<ExplorerNavRow>& out);
-    static std::vector<ExplorerBreadcrumb> buildBreadcrumbsForPath(const std::filesystem::path& dirPath);
     static std::string folderDisplayName(const std::filesystem::path& dirPath);
     void syncActiveTabState(const std::filesystem::path& dir);
     const std::string& cachedThumbFilenameUtf8(size_t idx);

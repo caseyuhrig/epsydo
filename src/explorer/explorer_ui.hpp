@@ -1,14 +1,18 @@
 #pragma once
 
-#include "ui/theme.hpp"
+#include "explorer/tile_overlays.hpp"
 #include "platform/platform.hpp"
+#include "ui/theme.hpp"
 #include "ui/ui_breadcrumb_bar.hpp"
+#include "ui/ui_dropdown_menu.hpp"
 #include "ui/ui_font.hpp"
 #include "ui/ui_primitives.hpp"
 #include "ui/ui_search_box.hpp"
 #include "ui/ui_status_bar.hpp"
 #include "ui/ui_tab_bar.hpp"
+#include "ui/ui_toolbar.hpp"
 #include "ui/ui_tree_view.hpp"
+#include "ui/ui_window_frame.hpp"
 
 #include <cstdint>
 #include <filesystem>
@@ -22,34 +26,17 @@ struct ExplorerTabView {
     bool active = false;
 };
 
+class ExplorerTabModel final : public IUiTabModel {
+public:
+    std::vector<ExplorerTabView> items;
+
+    size_t tabCount() const override { return items.size(); }
+    const std::string& tabTitle(const size_t index) const override { return items[index].title; }
+    int tabIconLayer(const size_t index) const override { return items[index].iconLayer; }
+    bool tabActive(const size_t index) const override { return items[index].active; }
+};
+
 using ExplorerNavRow = UiTreeRow;
-
-struct ExplorerBreadcrumb {
-    std::string label;
-    std::filesystem::path targetPath;
-};
-
-struct ExplorerTileCaption {
-    float x0 = 0.0f;
-    float y0 = 0.0f;
-    float x1 = 0.0f;
-    float y1 = 0.0f;
-    std::string label;
-    bool bottomIsLight = false;
-};
-
-struct ExplorerTileTvOverlay {
-    float x0 = 0.0f;
-    float y0 = 0.0f;
-    float x1 = 0.0f;
-    float y1 = 0.0f;
-    std::string title;
-    std::string subtitleLong;
-    std::string subtitleShort;
-    bool hasCornerPoster = false;
-    bool isSelectedMulti = false;
-    bool isStarred = false;
-};
 
 enum class ExplorerDropdownKind {
     None,
@@ -187,32 +174,8 @@ struct ExplorerRegions {
     UiRect searchPill;
     UiRect searchClearRect;
 
-    struct CmdButton {
-        ExplorerActionId action = ExplorerActionId::None;
-        std::string label;
-        uint32_t fluentIcon = 0;
-        UiRect rect;
-        bool active = false;
-        bool enabled = true;
-        bool hasChevron = false;
-    };
-    std::vector<CmdButton> commandButtons;
-    std::vector<float> commandSeparatorsX;
-
-    struct DropdownItem {
-        ExplorerMenuAction menuAction = ExplorerMenuAction::None;
-        std::string label;
-        std::string shortcut;
-        UiRect rect;
-        bool isSeparator = false;
-        bool isColorRow = false;
-        bool checked = false;
-        bool radio = false;
-        bool enabled = true;
-    };
-    UiRect dropdownRect;
-    std::vector<DropdownItem> dropdownItems;
-    std::vector<UiRect> dropdownColorRects;
+    UiToolbarLayout commandToolbar;
+    UiDropdownLayout dropdown;
 
     float navRowHeight = 28.0f;
     float navMaxScrollY = 0.0f;
@@ -286,8 +249,8 @@ struct ExplorerUiState {
     std::string statusLeftText;
     std::string statusRightText;
 
-    std::vector<ExplorerTabView> tabs;
-    std::vector<ExplorerBreadcrumb> breadcrumbs;
+    ExplorerTabModel tabs;
+    UiFilePathBreadcrumbModel breadcrumbs;
     std::vector<ExplorerNavRow> navRows;
     std::vector<ExplorerTileCaption> visibleCaptions;
     std::vector<ExplorerTileTvOverlay> visibleTvOverlays;

@@ -4,19 +4,56 @@
 #include "ui/ui_font.hpp"
 #include "ui/ui_primitives.hpp"
 
+#include <cstddef>
+#include <filesystem>
 #include <string>
 #include <vector>
 
-// Generic clickable breadcrumb path bar control (with right-aligned overflow "..."
-// and chevron separators) usable in File Explorer, Settings, Archive viewers, etc.
-struct UiBreadcrumbSegment {
-    std::string label;
+// Data model interface for the generic clickable breadcrumb bar control.
+// Any hierarchy (file paths, archive paths, settings pages, etc.) can implement
+// IUiBreadcrumbModel without allocating temporary string vectors per frame.
+class IUiBreadcrumbModel {
+public:
+    virtual ~IUiBreadcrumbModel() = default;
+    virtual size_t segmentCount() const = 0;
+    virtual const std::string& segmentLabel(size_t index) const = 0;
+};
+
+// Simple string-list implementation of IUiBreadcrumbModel.
+class UiBreadcrumbListModel final : public IUiBreadcrumbModel {
+public:
+    std::vector<std::string> labels;
+
+    size_t segmentCount() const override { return labels.size(); }
+    const std::string& segmentLabel(const size_t index) const override { return labels[index]; }
+};
+
+// Reusable filesystem-path implementation of IUiBreadcrumbModel (usable in File Explorer,
+// file pickers, archive browsers, etc.).
+class UiFilePathBreadcrumbModel final : public IUiBreadcrumbModel {
+public:
+    struct Segment {
+        std::string label;
+        std::filesystem::path targetPath;
+    };
+
+    void setPath(const std::filesystem::path& dirPath);
+    void clear() { segments_.clear(); }
+    bool empty() const { return segments_.empty(); }
+
+    size_t segmentCount() const override { return segments_.size(); }
+    const std::string& segmentLabel(const size_t index) const override { return segments_[index].label; }
+    const std::filesystem::path& targetPath(const size_t index) const { return segments_[index].targetPath; }
+    const std::vector<Segment>& segments() const { return segments_; }
+
+private:
+    std::vector<Segment> segments_;
 };
 
 std::vector<UiRect> computeUiBreadcrumbRects(
         const UiRect& pillRect,
         float dpiScale,
-        const std::vector<std::string>& labels,
+        const IUiBreadcrumbModel& model,
         UiFontAtlas& font);
 
 int hitTestUiBreadcrumbs(
@@ -29,6 +66,6 @@ void drawUiBreadcrumbBar(
         const Theme& theme,
         float dpiScale,
         const UiRect& pillRect,
-        const std::vector<std::string>& labels,
+        const IUiBreadcrumbModel& model,
         const std::vector<UiRect>& segmentRects,
         int hoveredSegmentIndex);

@@ -216,8 +216,10 @@ add_executable(epsydo
     src/media/thumb_cache.cpp
     src/media/thumb_generator.cpp
     src/explorer/thumb_grid_controller.cpp
+    src/explorer/tile_overlays.cpp
     src/ui/toast_overlay.cpp
     src/ui/ui_breadcrumb_bar.cpp
+    src/ui/ui_dropdown_menu.cpp
     src/ui/ui_font.cpp
     src/ui/ui_menu.cpp
     src/ui/ui_overlay_stack.cpp
@@ -225,7 +227,9 @@ add_executable(epsydo
     src/ui/ui_status_bar.cpp
     src/ui/ui_tab_bar.cpp
     src/ui/ui_text_input.cpp
+    src/ui/ui_toolbar.cpp
     src/ui/ui_tree_view.cpp
+    src/ui/ui_window_frame.cpp
     src/explorer/view_mode/empty_folder_view_mode.cpp
     src/explorer/view_mode/explorer_view_mode.cpp
     src/explorer/view_mode/image_view_mode.cpp

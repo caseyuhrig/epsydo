@@ -1,15 +1,38 @@
 #include "ui/ui_breadcrumb_bar.hpp"
+#include "core/file_utils.hpp"
 
 #include <algorithm>
 #include <cmath>
 
+void UiFilePathBreadcrumbModel::setPath(const std::filesystem::path& dirPath) {
+    segments_.clear();
+    if (dirPath.empty()) return;
+    std::filesystem::path acc;
+    for (const std::filesystem::path& part : dirPath) {
+        const std::string s = file_utils::utf8FromPath(part);
+        if (s.empty() || s == "\\" || s == "/") {
+            acc /= part;
+            continue;
+        }
+        acc /= part;
+        std::filesystem::path target = acc;
+        // Ensure Windows drive roots keep their trailing separator ("C:\") for directory validity.
+        if (s.size() == 2 && s[1] == ':') {
+            target = std::filesystem::path(s + "\\");
+            acc = target;
+        }
+        segments_.push_back({s, std::move(target)});
+    }
+}
+
 std::vector<UiRect> computeUiBreadcrumbRects(
         const UiRect& pillRect,
         const float dpiScale,
-        const std::vector<std::string>& labels,
+        const IUiBreadcrumbModel& model,
         UiFontAtlas& font) {
-    std::vector<UiRect> rects(labels.size());
-    if (labels.empty() || !pillRect.valid()) return rects;
+    const size_t count = model.segmentCount();
+    std::vector<UiRect> rects(count);
+    if (count == 0 || !pillRect.valid()) return rects;
 
     const float s = dpiScale;
     const float segPadX = dip(7.0f, s);
@@ -20,21 +43,21 @@ std::vector<UiRect> computeUiBreadcrumbRects(
     const float pillRightLimit = pillRect.x1 - rightPad;
     const float maxW = std::max(0.0f, pillRightLimit - (pillRect.x0 + leftPad));
 
-    std::vector<float> segWidths(labels.size(), 0.0f);
+    std::vector<float> segWidths(count, 0.0f);
     float totalAllW = 0.0f;
-    for (size_t i = 0; i < labels.size(); i++) {
-        segWidths[i] = font.measureText(labels[i], UiFontSize::Regular).width + segPadX * 2.0f;
+    for (size_t i = 0; i < count; i++) {
+        segWidths[i] = font.measureText(model.segmentLabel(i), UiFontSize::Regular).width + segPadX * 2.0f;
         totalAllW += segWidths[i] + (i > 0 ? chevW : 0.0f);
     }
 
     size_t firstVisible = 0;
     if (totalAllW > maxW) {
         const float fitBudget = std::max(0.0f, maxW - ellipsisW);
-        firstVisible = labels.size();
+        firstVisible = count;
         float usedW = 0.0f;
-        for (size_t i = labels.size(); i > 0; i--) {
-            const float needed = segWidths[i - 1] + (firstVisible < labels.size() ? chevW : 0.0f);
-            if (usedW + needed > fitBudget && firstVisible < labels.size()) {
+        for (size_t i = count; i > 0; i--) {
+            const float needed = segWidths[i - 1] + (firstVisible < count ? chevW : 0.0f);
+            if (usedW + needed > fitBudget && firstVisible < count) {
                 break;
             }
             usedW += needed;
@@ -46,7 +69,7 @@ std::vector<UiRect> computeUiBreadcrumbRects(
     if (firstVisible > 0) {
         bx += ellipsisW;
     }
-    for (size_t i = firstVisible; i < labels.size(); i++) {
+    for (size_t i = firstVisible; i < count; i++) {
         const float avail = pillRightLimit - bx;
         if (avail <= dip(8.0f, s)) break;
         const float w = std::min(segWidths[i], avail);
@@ -74,7 +97,7 @@ void drawUiBreadcrumbBar(
         const Theme& theme,
         const float dpiScale,
         const UiRect& pillRect,
-        const std::vector<std::string>& labels,
+        const IUiBreadcrumbModel& model,
         const std::vector<UiRect>& segmentRects,
         const int hoveredSegmentIndex) {
     if (!pillRect.valid()) return;
@@ -85,8 +108,9 @@ void drawUiBreadcrumbBar(
     mb.rect(pillRect, theme.addressPillBg, pillRad);
     mb.rect(pillRect, theme.addressPillBorder, pillRad, 1.0f);
 
+    const size_t count = model.segmentCount();
     bool drewLeadingEllipsis = false;
-    for (size_t i = 0; i < labels.size() && i < segmentRects.size(); i++) {
+    for (size_t i = 0; i < count && i < segmentRects.size(); i++) {
         const UiRect& seg = segmentRects[i];
         if (!seg.valid()) {
             if (i == 0 && !drewLeadingEllipsis) {
@@ -100,9 +124,9 @@ void drawUiBreadcrumbBar(
         if (hoveredSegmentIndex == static_cast<int>(i)) {
             mb.rect(seg, theme.itemHover, dip(4.0f, s));
         }
-        const bool isLast = (i + 1 == labels.size());
+        const bool isLast = (i + 1 == count);
         const std::string txt = font.truncateToWidth(
-                labels[i], UiFontSize::Regular, std::max(0.0f, seg.width() - dip(8.0f, s)));
+                model.segmentLabel(i), UiFontSize::Regular, std::max(0.0f, seg.width() - dip(8.0f, s)));
         mb.text(font, txt, UiFontSize::Regular,
                 seg.x0 + dip(6.0f, s), seg.y0, seg.height(), true,
                 isLast ? theme.textPrimary : theme.textSecondary, &seg);

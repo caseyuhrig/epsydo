@@ -76,10 +76,10 @@ The codebase is organized into clear, decoupled layers so reusable UI controls, 
   - `media_art.{hpp,cpp}`, `media_art_compositor.{hpp,cpp}`, `media_art/*`
 - `src/ui/` — generic, Explorer-independent Vulkan UI toolkit & controls (communicates with windows through `IUiWindowHost`):
   - Core & theming: `theme.{hpp,cpp}`, `ui_primitives.hpp`, `ui_font.{hpp,cpp}`, `ui_text_input.{hpp,cpp}`, `ui_window_host.hpp`, `filament_helpers.hpp`
-  - Reusable controls: `ui_tab_bar.{hpp,cpp}`, `ui_breadcrumb_bar.{hpp,cpp}`, `ui_search_box.{hpp,cpp}`, `ui_tree_view.{hpp,cpp}`, `ui_status_bar.{hpp,cpp}`, `ui_menu.{hpp,cpp}`, `modal_dialog.{hpp,cpp}`
+  - Reusable controls: `ui_tab_bar.{hpp,cpp}`, `ui_breadcrumb_bar.{hpp,cpp}`, `ui_search_box.{hpp,cpp}`, `ui_toolbar.{hpp,cpp}`, `ui_dropdown_menu.{hpp,cpp}`, `ui_tree_view.{hpp,cpp}`, `ui_status_bar.{hpp,cpp}`, `ui_window_frame.{hpp,cpp}`, `ui_menu.{hpp,cpp}`, `modal_dialog.{hpp,cpp}`
   - Overlays: `ui_overlay.hpp`, `ui_overlay_stack.{hpp,cpp}`, `toast_overlay.{hpp,cpp}`, `modal_overlay.{hpp,cpp}`, `context_menu_overlay.{hpp,cpp}`, `hud_overlay.{hpp,cpp}`
 - `src/explorer/` — File Explorer & Image Viewer application composition:
-  - Runtime & windowing: `app_types.hpp`, `shared_runtime.{hpp,cpp}`, `explorer_window.{hpp,cpp}`, `window_renderer.{hpp,cpp}`, `explorer_ui.{hpp,cpp}`, `explorer_input.cpp`, `explorer_context_menu.{hpp,cpp}`
+  - Runtime & windowing: `app_types.hpp`, `shared_runtime.{hpp,cpp}`, `explorer_window.{hpp,cpp}`, `window_renderer.{hpp,cpp}`, `explorer_ui.{hpp,cpp}`, `tile_overlays.{hpp,cpp}`, `explorer_input.cpp`, `explorer_context_menu.{hpp,cpp}`
   - Controllers: `navigation_controller.{hpp,cpp}`, `thumb_grid_controller.{hpp,cpp}`, `image_view_controller.{hpp,cpp}`, `filter_controller.{hpp,cpp}`, `favorites_controller.{hpp,cpp}`, `file_ops_controller.{hpp,cpp}`, `batch_ops_controller.{hpp,cpp}`, `command_router.{hpp,cpp}`, `modal_controller.{hpp,cpp}`, `hover_preview_player.{hpp,cpp}`
   - View modes: `view_mode/{view_mode.hpp,explorer_view_mode,image_view_mode,empty_folder_view_mode}.{hpp,cpp}`
 - `src/platform/` — OS abstraction boundary (`platform.hpp`) and platform implementations (`win32_*.{hpp,cpp}`)
