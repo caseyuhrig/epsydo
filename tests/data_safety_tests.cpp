@@ -6,21 +6,21 @@
 // The Recycle Bin is the real one: each run leaves a few tiny "epsydo-test-*" items in it.
 // Set EPSYDO_TEST_NO_BIN_DIR to a folder without a Recycle Bin (build.sh uses a WSL path) to test that case.
 
-#include "../src/compressed_file.hpp"
-#include "../src/delete_plan.hpp"
-#include "../src/explorer_context_menu.hpp"
-#include "../src/favorites.hpp"
-#include "../src/file_utils.hpp"
-#include "../src/folder_index.hpp"
-#include "../src/image_io.hpp"
-#include "../src/item_selection.hpp"
-#include "../src/media_art.hpp"
-#include "../src/media_decode.hpp"
-#include "../src/settings.hpp"
-#include "../src/similar_images.hpp"
+#include "../src/core/compressed_file.hpp"
+#include "../src/core/delete_plan.hpp"
+#include "../src/explorer/explorer_context_menu.hpp"
+#include "../src/core/favorites.hpp"
+#include "../src/core/file_utils.hpp"
+#include "../src/core/folder_index.hpp"
+#include "../src/media/image_io.hpp"
+#include "../src/core/item_selection.hpp"
+#include "../src/media/media_art.hpp"
+#include "../src/media/media_decode.hpp"
+#include "../src/core/settings.hpp"
+#include "../src/media/similar_images.hpp"
 
 // Included as source to reach the PATH functions, which are private to this file.
-#include "../src/install.cpp"
+#include "../src/core/install.cpp"
 
 // Lightweight stubs so epsydo_tests can link src/media_art.cpp without FFmpeg or ThumbGenerator.
 namespace {

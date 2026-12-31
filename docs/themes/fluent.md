@@ -2,11 +2,11 @@
 
 `epsydo`'s default visual theme tracks the host operating system's light/dark preference and accent color, calibrated to match Windows 11 File Explorer's Fluent 2 design language.
 
-Implementation: [`src/explorer_theme.hpp`](../../src/explorer_theme.hpp), [`src/explorer_theme.cpp`](../../src/explorer_theme.cpp), and tone palettes in [`src/ui_primitives.hpp`](../../src/ui_primitives.hpp).
+Implementation: [`src/ui/theme.hpp`](../../src/ui/theme.hpp), [`src/ui/theme.cpp`](../../src/ui/theme.cpp), and tone palettes in [`src/ui/ui_primitives.hpp`](../../src/ui/ui_primitives.hpp).
 
 ## Core Characteristics
 
-- **System-adaptive polarity:** Switches automatically between Dark and Light modes via `platform::querySystemThemeInfo()` (`ExplorerTheme::fromWindowsSystem()`).
+- **System-adaptive polarity:** Switches automatically between Dark and Light modes via `platform::querySystemThemeInfo()` (`Theme::fromSystem()`).
 - **Layered surfaces:**
   - Title bar uses a subtle Mica-Alt-style accent blend (`6%` in dark mode, `5%` in light mode).
   - Active tab, address bar pill, command bar, navigation pane, content grid, and status bar step cleanly across neutral grays.

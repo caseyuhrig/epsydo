@@ -1,6 +1,6 @@
-#include "../platform.hpp"
-#include "win32_internal.hpp"
-#include "win32_raii.hpp"
+#include "platform/platform.hpp"
+#include "platform/win32_internal.hpp"
+#include "platform/win32_raii.hpp"
 
 #include <windows.h>
 #include <commctrl.h>

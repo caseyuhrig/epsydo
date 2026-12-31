@@ -1,7 +1,7 @@
-#include "../platform.hpp"
-#include "../image_io.hpp"
-#include "win32_internal.hpp"
-#include "win32_raii.hpp"
+#include "platform/platform.hpp"
+#include "media/image_io.hpp"
+#include "platform/win32_internal.hpp"
+#include "platform/win32_raii.hpp"
 
 #include <windows.h>
 #include <roapi.h>

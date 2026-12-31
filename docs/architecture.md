@@ -29,12 +29,12 @@ See [ui.md](ui.md) for the planned unified Vulkan UI toolkit refactor (`src/ui/`
 ## Thumbnail & Media Pipeline
 
 - **Single-Draw-Call Thumbnail Grid:** Vulkan `SAMPLER_2D_ARRAY` texture holding 255 GPU slots (`512px` max dimension) with 4-level edge-padded sRGB mipmaps.
-- **Multi-Lane Worker Pool:** Separate fast and heavy-file worker lanes (`src/thumb_cache.cpp`, `src/thumb_generator.cpp`) keep quick image/cache loads responsive while large PDFs, videos, or uncached folders process in the background.
+- **Multi-Lane Worker Pool:** Separate fast and heavy-file worker lanes (`src/media/thumb_cache.cpp`, `src/media/thumb_generator.cpp`) keep quick image/cache loads responsive while large PDFs, videos, or uncached folders process in the background.
 - **Disk Cache:** Generated thumbnails are cached under `~/.epsydo/thumbs/`.
 - **Per-Type Generators:**
-  - **Images:** Direct decode with EXIF auto-orientation and sRGB resize (`src/image_io.cpp`).
-  - **Video:** In-process `libav*` frame extraction for thumbnails and silent 24 fps hover playback (`src/media_decode.cpp`) with zero child processes.
-  - **Audio:** 2-second FFT neon waveform thumbnails and 30 fps audio-synced hover playback supporting up to 16 discrete channels (`src/audio_waveform.cpp`).
+  - **Images:** Direct decode with EXIF auto-orientation and sRGB resize (`src/media/image_io.cpp`).
+  - **Video:** In-process `libav*` frame extraction for thumbnails and silent 24 fps hover playback (`src/media/media_decode.cpp`) with zero child processes.
+  - **Audio:** 2-second FFT neon waveform thumbnails and 30 fps audio-synced hover playback supporting up to 16 discrete channels (`src/media/audio_waveform.cpp`).
   - **PDF:** Native OS PDF page-1 rendering with fallback to shell thumbnails.
   - **Folders & Other Files:** Multi-item folder collage thumbnails and isolated system shell thumbnails/icons.
 
@@ -42,11 +42,11 @@ See [ui.md](ui.md) for the planned unified Vulkan UI toolkit refactor (`src/ui/`
 
 ## File Utilities & Metadata
 
-- **Visual Similarity Cleanup (`src/similar_images.cpp`):** Multi-threaded 128-bit perceptual dHash clustering for resized copies, format duplicates, and near-identical images. A copy is only marked redundant when it directly matches a kept image (no transitive chaining).
-- **Exact Duplicate Finder (`src/explorer_batch.cpp`):** Multi-core size-grouped SHA-256 checksum scan with batched Recycle Bin cleanup (keeping the oldest copy).
-- **Safe Deletion (`src/delete_plan.cpp`):** Link-aware delete planning (symlinks, junctions, `.lnk` shortcuts) that operates on links by default with an explicit option to also delete safe link targets, and prompts before permanent deletion when no Recycle Bin is available.
-- **Favorites & Batch Move (`src/favorites.cpp`):** Stored in `~/.epsydo/favorites.txt` with atomic writes and load-failure protection; batch move preserves insertion order and original file timestamps.
-- **Metadata Inspector (`src/metadata.cpp`):** Live-updating viewer parsing file details, PNG text/AI chunks (`tEXt`, `zTXt`, `iTXt`, `eXIf`), JPEG/WebP EXIF/GPS/XMP/`UserComment`, GIF comments, and BMP headers.
+- **Visual Similarity Cleanup (`src/media/similar_images.cpp`):** Multi-threaded 128-bit perceptual dHash clustering for resized copies, format duplicates, and near-identical images. A copy is only marked redundant when it directly matches a kept image (no transitive chaining).
+- **Exact Duplicate Finder (`src/explorer/batch_ops_controller.cpp`):** Multi-core size-grouped SHA-256 checksum scan with batched Recycle Bin cleanup (keeping the oldest copy).
+- **Safe Deletion (`src/core/delete_plan.cpp`):** Link-aware delete planning (symlinks, junctions, `.lnk` shortcuts) that operates on links by default with an explicit option to also delete safe link targets, and prompts before permanent deletion when no Recycle Bin is available.
+- **Favorites & Batch Move (`src/core/favorites.cpp`):** Stored in `~/.epsydo/favorites.txt` with atomic writes and load-failure protection; batch move preserves insertion order and original file timestamps.
+- **Metadata Inspector (`src/media/metadata.cpp`):** Live-updating viewer parsing file details, PNG text/AI chunks (`tEXt`, `zTXt`, `iTXt`, `eXIf`), JPEG/WebP EXIF/GPS/XMP/`UserComment`, GIF comments, and BMP headers.
 
 ---
 
@@ -63,16 +63,26 @@ All user data lives under `~/.epsydo/`:
 
 ## Source Layout
 
-- `src/main.cpp`, `src/shared_runtime.{hpp,cpp}`, `src/explorer_window.{hpp,cpp}` — application lifecycle, shared Vulkan runtime, multi-window coordinator
-- `src/window_renderer.{hpp,cpp}`, `src/explorer_ui.{hpp,cpp}`, `src/explorer_theme.{hpp,cpp}` — Filament rendering, Explorer chrome, system theming
-- `src/thumb_grid_controller.{hpp,cpp}`, `src/navigation_controller.{hpp,cpp}`, `src/filter_controller.{hpp,cpp}` — thumbnail grid/gallery, tabs/nav tree, search & filtering
-- `src/image_view_controller.{hpp,cpp}`, `src/favorites_controller.{hpp,cpp}`, `src/image_io.{hpp,cpp}`, `src/image_prefetcher.{hpp,cpp}` — Image View, favorites sync, decoding, animation, neighbor pre-decoding
-- `src/command_router.{hpp,cpp}`, `src/explorer_input.cpp`, `src/modal_controller.{hpp,cpp}`, `src/modal_dialog.{hpp,cpp}`, `src/toast_overlay.{hpp,cpp}` — input callbacks, command/context-menu routing, modals, notifications
-- `src/thumb_cache.{hpp,cpp}`, `src/thumb_generator.{hpp,cpp}` — multi-lane thumbnail workers and providers
-- `src/media_decode.{hpp,cpp}`, `src/audio_waveform.{hpp,cpp}` — static FFmpeg decoding and FFT waveform rendering
-- `src/file_ops_controller.{hpp,cpp}`, `src/batch_ops_controller.{hpp,cpp}`, `src/delete_plan.{hpp,cpp}`, `src/item_selection.{hpp,cpp}`, `src/similar_images.{hpp,cpp}` — file ops, selection, delete planning, duplicate/similarity/archive tools
-- `src/folder_index.{hpp,cpp}`, `src/folder_watcher.{hpp,cpp}`, `src/favorites.{hpp,cpp}`, `src/settings.{hpp,cpp}`, `src/metadata.{hpp,cpp}` — indexing, persistence, metadata parsing
-- `src/platform.hpp`, `src/platform/win32_*.cpp` — OS abstraction boundary and Win32 implementation
+The codebase is organized into clear, decoupled layers so reusable UI controls, core services, and media engines stay independent of the File Explorer application shell:
+
+- `src/main.cpp` — entry point and multi-window event loop
+- `src/core/` — platform-independent file/data services (no UI or GPU dependencies):
+  - `folder_index.{hpp,cpp}`, `folder_watcher.{hpp,cpp}`, `file_utils.{hpp,cpp}`, `item_selection.{hpp,cpp}`
+  - `delete_plan.{hpp,cpp}`, `favorites.{hpp,cpp}`, `settings.{hpp,cpp}`, `install.{hpp,cpp}`, `logging.{hpp,cpp}`, `progress_task.hpp`
+  - `compressed_file.{hpp,cpp}`, `zip_file.{hpp,cpp}`, `libarchive_file.{hpp,cpp}`
+- `src/media/` — decoding, thumbnails, art compositing, and playback:
+  - `image_io.{hpp,cpp}`, `image_prefetcher.{hpp,cpp}`, `animation_player.{hpp,cpp}`, `media_decode.{hpp,cpp}`, `audio_waveform.{hpp,cpp}`
+  - `thumb_cache.{hpp,cpp}`, `thumb_generator.{hpp,cpp}`, `metadata.{hpp,cpp}`, `similar_images.{hpp,cpp}`, `slideshow_controller.{hpp,cpp}`
+  - `media_art.{hpp,cpp}`, `media_art_compositor.{hpp,cpp}`, `media_art/*`
+- `src/ui/` — generic, Explorer-independent Vulkan UI toolkit & controls (communicates with windows through `IUiWindowHost`):
+  - Core & theming: `theme.{hpp,cpp}`, `ui_primitives.hpp`, `ui_font.{hpp,cpp}`, `ui_text_input.{hpp,cpp}`, `ui_window_host.hpp`, `filament_helpers.hpp`
+  - Reusable controls: `ui_tab_bar.{hpp,cpp}`, `ui_breadcrumb_bar.{hpp,cpp}`, `ui_search_box.{hpp,cpp}`, `ui_tree_view.{hpp,cpp}`, `ui_status_bar.{hpp,cpp}`, `ui_menu.{hpp,cpp}`, `modal_dialog.{hpp,cpp}`
+  - Overlays: `ui_overlay.hpp`, `ui_overlay_stack.{hpp,cpp}`, `toast_overlay.{hpp,cpp}`, `modal_overlay.{hpp,cpp}`, `context_menu_overlay.{hpp,cpp}`, `hud_overlay.{hpp,cpp}`
+- `src/explorer/` — File Explorer & Image Viewer application composition:
+  - Runtime & windowing: `app_types.hpp`, `shared_runtime.{hpp,cpp}`, `explorer_window.{hpp,cpp}`, `window_renderer.{hpp,cpp}`, `explorer_ui.{hpp,cpp}`, `explorer_input.cpp`, `explorer_context_menu.{hpp,cpp}`
+  - Controllers: `navigation_controller.{hpp,cpp}`, `thumb_grid_controller.{hpp,cpp}`, `image_view_controller.{hpp,cpp}`, `filter_controller.{hpp,cpp}`, `favorites_controller.{hpp,cpp}`, `file_ops_controller.{hpp,cpp}`, `batch_ops_controller.{hpp,cpp}`, `command_router.{hpp,cpp}`, `modal_controller.{hpp,cpp}`, `hover_preview_player.{hpp,cpp}`
+  - View modes: `view_mode/{view_mode.hpp,explorer_view_mode,image_view_mode,empty_folder_view_mode}.{hpp,cpp}`
+- `src/platform/` — OS abstraction boundary (`platform.hpp`) and platform implementations (`win32_*.{hpp,cpp}`)
 - `materials/*.mat` — Filament shader materials (`image`, `thumb_grid`, `star`, `hud`, `ui`)
 - `tests/data_safety_tests.cpp` — automated tests for selection, link-safe deletion, favorites/settings durability, PATH install, and similar-image grouping
 

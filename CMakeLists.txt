@@ -163,69 +163,74 @@ if(WIN32)
             "${CMAKE_CURRENT_SOURCE_DIR}/assets/epsydo.ico;${CMAKE_CURRENT_SOURCE_DIR}/assets/filetypes/png.ico;${CMAKE_CURRENT_SOURCE_DIR}/assets/filetypes/jpg.ico;${CMAKE_CURRENT_SOURCE_DIR}/assets/filetypes/webp.ico;${CMAKE_CURRENT_SOURCE_DIR}/assets/filetypes/gif.ico;${CMAKE_CURRENT_SOURCE_DIR}/assets/filetypes/bmp.ico;${CMAKE_CURRENT_SOURCE_DIR}/assets/filetypes/psd.ico;${CMAKE_CURRENT_SOURCE_DIR}/assets/filetypes/tga.ico;${CMAKE_CURRENT_SOURCE_DIR}/assets/filetypes/hdr.ico;${CMAKE_CURRENT_SOURCE_DIR}/assets/filetypes/pic.ico;${CMAKE_CURRENT_SOURCE_DIR}/assets/filetypes/pnm.ico"
     )
 else()
-    message(FATAL_ERROR "No platform backend implemented for this OS yet (add src/platform/<os>_*.cpp implementing src/platform.hpp).")
+    message(FATAL_ERROR "No platform backend implemented for this OS yet (add src/platform/<os>_*.cpp implementing src/platform/platform.hpp).")
 endif()
 
 add_executable(epsydo
     src/main.cpp
-    src/shared_runtime.cpp
-    src/explorer_context_menu.cpp
-    src/explorer_input.cpp
-    src/explorer_theme.cpp
-    src/explorer_ui.cpp
-    src/explorer_window.cpp
-    src/animation_player.cpp
-    src/audio_waveform.cpp
-    src/batch_ops_controller.cpp
-    src/command_router.cpp
-    src/compressed_file.cpp
-    src/context_menu_overlay.cpp
-    src/delete_plan.cpp
-    src/favorites.cpp
-    src/favorites_controller.cpp
-    src/file_ops_controller.cpp
-    src/file_utils.cpp
-    src/filter_controller.cpp
-    src/folder_index.cpp
-    src/folder_watcher.cpp
-    src/hover_preview_player.cpp
-    src/hud_overlay.cpp
-    src/image_io.cpp
-    src/image_prefetcher.cpp
-    src/image_view_controller.cpp
-    src/install.cpp
-    src/item_selection.cpp
-    src/libarchive_file.cpp
-    src/logging.cpp
-    src/media_art.cpp
-    src/media_art_compositor.cpp
-    src/media_art/itunes_media_art_provider.cpp
-    src/media_art/media_art_provider.cpp
-    src/media_art/tmdb_media_art_provider.cpp
-    src/media_art/tvmaze_media_art_provider.cpp
-    src/media_art/wikipedia_media_art_provider.cpp
-    src/media_decode.cpp
-    src/metadata.cpp
-    src/modal_controller.cpp
-    src/modal_dialog.cpp
-    src/modal_overlay.cpp
-    src/navigation_controller.cpp
-    src/settings.cpp
-    src/similar_images.cpp
-    src/slideshow_controller.cpp
-    src/thumb_cache.cpp
-    src/thumb_generator.cpp
-    src/thumb_grid_controller.cpp
-    src/toast_overlay.cpp
-    src/ui_font.cpp
-    src/ui_menu.cpp
-    src/ui_overlay_stack.cpp
-    src/ui_text_input.cpp
-    src/view_mode/empty_folder_view_mode.cpp
-    src/view_mode/explorer_view_mode.cpp
-    src/view_mode/image_view_mode.cpp
-    src/window_renderer.cpp
-    src/zip_file.cpp
+    src/explorer/shared_runtime.cpp
+    src/explorer/explorer_context_menu.cpp
+    src/explorer/explorer_input.cpp
+    src/ui/theme.cpp
+    src/explorer/explorer_ui.cpp
+    src/explorer/explorer_window.cpp
+    src/media/animation_player.cpp
+    src/media/audio_waveform.cpp
+    src/explorer/batch_ops_controller.cpp
+    src/explorer/command_router.cpp
+    src/core/compressed_file.cpp
+    src/ui/context_menu_overlay.cpp
+    src/core/delete_plan.cpp
+    src/core/favorites.cpp
+    src/explorer/favorites_controller.cpp
+    src/explorer/file_ops_controller.cpp
+    src/core/file_utils.cpp
+    src/explorer/filter_controller.cpp
+    src/core/folder_index.cpp
+    src/core/folder_watcher.cpp
+    src/explorer/hover_preview_player.cpp
+    src/ui/hud_overlay.cpp
+    src/media/image_io.cpp
+    src/media/image_prefetcher.cpp
+    src/explorer/image_view_controller.cpp
+    src/core/install.cpp
+    src/core/item_selection.cpp
+    src/core/libarchive_file.cpp
+    src/core/logging.cpp
+    src/media/media_art.cpp
+    src/media/media_art_compositor.cpp
+    src/media/media_art/itunes_media_art_provider.cpp
+    src/media/media_art/media_art_provider.cpp
+    src/media/media_art/tmdb_media_art_provider.cpp
+    src/media/media_art/tvmaze_media_art_provider.cpp
+    src/media/media_art/wikipedia_media_art_provider.cpp
+    src/media/media_decode.cpp
+    src/media/metadata.cpp
+    src/explorer/modal_controller.cpp
+    src/ui/modal_dialog.cpp
+    src/ui/modal_overlay.cpp
+    src/explorer/navigation_controller.cpp
+    src/core/settings.cpp
+    src/media/similar_images.cpp
+    src/media/slideshow_controller.cpp
+    src/media/thumb_cache.cpp
+    src/media/thumb_generator.cpp
+    src/explorer/thumb_grid_controller.cpp
+    src/ui/toast_overlay.cpp
+    src/ui/ui_breadcrumb_bar.cpp
+    src/ui/ui_font.cpp
+    src/ui/ui_menu.cpp
+    src/ui/ui_overlay_stack.cpp
+    src/ui/ui_search_box.cpp
+    src/ui/ui_status_bar.cpp
+    src/ui/ui_tab_bar.cpp
+    src/ui/ui_text_input.cpp
+    src/ui/ui_tree_view.cpp
+    src/explorer/view_mode/empty_folder_view_mode.cpp
+    src/explorer/view_mode/explorer_view_mode.cpp
+    src/explorer/view_mode/image_view_mode.cpp
+    src/explorer/window_renderer.cpp
+    src/core/zip_file.cpp
     ${EPSYDO_PLATFORM_SOURCES}
     ${MATERIAL_INCLUDES}
 )
@@ -287,29 +292,29 @@ if(WIN32)
 endif()
 
 # Data-safety tests. Not part of the normal build; run them with `./build.sh --test`.
-# tests/data_safety_tests.cpp includes src/install.cpp itself, so that file is not listed here.
+# tests/data_safety_tests.cpp includes src/core/install.cpp itself, so that file is not listed here.
 add_executable(epsydo_tests EXCLUDE_FROM_ALL
     tests/data_safety_tests.cpp
-    src/compressed_file.cpp
-    src/delete_plan.cpp
-    src/explorer_context_menu.cpp
-    src/favorites.cpp
-    src/file_utils.cpp
-    src/folder_index.cpp
-    src/image_io.cpp
-    src/item_selection.cpp
-    src/libarchive_file.cpp
-    src/logging.cpp
-    src/media_art.cpp
-    src/media_art_compositor.cpp
-    src/media_art/itunes_media_art_provider.cpp
-    src/media_art/media_art_provider.cpp
-    src/media_art/tmdb_media_art_provider.cpp
-    src/media_art/tvmaze_media_art_provider.cpp
-    src/media_art/wikipedia_media_art_provider.cpp
-    src/settings.cpp
-    src/similar_images.cpp
-    src/zip_file.cpp
+    src/core/compressed_file.cpp
+    src/core/delete_plan.cpp
+    src/explorer/explorer_context_menu.cpp
+    src/core/favorites.cpp
+    src/core/file_utils.cpp
+    src/core/folder_index.cpp
+    src/media/image_io.cpp
+    src/core/item_selection.cpp
+    src/core/libarchive_file.cpp
+    src/core/logging.cpp
+    src/media/media_art.cpp
+    src/media/media_art_compositor.cpp
+    src/media/media_art/itunes_media_art_provider.cpp
+    src/media/media_art/media_art_provider.cpp
+    src/media/media_art/tmdb_media_art_provider.cpp
+    src/media/media_art/tvmaze_media_art_provider.cpp
+    src/media/media_art/wikipedia_media_art_provider.cpp
+    src/core/settings.cpp
+    src/media/similar_images.cpp
+    src/core/zip_file.cpp
     src/platform/win32_crash.cpp
     src/platform/win32_file_ops.cpp
     src/platform/win32_http.cpp

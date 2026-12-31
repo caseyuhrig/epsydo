@@ -1,8 +1,8 @@
 #pragma once
 
-#include "../platform.hpp"
-#include "win32_internal.hpp"
-#include "win32_raii.hpp"
+#include "platform/platform.hpp"
+#include "platform/win32_internal.hpp"
+#include "platform/win32_raii.hpp"
 
 #include <atomic>
 #include <cstddef>

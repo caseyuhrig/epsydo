@@ -1,13 +1,13 @@
-#include "../platform.hpp"
-#include "../file_utils.hpp"
-#include "../image_io.hpp"
+#include "platform/platform.hpp"
+#include "core/file_utils.hpp"
+#include "media/image_io.hpp"
 
 #include <GLFW/glfw3.h>
 #define GLFW_EXPOSE_NATIVE_WIN32
 #include <GLFW/glfw3native.h>
 
-#include "win32_internal.hpp"
-#include "win32_raii.hpp"
+#include "platform/win32_internal.hpp"
+#include "platform/win32_raii.hpp"
 
 #include <windows.h>
 #include <dwmapi.h>

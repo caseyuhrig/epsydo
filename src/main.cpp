@@ -25,18 +25,18 @@
 //   Alt+Enter / F11                  Cycle view size (80% fit -> Fullscreen -> Actual size)
 //   Esc                              Quit (Image View) / return to Image View (Thumbnail View)
 
-#include "app_types.hpp"
-#include "explorer_theme.hpp"
-#include "explorer_ui.hpp"
-#include "filament_helpers.hpp"
-#include "folder_index.hpp"
-#include "image_io.hpp"
-#include "install.hpp"
-#include "logging.hpp"
-#include "platform.hpp"
-#include "settings.hpp"
-#include "shared_runtime.hpp"
-#include "explorer_window.hpp"
+#include "explorer/app_types.hpp"
+#include "ui/theme.hpp"
+#include "explorer/explorer_ui.hpp"
+#include "ui/filament_helpers.hpp"
+#include "core/folder_index.hpp"
+#include "media/image_io.hpp"
+#include "core/install.hpp"
+#include "core/logging.hpp"
+#include "platform/platform.hpp"
+#include "core/settings.hpp"
+#include "explorer/shared_runtime.hpp"
+#include "explorer/explorer_window.hpp"
 
 #include <filament/Camera.h>
 #include <filament/Engine.h>
@@ -376,7 +376,7 @@ std::unique_ptr<ExplorerWindow> createWindowApp(
     app.thumbCache.setOnlineMediaArt(app.onlineMediaArt);
     app.navPaneWidthDip = std::clamp(savedSettings.navPaneWidthDip, 140, 520);
     app.launchedIntoExplorer = launchedIntoExplorer;
-    app.explorerTheme = ExplorerTheme::fromWindowsSystem();
+    app.explorerTheme = Theme::fromSystem();
 
     platform::WindowHostCallbacks hostCallbacks;
     hostCallbacks.isMonitorBackdropActive = [&app]() { return app.useMonitorBackdropWindow(); };
