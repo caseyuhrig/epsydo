@@ -215,59 +215,41 @@ void onMouseButton(GLFWwindow* window, const int button, const int action, const
         app->navSplitterDragging = true;
         return;
     }
-    if (uiHit.action == ExplorerActionId::NavScrollbarUp && !middleClick) {
-        const float step = std::max(28.0f, app->explorerRegions.navRowHeight * 3.0f);
-        app->navScrollY = std::clamp(app->navScrollY - step, 0.0f, app->explorerRegions.navMaxScrollY);
-        app->uiDirty = true;
-        app->needsRender = true;
-        return;
-    }
-    if (uiHit.action == ExplorerActionId::NavScrollbarDown && !middleClick) {
-        const float step = std::max(28.0f, app->explorerRegions.navRowHeight * 3.0f);
-        app->navScrollY = std::clamp(app->navScrollY + step, 0.0f, app->explorerRegions.navMaxScrollY);
-        app->uiDirty = true;
-        app->needsRender = true;
-        return;
-    }
     if (uiHit.action == ExplorerActionId::NavScrollbar && !middleClick) {
-        app->navScrollbarDragging = true;
-        double jumpScrollY = 0.0;
-        if (app->explorerRegions.navScrollbar.beginDrag(
-                    static_cast<float>(cy), app->explorerRegions.navMaxScrollY,
-                    app->navScrollbarDragOffsetY, jumpScrollY)) {
-            app->navScrollY = static_cast<float>(jumpScrollY);
+        if (uiHit.scrollbarPart == UiScrollbarPart::Up || uiHit.scrollbarPart == UiScrollbarPart::Down) {
+            const float step = std::max(28.0f, app->explorerRegions.navRowHeight * 3.0f);
+            const float delta = (uiHit.scrollbarPart == UiScrollbarPart::Up) ? -step : step;
+            app->navScrollY = std::clamp(app->navScrollY + delta, 0.0f, app->explorerRegions.navMaxScrollY);
+        } else {
+            app->navScrollbarDragging = true;
+            double jumpScrollY = 0.0;
+            if (app->explorerRegions.navScrollbar.beginDrag(
+                        static_cast<float>(cy), app->explorerRegions.navMaxScrollY,
+                        app->navScrollbarDragOffsetY, jumpScrollY)) {
+                app->navScrollY = static_cast<float>(jumpScrollY);
+            }
         }
         app->uiDirty = true;
         app->needsRender = true;
         return;
     }
-    if (uiHit.action == ExplorerActionId::GridScrollbarUp && !middleClick) {
-        const double step = static_cast<double>(std::max(1, app->thumbLayout.cellSize + app->thumbLayout.thumbGap)) * 0.6;
-        app->thumbScrollY = std::clamp(app->thumbScrollY - step, 0.0, app->explorerState.gridMaxScrollY);
-        app->thumbQueueDirty = true;
-        app->thumbGridDirty = true;
-        app->uiDirty = true;
-        app->needsRender = true;
-        return;
-    }
-    if (uiHit.action == ExplorerActionId::GridScrollbarDown && !middleClick) {
-        const double step = static_cast<double>(std::max(1, app->thumbLayout.cellSize + app->thumbLayout.thumbGap)) * 0.6;
-        app->thumbScrollY = std::clamp(app->thumbScrollY + step, 0.0, app->explorerState.gridMaxScrollY);
-        app->thumbQueueDirty = true;
-        app->thumbGridDirty = true;
-        app->uiDirty = true;
-        app->needsRender = true;
-        return;
-    }
     if (uiHit.action == ExplorerActionId::GridScrollbar && !middleClick) {
-        app->gridScrollbarDragging = true;
-        double jumpScrollY = 0.0;
-        if (app->explorerRegions.gridScrollbar.beginDrag(
-                    static_cast<float>(cy), app->explorerState.gridMaxScrollY,
-                    app->gridScrollbarDragOffsetY, jumpScrollY)) {
-            app->thumbScrollY = jumpScrollY;
+        if (uiHit.scrollbarPart == UiScrollbarPart::Up || uiHit.scrollbarPart == UiScrollbarPart::Down) {
+            const double step = static_cast<double>(std::max(1, app->thumbLayout.cellSize + app->thumbLayout.thumbGap)) * 0.6;
+            const double delta = (uiHit.scrollbarPart == UiScrollbarPart::Up) ? -step : step;
+            app->thumbScrollY = std::clamp(app->thumbScrollY + delta, 0.0, app->explorerState.gridMaxScrollY);
             app->thumbQueueDirty = true;
             app->thumbGridDirty = true;
+        } else {
+            app->gridScrollbarDragging = true;
+            double jumpScrollY = 0.0;
+            if (app->explorerRegions.gridScrollbar.beginDrag(
+                        static_cast<float>(cy), app->explorerState.gridMaxScrollY,
+                        app->gridScrollbarDragOffsetY, jumpScrollY)) {
+                app->thumbScrollY = jumpScrollY;
+                app->thumbQueueDirty = true;
+                app->thumbGridDirty = true;
+            }
         }
         app->uiDirty = true;
         app->needsRender = true;
@@ -519,9 +501,7 @@ void onCursorPos(GLFWwindow* window, const double xpos, const double ypos) {
                 app->modals.setOpenDropdown(ExplorerDropdownKind::Tools);
             }
         }
-        if (hit.action != app->explorerState.hovered.action ||
-            hit.index != app->explorerState.hovered.index ||
-            hit.nodeId != app->explorerState.hovered.nodeId) {
+        if (hit != app->explorerState.hovered) {
             app->explorerState.hovered = hit;
             app->uiDirty = true;
             app->needsRender = true;

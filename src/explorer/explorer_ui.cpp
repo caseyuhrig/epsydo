@@ -5,31 +5,6 @@
 
 namespace {
 
-ExplorerActionId mapScrollbarHit(
-        const UiScrollbarPart part,
-        const ExplorerActionId upAction,
-        const ExplorerActionId downAction,
-        const ExplorerActionId trackAction) {
-    switch (part) {
-        case UiScrollbarPart::Up: return upAction;
-        case UiScrollbarPart::Down: return downAction;
-        case UiScrollbarPart::Track: return trackAction;
-        case UiScrollbarPart::None: return ExplorerActionId::None;
-    }
-    return ExplorerActionId::None;
-}
-
-UiScrollbarPart hoveredScrollbarPart(
-        const ExplorerActionId hoveredAction,
-        const ExplorerActionId upAction,
-        const ExplorerActionId downAction,
-        const ExplorerActionId trackAction) {
-    if (hoveredAction == upAction) return UiScrollbarPart::Up;
-    if (hoveredAction == downAction) return UiScrollbarPart::Down;
-    if (hoveredAction == trackAction) return UiScrollbarPart::Track;
-    return UiScrollbarPart::None;
-}
-
 std::vector<UiToolbarButtonSpec> buildCommandToolbarSpecs(const ExplorerUiState& state) {
     std::vector<UiToolbarButtonSpec> specs;
     auto addBtn = [&](const ExplorerActionId act, const std::string& label, const uint32_t icon,
@@ -271,13 +246,8 @@ ExplorerHitResult hitTestExplorerUi(
         const ExplorerUiState& state,
         const float px, const float py) {
     if (!state.chromeVisible) {
-        if (const ExplorerActionId sbAct = mapScrollbarHit(
-                    r.gridScrollbar.hitTest(px, py),
-                    ExplorerActionId::GridScrollbarUp,
-                    ExplorerActionId::GridScrollbarDown,
-                    ExplorerActionId::GridScrollbar);
-            sbAct != ExplorerActionId::None) {
-            return {sbAct, -1, 0};
+        if (const UiScrollbarPart part = r.gridScrollbar.hitTest(px, py); part != UiScrollbarPart::None) {
+            return {ExplorerActionId::GridScrollbar, -1, 0, part};
         }
         if (r.gridRect.contains(px, py)) {
             return {ExplorerActionId::GridArea, -1, 0};
@@ -348,21 +318,11 @@ ExplorerHitResult hitTestExplorerUi(
     if (r.navSplitter.valid() && r.navSplitter.contains(px, py)) {
         return {ExplorerActionId::NavSplitter, -1, 0};
     }
-    if (const ExplorerActionId sbAct = mapScrollbarHit(
-                r.navScrollbar.hitTest(px, py),
-                ExplorerActionId::NavScrollbarUp,
-                ExplorerActionId::NavScrollbarDown,
-                ExplorerActionId::NavScrollbar);
-        sbAct != ExplorerActionId::None) {
-        return {sbAct, -1, 0};
+    if (const UiScrollbarPart part = r.navScrollbar.hitTest(px, py); part != UiScrollbarPart::None) {
+        return {ExplorerActionId::NavScrollbar, -1, 0, part};
     }
-    if (const ExplorerActionId sbAct = mapScrollbarHit(
-                r.gridScrollbar.hitTest(px, py),
-                ExplorerActionId::GridScrollbarUp,
-                ExplorerActionId::GridScrollbarDown,
-                ExplorerActionId::GridScrollbar);
-        sbAct != ExplorerActionId::None) {
-        return {sbAct, -1, 0};
+    if (const UiScrollbarPart part = r.gridScrollbar.hitTest(px, py); part != UiScrollbarPart::None) {
+        return {ExplorerActionId::GridScrollbar, -1, 0, part};
     }
 
     // Navigation tree rows.
@@ -511,10 +471,8 @@ void buildExplorerUiMesh(
                     r.navPane, r.navRowHeight, state.navScrollY,
                     state.navRows, hoveredNavRow,
                     r.navScrollbar, state.navScrollbarDragging,
-                    hoveredScrollbarPart(state.hovered.action,
-                            ExplorerActionId::NavScrollbarUp,
-                            ExplorerActionId::NavScrollbarDown,
-                            ExplorerActionId::NavScrollbar));
+                    state.hovered.action == ExplorerActionId::NavScrollbar
+                            ? state.hovered.scrollbarPart : UiScrollbarPart::None);
         }
 
         // 6. Status bar.
@@ -529,10 +487,8 @@ void buildExplorerUiMesh(
 
     // 7. Grid scrollbar & thumbnail tile overlays (drawn in both Explorer and Minimal modes).
     r.gridScrollbar.draw(mb, font, theme, s, state.gridScrollbarDragging,
-            hoveredScrollbarPart(state.hovered.action,
-                    ExplorerActionId::GridScrollbarUp,
-                    ExplorerActionId::GridScrollbarDown,
-                    ExplorerActionId::GridScrollbar));
+            state.hovered.action == ExplorerActionId::GridScrollbar
+                    ? state.hovered.scrollbarPart : UiScrollbarPart::None);
 
     drawExplorerTileOverlays(
             mb, font, theme, s, r.gridRect, state.thumbCellSize,

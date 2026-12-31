@@ -127,11 +127,7 @@ enum class ExplorerActionId {
     DropdownDismiss,
     NavTreeToggleExpand,
     NavTreeActivate,
-    NavScrollbarUp,
-    NavScrollbarDown,
     NavScrollbar,
-    GridScrollbarUp,
-    GridScrollbarDown,
     GridScrollbar,
     NavSplitter,
     CaptionDrag,
@@ -142,6 +138,9 @@ struct ExplorerHitResult {
     ExplorerActionId action = ExplorerActionId::None;
     int index = -1;       // Tab index, breadcrumb index, or nav row index
     uint64_t nodeId = 0;  // For nav tree rows
+    UiScrollbarPart scrollbarPart = UiScrollbarPart::None;
+
+    bool operator==(const ExplorerHitResult&) const = default;
 };
 
 struct ExplorerRegions {
