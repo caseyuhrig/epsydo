@@ -1,10 +1,10 @@
-#include "explorer_window.h"
-#include "compressed_file.h"
-#include "delete_plan.h"
-#include "file_utils.h"
-#include "progress_task.h"
-#include "similar_images.h"
-#include "zip_file.h"
+#include "explorer_window.hpp"
+#include "compressed_file.hpp"
+#include "delete_plan.hpp"
+#include "file_utils.hpp"
+#include "progress_task.hpp"
+#include "similar_images.hpp"
+#include "zip_file.hpp"
 
 #include <algorithm>
 #include <atomic>

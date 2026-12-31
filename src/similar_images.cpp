@@ -1,4 +1,4 @@
-#include "similar_images.h"
+#include "similar_images.hpp"
 
 #include <algorithm>
 #include <numeric>

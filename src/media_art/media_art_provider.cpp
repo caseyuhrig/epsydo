@@ -1,12 +1,12 @@
-#include "media_art/media_art_provider.h"
+#include "media_art/media_art_provider.hpp"
 
-#include "file_utils.h"
-#include "media_art/itunes_media_art_provider.h"
-#include "media_art/tmdb_media_art_provider.h"
-#include "media_art/tvmaze_media_art_provider.h"
-#include "media_art/wikipedia_media_art_provider.h"
-#include "media_decode.h"
-#include "thumb_generator.h"
+#include "file_utils.hpp"
+#include "media_art/itunes_media_art_provider.hpp"
+#include "media_art/tmdb_media_art_provider.hpp"
+#include "media_art/tvmaze_media_art_provider.hpp"
+#include "media_art/wikipedia_media_art_provider.hpp"
+#include "media_decode.hpp"
+#include "thumb_generator.hpp"
 
 #include <algorithm>
 #include <array>

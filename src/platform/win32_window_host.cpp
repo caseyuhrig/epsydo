@@ -1,12 +1,12 @@
-#include "../platform.h"
+#include "../platform.hpp"
 
 #include <GLFW/glfw3.h>
 #define GLFW_EXPOSE_NATIVE_WIN32
 #include <GLFW/glfw3native.h>
 
-#include "win32_dialogs.h"
-#include "win32_internal.h"
-#include "win32_raii.h"
+#include "win32_dialogs.hpp"
+#include "win32_internal.hpp"
+#include "win32_raii.hpp"
 
 #include <windows.h>
 #include <dwmapi.h>

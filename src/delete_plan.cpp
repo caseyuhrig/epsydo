@@ -1,7 +1,7 @@
-#include "delete_plan.h"
+#include "delete_plan.hpp"
 
-#include "file_utils.h"
-#include "platform.h"
+#include "file_utils.hpp"
+#include "platform.hpp"
 
 #include <algorithm>
 #include <string_view>

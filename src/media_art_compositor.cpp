@@ -1,4 +1,4 @@
-#include "media_art_internal.h"
+#include "media_art_internal.hpp"
 
 #include <algorithm>
 #include <cmath>

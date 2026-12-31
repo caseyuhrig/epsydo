@@ -1,4 +1,4 @@
-#include "explorer_window.h"
+#include "explorer_window.hpp"
 
 #include <filament/Engine.h>
 #include <filament/MaterialInstance.h>

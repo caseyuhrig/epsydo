@@ -25,18 +25,18 @@
 //   Alt+Enter / F11                  Cycle view size (80% fit -> Fullscreen -> Actual size)
 //   Esc                              Quit (Image View) / return to Image View (Thumbnail View)
 
-#include "app_types.h"
-#include "explorer_theme.h"
-#include "explorer_ui.h"
-#include "filament_helpers.h"
-#include "folder_index.h"
-#include "image_io.h"
-#include "install.h"
-#include "logging.h"
-#include "platform.h"
-#include "settings.h"
-#include "shared_runtime.h"
-#include "explorer_window.h"
+#include "app_types.hpp"
+#include "explorer_theme.hpp"
+#include "explorer_ui.hpp"
+#include "filament_helpers.hpp"
+#include "folder_index.hpp"
+#include "image_io.hpp"
+#include "install.hpp"
+#include "logging.hpp"
+#include "platform.hpp"
+#include "settings.hpp"
+#include "shared_runtime.hpp"
+#include "explorer_window.hpp"
 
 #include <filament/Camera.h>
 #include <filament/Engine.h>

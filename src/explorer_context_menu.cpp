@@ -1,6 +1,6 @@
-#include "explorer_context_menu.h"
+#include "explorer_context_menu.hpp"
 
-#include "compressed_file.h"
+#include "compressed_file.hpp"
 
 #include <filesystem>
 #include <string>

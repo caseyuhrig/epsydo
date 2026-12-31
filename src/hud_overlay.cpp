@@ -1,5 +1,5 @@
-#include "hud_overlay.h"
-#include "platform.h"
+#include "hud_overlay.hpp"
+#include "platform.hpp"
 
 #include <filament/TextureSampler.h>
 

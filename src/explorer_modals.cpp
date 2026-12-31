@@ -1,6 +1,6 @@
-#include "explorer_window.h"
-#include "metadata.h"
-#include "progress_task.h"
+#include "explorer_window.hpp"
+#include "metadata.hpp"
+#include "progress_task.hpp"
 
 #include <algorithm>
 #include <chrono>

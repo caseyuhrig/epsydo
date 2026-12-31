@@ -1,9 +1,9 @@
-#include "shared_runtime.h"
+#include "shared_runtime.hpp"
 
-#include "filament_helpers.h"
-#include "image_io.h"
-#include "settings.h"
-#include "explorer_window.h"
+#include "filament_helpers.hpp"
+#include "image_io.hpp"
+#include "settings.hpp"
+#include "explorer_window.hpp"
 
 #include <filament/Engine.h>
 #include <filament/Material.h>

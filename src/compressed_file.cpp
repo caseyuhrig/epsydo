@@ -1,8 +1,8 @@
-#include "compressed_file.h"
+#include "compressed_file.hpp"
 
-#include "file_utils.h"
-#include "libarchive_file.h"
-#include "zip_file.h"
+#include "file_utils.hpp"
+#include "libarchive_file.hpp"
+#include "zip_file.hpp"
 
 #include <algorithm>
 #include <array>

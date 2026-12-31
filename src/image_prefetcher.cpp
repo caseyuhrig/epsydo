@@ -1,8 +1,8 @@
-#include "image_prefetcher.h"
+#include "image_prefetcher.hpp"
 
-#include "folder_index.h"
-#include "logging.h"
-#include "platform.h"
+#include "folder_index.hpp"
+#include "logging.hpp"
+#include "platform.hpp"
 
 #include <algorithm>
 #include <exception>

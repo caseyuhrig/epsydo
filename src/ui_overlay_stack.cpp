@@ -1,4 +1,4 @@
-#include "ui_overlay_stack.h"
+#include "ui_overlay_stack.hpp"
 
 bool UiOverlayStack::anyVisible(const ExplorerWindow& app) const {
     for (const UiOverlay* layer : layers()) {

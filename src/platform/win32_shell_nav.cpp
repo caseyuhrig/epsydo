@@ -1,7 +1,7 @@
-#include "../logging.h"
-#include "../platform.h"
-#include "win32_internal.h"
-#include "win32_raii.h"
+#include "../logging.hpp"
+#include "../platform.hpp"
+#include "win32_internal.hpp"
+#include "win32_raii.hpp"
 
 #include <windows.h>
 #include <propkey.h>

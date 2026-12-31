@@ -1,12 +1,12 @@
-#include "media_art.h"
-#include "media_art_internal.h"
-#include "media_art/media_art_provider.h"
+#include "media_art.hpp"
+#include "media_art_internal.hpp"
+#include "media_art/media_art_provider.hpp"
 
-#include "file_utils.h"
-#include "image_io.h"
-#include "logging.h"
-#include "media_decode.h"
-#include "platform.h"
+#include "file_utils.hpp"
+#include "image_io.hpp"
+#include "logging.hpp"
+#include "media_decode.hpp"
+#include "platform.hpp"
 
 #include <algorithm>
 #include <array>

@@ -1,5 +1,5 @@
-#include "toast_overlay.h"
-#include "explorer_window.h"
+#include "toast_overlay.hpp"
+#include "explorer_window.hpp"
 
 #include <GLFW/glfw3.h>
 

@@ -1,7 +1,7 @@
-#include "explorer_window.h"
-#include "view_mode/empty_folder_view_mode.h"
-#include "view_mode/explorer_view_mode.h"
-#include "view_mode/image_view_mode.h"
+#include "explorer_window.hpp"
+#include "view_mode/empty_folder_view_mode.hpp"
+#include "view_mode/explorer_view_mode.hpp"
+#include "view_mode/image_view_mode.hpp"
 
 #include <filament/Engine.h>
 #include <filament/Scene.h>

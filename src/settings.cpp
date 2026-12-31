@@ -1,8 +1,8 @@
-#include "settings.h"
+#include "settings.hpp"
 
-#include "file_utils.h"
-#include "logging.h"
-#include "platform.h"
+#include "file_utils.hpp"
+#include "logging.hpp"
+#include "platform.hpp"
 
 #include <algorithm>
 #include <cctype>

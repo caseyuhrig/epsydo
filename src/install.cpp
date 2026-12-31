@@ -1,12 +1,12 @@
-#include "install.h"
+#include "install.hpp"
 
-#include "file_utils.h"
-#include "image_io.h"
-#include "platform.h"
+#include "file_utils.hpp"
+#include "image_io.hpp"
+#include "platform.hpp"
 
 #ifdef _WIN32
 
-#include "platform/win32_raii.h"
+#include "platform/win32_raii.hpp"
 
 #include <windows.h>
 #include <shellapi.h>

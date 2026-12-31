@@ -6,18 +6,18 @@
 // The Recycle Bin is the real one: each run leaves a few tiny "epsydo-test-*" items in it.
 // Set EPSYDO_TEST_NO_BIN_DIR to a folder without a Recycle Bin (build.sh uses a WSL path) to test that case.
 
-#include "../src/compressed_file.h"
-#include "../src/delete_plan.h"
-#include "../src/explorer_context_menu.h"
-#include "../src/favorites.h"
-#include "../src/file_utils.h"
-#include "../src/folder_index.h"
-#include "../src/image_io.h"
-#include "../src/item_selection.h"
-#include "../src/media_art.h"
-#include "../src/media_decode.h"
-#include "../src/settings.h"
-#include "../src/similar_images.h"
+#include "../src/compressed_file.hpp"
+#include "../src/delete_plan.hpp"
+#include "../src/explorer_context_menu.hpp"
+#include "../src/favorites.hpp"
+#include "../src/file_utils.hpp"
+#include "../src/folder_index.hpp"
+#include "../src/image_io.hpp"
+#include "../src/item_selection.hpp"
+#include "../src/media_art.hpp"
+#include "../src/media_decode.hpp"
+#include "../src/settings.hpp"
+#include "../src/similar_images.hpp"
 
 // Included as source to reach the PATH functions, which are private to this file.
 #include "../src/install.cpp"

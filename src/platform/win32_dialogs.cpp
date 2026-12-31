@@ -1,4 +1,4 @@
-#include "win32_dialogs.h"
+#include "win32_dialogs.hpp"
 
 #include <windows.h>
 #include <commctrl.h>

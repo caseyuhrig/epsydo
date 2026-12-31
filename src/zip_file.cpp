@@ -1,7 +1,7 @@
-#include "zip_file.h"
+#include "zip_file.hpp"
 
-#include "file_utils.h"
-#include "platform.h"
+#include "file_utils.hpp"
+#include "platform.hpp"
 
 #include <zip.h>
 

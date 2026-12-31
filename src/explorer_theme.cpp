@@ -1,6 +1,6 @@
-#include "explorer_theme.h"
+#include "explorer_theme.hpp"
 
-#include "platform.h"
+#include "platform.hpp"
 
 #include <algorithm>
 #include <cmath>

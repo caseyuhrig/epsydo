@@ -1,4 +1,4 @@
-#include "ui_font.h"
+#include "ui_font.hpp"
 
 #include <cobbletext/cobbletext.hpp>
 #include <ft2build.h>

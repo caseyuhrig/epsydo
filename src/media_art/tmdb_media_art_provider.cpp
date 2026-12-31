@@ -1,7 +1,7 @@
-#include "media_art/tmdb_media_art_provider.h"
+#include "media_art/tmdb_media_art_provider.hpp"
 
-#include "file_utils.h"
-#include "thumb_generator.h"
+#include "file_utils.hpp"
+#include "thumb_generator.hpp"
 
 #include <algorithm>
 #include <cmath>

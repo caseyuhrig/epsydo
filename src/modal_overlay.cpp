@@ -1,6 +1,6 @@
-#include "modal_overlay.h"
-#include "explorer_window.h"
-#include "modal_dialog.h"
+#include "modal_overlay.hpp"
+#include "explorer_window.hpp"
+#include "modal_dialog.hpp"
 
 #include <GLFW/glfw3.h>
 

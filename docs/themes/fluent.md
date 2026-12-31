@@ -2,7 +2,7 @@
 
 `epsydo`'s default visual theme tracks the host operating system's light/dark preference and accent color, calibrated to match Windows 11 File Explorer's Fluent 2 design language.
 
-Implementation: [`src/explorer_theme.h`](../../src/explorer_theme.h), [`src/explorer_theme.cpp`](../../src/explorer_theme.cpp), and tone palettes in [`src/ui_primitives.h`](../../src/ui_primitives.h).
+Implementation: [`src/explorer_theme.hpp`](../../src/explorer_theme.hpp), [`src/explorer_theme.cpp`](../../src/explorer_theme.cpp), and tone palettes in [`src/ui_primitives.hpp`](../../src/ui_primitives.hpp).
 
 ## Core Characteristics
 

@@ -1,11 +1,11 @@
-#include "thumb_generator.h"
+#include "thumb_generator.hpp"
 
-#include "audio_waveform.h"
-#include "file_utils.h"
-#include "image_io.h"
-#include "media_art.h"
-#include "media_decode.h"
-#include "platform.h"
+#include "audio_waveform.hpp"
+#include "file_utils.hpp"
+#include "image_io.hpp"
+#include "media_art.hpp"
+#include "media_decode.hpp"
+#include "platform.hpp"
 
 #include <algorithm>
 #include <array>

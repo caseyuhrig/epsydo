@@ -1,5 +1,5 @@
-#include "view_mode/image_view_mode.h"
-#include "explorer_window.h"
+#include "view_mode/image_view_mode.hpp"
+#include "explorer_window.hpp"
 
 #include <GLFW/glfw3.h>
 

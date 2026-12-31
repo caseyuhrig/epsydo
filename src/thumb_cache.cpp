@@ -1,6 +1,6 @@
-#include "thumb_cache.h"
+#include "thumb_cache.hpp"
 
-#include "platform.h"
+#include "platform.hpp"
 
 #include <algorithm>
 #include <utility>

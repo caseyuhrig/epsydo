@@ -1,4 +1,4 @@
-#include "explorer_window.h"
+#include "explorer_window.hpp"
 
 #include <GLFW/glfw3.h>
 

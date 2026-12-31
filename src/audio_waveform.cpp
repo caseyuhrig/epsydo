@@ -1,4 +1,4 @@
-#include "audio_waveform.h"
+#include "audio_waveform.hpp"
 
 #include <algorithm>
 #include <cmath>

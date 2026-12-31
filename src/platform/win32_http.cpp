@@ -1,6 +1,6 @@
-#include "../platform.h"
+#include "../platform.hpp"
 
-#include "win32_internal.h"
+#include "win32_internal.hpp"
 
 #include <windows.h>
 #include <winhttp.h>

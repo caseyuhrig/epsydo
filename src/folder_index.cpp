@@ -1,6 +1,6 @@
-#include "folder_index.h"
-#include "file_utils.h"
-#include "platform.h"
+#include "folder_index.hpp"
+#include "file_utils.hpp"
+#include "platform.hpp"
 
 #include <algorithm>
 #include <cctype>

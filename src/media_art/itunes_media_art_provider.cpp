@@ -1,4 +1,4 @@
-#include "media_art/itunes_media_art_provider.h"
+#include "media_art/itunes_media_art_provider.hpp"
 
 #include <cstdlib>
 #include <filesystem>

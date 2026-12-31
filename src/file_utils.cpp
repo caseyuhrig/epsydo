@@ -1,6 +1,6 @@
-#include "file_utils.h"
+#include "file_utils.hpp"
 
-#include "platform.h"
+#include "platform.hpp"
 
 #include <algorithm>
 #include <array>

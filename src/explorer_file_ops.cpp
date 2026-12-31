@@ -1,7 +1,7 @@
-#include "explorer_window.h"
-#include "delete_plan.h"
-#include "file_utils.h"
-#include "progress_task.h"
+#include "explorer_window.hpp"
+#include "delete_plan.hpp"
+#include "file_utils.hpp"
+#include "progress_task.hpp"
 
 #include <algorithm>
 #include <atomic>

@@ -1,5 +1,5 @@
-#include "explorer_ui.h"
-#include "ui_text_input.h"
+#include "explorer_ui.hpp"
+#include "ui_text_input.hpp"
 
 #include <algorithm>
 #include <cmath>

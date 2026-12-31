@@ -1,5 +1,5 @@
-#include "slideshow_controller.h"
-#include "app_types.h"
+#include "slideshow_controller.hpp"
+#include "app_types.hpp"
 
 #include <algorithm>
 #include <random>

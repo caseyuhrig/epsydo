@@ -1,4 +1,4 @@
-#include "modal_dialog.h"
+#include "modal_dialog.hpp"
 
 #include <algorithm>
 #include <cmath>

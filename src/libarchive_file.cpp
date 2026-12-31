@@ -1,7 +1,7 @@
-#include "libarchive_file.h"
+#include "libarchive_file.hpp"
 
-#include "file_utils.h"
-#include "platform.h"
+#include "file_utils.hpp"
+#include "platform.hpp"
 
 #include <archive.h>
 #include <archive_entry.h>

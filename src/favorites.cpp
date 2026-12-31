@@ -1,8 +1,8 @@
-#include "favorites.h"
-#include "file_utils.h"
-#include "image_io.h"
-#include "logging.h"
-#include "platform.h"
+#include "favorites.hpp"
+#include "file_utils.hpp"
+#include "image_io.hpp"
+#include "logging.hpp"
+#include "platform.hpp"
 
 #include <algorithm>
 #include <sstream>

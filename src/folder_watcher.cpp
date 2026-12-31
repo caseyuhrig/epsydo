@@ -1,5 +1,5 @@
-#include "folder_watcher.h"
-#include "image_io.h"
+#include "folder_watcher.hpp"
+#include "image_io.hpp"
 
 #ifdef _WIN32
 #include <windows.h>

@@ -1,6 +1,6 @@
-#include "logging.h"
+#include "logging.hpp"
 
-#include "file_utils.h"
+#include "file_utils.hpp"
 
 #include <atomic>
 #include <cstdint>

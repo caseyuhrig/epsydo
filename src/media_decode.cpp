@@ -1,8 +1,8 @@
-#include "media_decode.h"
+#include "media_decode.hpp"
 
-#include "audio_waveform.h"
-#include "file_utils.h"
-#include "image_io.h"
+#include "audio_waveform.hpp"
+#include "file_utils.hpp"
+#include "image_io.hpp"
 
 #include <algorithm>
 #include <array>

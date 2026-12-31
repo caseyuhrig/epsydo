@@ -1,5 +1,5 @@
-#include "animation_player.h"
-#include "filament_helpers.h"
+#include "animation_player.hpp"
+#include "filament_helpers.hpp"
 
 #include <algorithm>
 #include <cstdint>

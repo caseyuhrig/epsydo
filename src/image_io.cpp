@@ -1,7 +1,7 @@
-#include "image_io.h"
+#include "image_io.hpp"
 
-#include "file_utils.h"
-#include "platform.h"
+#include "file_utils.hpp"
+#include "platform.hpp"
 
 #define STB_IMAGE_IMPLEMENTATION
 #include <stb_image.h>

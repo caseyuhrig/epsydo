@@ -1,4 +1,4 @@
-#include "media_art/wikipedia_media_art_provider.h"
+#include "media_art/wikipedia_media_art_provider.hpp"
 
 #include <algorithm>
 #include <filesystem>

@@ -1,6 +1,6 @@
-#include "metadata.h"
-#include "image_io.h"
-#include "platform.h"
+#include "metadata.hpp"
+#include "image_io.hpp"
+#include "platform.hpp"
 
 #include <algorithm>
 #include <cmath>
