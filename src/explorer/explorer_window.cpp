@@ -176,92 +176,12 @@ void ExplorerWindow::setupUiTree() {
         }
     };
 
-    auto searchByteForX = [this](const float clientX) -> size_t {
-        const float s = std::clamp(currentDpiScale(), 1.0f, 3.0f);
-        const UiRect& pill = controls.addressBar->searchBox->bounds();
-        if (!pill.valid()) return filters.searchInput.text.size();
-        const float textX = pill.x0 + dip(UI_SEARCH_PAD_LEFT_DIP, s);
-        const float textRight = pill.x1 - dip(UI_SEARCH_PAD_RIGHT_DIP, s);
-        const float availW = std::max(0.0f, textRight - textX);
-        return filters.searchInput.byteIndexForX(
-                uiFontForWindow(), UiFontSize::Regular,
-                textX, availW, dip(UI_SEARCH_CARET_MARGIN_DIP, s), clientX);
-    };
-    controls.addressBar->searchBox->onClearClicked = [this]() {
-        filters.searchInput.text.clear();
-        filters.searchInput.caretByte = 0;
-        filters.searchInput.selAnchorByte = 0;
-        filters.searchDragSelecting = false;
-        filters.searchCaretEpoch = std::chrono::steady_clock::now();
-        filters.applyAndRefresh(true);
-    };
-    controls.addressBar->searchBox->onPointerDown = [this, searchByteForX](const float x, const bool shift) {
+    controls.addressBar->searchBox->onFocusEntered = [this]() {
         modals.closeDropdown();
-        const bool wasFocused = filters.searchFocused;
-        const size_t pos = searchByteForX(x);
-        filters.searchFocused = true;
-        if (wasFocused && shift) {
-            filters.searchInput.caretByte = pos;
-        } else {
-            filters.searchInput.clearSelectionTo(pos);
-        }
-        filters.searchDragSelecting = true;
-        filters.searchCaretEpoch = std::chrono::steady_clock::now();
-        uiDirty = true;
-        needsRender = true;
     };
-    controls.addressBar->searchBox->onPointerDrag = [this, searchByteForX](const float x) {
-        if (!filters.searchFocused) return;
-        const size_t pos = searchByteForX(x);
-        if (pos != filters.searchInput.caretByte) {
-            filters.searchInput.caretByte = pos;
-            filters.searchCaretEpoch = std::chrono::steady_clock::now();
-            uiDirty = true;
-            needsRender = true;
-        }
-    };
-    controls.addressBar->searchBox->onPointerUp = [this]() {
-        filters.searchDragSelecting = false;
-        uiDirty = true;
-        needsRender = true;
-    };
-    controls.addressBar->searchBox->onFocusLostCb = [this]() {
-        if (filters.searchFocused || filters.searchDragSelecting) {
-            filters.searchFocused = false;
-            filters.searchDragSelecting = false;
-            uiDirty = true;
-            needsRender = true;
-        }
-    };
-    controls.addressBar->searchBox->onCharCb = [this](const uint32_t codepoint) -> bool {
-        if (!thumbnailMode || !filters.searchFocused) return false;
-        if (codepoint < 32u || codepoint == 127u) return true;
-        std::string utf8;
-        if (codepoint < 0x80u) {
-            utf8.push_back(static_cast<char>(codepoint));
-        } else if (codepoint < 0x800u) {
-            utf8.push_back(static_cast<char>(0xC0u | (codepoint >> 6)));
-            utf8.push_back(static_cast<char>(0x80u | (codepoint & 0x3Fu)));
-        } else if (codepoint < 0x10000u) {
-            utf8.push_back(static_cast<char>(0xE0u | (codepoint >> 12)));
-            utf8.push_back(static_cast<char>(0x80u | ((codepoint >> 6) & 0x3Fu)));
-            utf8.push_back(static_cast<char>(0x80u | (codepoint & 0x3Fu)));
-        } else if (codepoint <= 0x10FFFFu) {
-            utf8.push_back(static_cast<char>(0xF0u | (codepoint >> 18)));
-            utf8.push_back(static_cast<char>(0x80u | ((codepoint >> 12) & 0x3Fu)));
-            utf8.push_back(static_cast<char>(0x80u | ((codepoint >> 6) & 0x3Fu)));
-            utf8.push_back(static_cast<char>(0x80u | (codepoint & 0x3Fu)));
-        }
-        if (!utf8.empty()) {
-            if (codepoint == '/' && std::exchange(filters.ignoreNextSearchSlash, false)) {
-                return true;
-            }
-            if (filters.searchInput.insertUtf8(utf8)) {
-                filters.searchCaretEpoch = std::chrono::steady_clock::now();
-                filters.applyAndRefresh(true);
-            }
-        }
-        return true;
+    controls.addressBar->searchBox->onTextChanged = [this](const std::string& text) {
+        filters.searchQuery = text;
+        filters.applyAndRefresh(true);
     };
 
     // ---- Wire Command Toolbar events ----

@@ -257,17 +257,7 @@ void ExplorerApp::dockWindowIntoTarget(PendingDock&& req) {
         target->thumbFailedIndices = std::move(src->thumbFailedIndices);
         target->thumbLruTick = src->thumbLruTick;
 
-        target->filters.searchInput = std::move(src->filters.searchInput);
-        target->filters.searchFocused = false;
-        target->filters.searchDragSelecting = false;
-        target->filters.searchInput.clearSelectionTo(target->filters.searchInput.text.size());
-        target->filters.favoritesOnly = src->filters.favoritesOnly;
-        target->filters.filterType = src->filters.filterType;
-        target->filters.filterOrient = src->filters.filterOrient;
-        target->filters.filterColor = src->filters.filterColor;
-        target->filters.similarReviewActive = src->filters.similarReviewActive;
-        target->filters.similarGroupedPaths = std::move(src->filters.similarGroupedPaths);
-        target->filters.similarGroupCount = src->filters.similarGroupCount;
+        target->filters.moveStateFrom(src->filters);
 
         if (target->thumbMediaOverlays.size() != target->thumbFiles.size()) {
             target->filters.populateThumbMediaOverlays();
@@ -556,17 +546,7 @@ void ExplorerApp::spawnTornOffWindow(PendingTearOff&& req) {
         win.thumbFailedIndices = src->thumbFailedIndices;
         win.thumbLruTick = src->thumbLruTick;
 
-        win.filters.searchInput = src->filters.searchInput;
-        win.filters.searchFocused = false;
-        win.filters.searchDragSelecting = false;
-        win.filters.searchInput.clearSelectionTo(win.filters.searchInput.text.size());
-        win.filters.favoritesOnly = src->filters.favoritesOnly;
-        win.filters.filterType = src->filters.filterType;
-        win.filters.filterOrient = src->filters.filterOrient;
-        win.filters.filterColor = src->filters.filterColor;
-        win.filters.similarReviewActive = src->filters.similarReviewActive;
-        win.filters.similarGroupedPaths = src->filters.similarGroupedPaths;
-        win.filters.similarGroupCount = src->filters.similarGroupCount;
+        win.filters.copyStateFrom(src->filters);
 
         if (win.thumbMediaOverlays.size() != win.thumbFiles.size()) {
             win.filters.populateThumbMediaOverlays();
@@ -1114,14 +1094,10 @@ void ExplorerApp::run(ExplorerStartupTarget target) {
                 if (w.hasActiveToast()) {
                     waitSeconds = std::min(waitSeconds, w.modals.isToastAnimating() ? 0.008 : 0.030);
                 }
-                if (w.thumbnailMode && w.filters.searchFocused && !w.modals.isActive()) {
-                    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                            std::chrono::steady_clock::now() - w.filters.searchCaretEpoch).count();
-                    const bool vis = ((ms / 530) % 2) == 0;
-                    if (vis != w.filters.lastSearchCaretVisible) {
-                        w.uiDirty = true;
-                        w.needsRender = true;
-                    }
+                if (w.thumbnailMode && w.controls.addressBar != nullptr &&
+                    w.controls.addressBar->searchBox != nullptr &&
+                    w.controls.addressBar->searchBox->focused() && !w.modals.isActive()) {
+                    w.controls.addressBar->searchBox->tickCaretBlink();
                     waitSeconds = std::min(waitSeconds, 0.08);
                 }
                 if (w.hasActiveAsyncWork()) {

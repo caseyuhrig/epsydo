@@ -115,8 +115,6 @@ private:
 };
 
 using UniqueBitmap = UniqueGdiObj<HBITMAP>;
-using UniqueFont = UniqueGdiObj<HFONT>;
-using UniqueBrush = UniqueGdiObj<HBRUSH>;
 using UniqueRgn = UniqueGdiObj<HRGN>;
 
 // Non-copyable, movable RAII wrapper for HICON (DestroyIcon).

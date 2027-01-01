@@ -735,7 +735,7 @@ RgbaBitmap extractGenericFolderIconRgba(const int maxDim) {
 
 namespace win32_internal {
 
-AppIcons loadCustomPathIcons(const std::filesystem::path& path, const bool isDirectory) {
+AppIcons loadPathWindowIcons(const std::filesystem::path& path, const bool isDirectory) {
     AppIcons icons;
     try {
         if (!isDirectory && path.empty()) return icons;

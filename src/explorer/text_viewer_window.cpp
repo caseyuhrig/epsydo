@@ -2,7 +2,6 @@
 
 #include "core/logging.hpp"
 #include "ui/container_layouts.hpp"
-#include "ui/ui_icons.hpp"
 #include "ui/ui_menu.hpp"
 
 #include <GLFW/glfw3.h>
@@ -27,9 +26,11 @@ void TextViewerWindow::setupUiTree() {
     DockLayout* dockPtr = dock.get();
     setLayoutManager(std::move(dock));
 
-    headerControl_ = rootControl.emplaceChild<UiInteractiveControl>();
-    headerControl_->setSizeHint({0.0f, 38.0f});
-    dockPtr->setDock(headerControl_, UiDock::Top);
+    titleBar_ = rootControl.emplaceChild<UiTitleBar>();
+    titleBar_->onMinimizeClicked = [this]() { windowHost_.minimizeWindow(); };
+    titleBar_->onMaximizeClicked = [this]() { toggleMaximize(); };
+    titleBar_->onCloseClicked = [this]() { closeRequested_ = true; };
+    dockPtr->setDock(titleBar_, UiDock::Top);
 
     textArea_ = rootControl.emplaceChild<UiTextArea>();
     textArea_->highlightMetadataSyntax = true;
@@ -39,46 +40,6 @@ void TextViewerWindow::setupUiTree() {
         markUiDirty();
     };
     dockPtr->setDock(textArea_, UiDock::Fill);
-
-    headerControl_->onCursorShape = [this]() {
-        return (hoveredHeader_ != HeaderPart::None && hoveredHeader_ != HeaderPart::DragArea)
-                ? platform::CursorShape::Hand
-                : platform::CursorShape::Arrow;
-    };
-    headerControl_->onMouseMoveCb = [this](const float x, const float y) -> bool {
-        const HeaderPart hp = hitTestHeader(x, y);
-        if (hp != hoveredHeader_) {
-            hoveredHeader_ = hp;
-            markUiDirty();
-        }
-        return hp != HeaderPart::None;
-    };
-    headerControl_->onMouseLeaveCb = [this]() {
-        if (hoveredHeader_ != HeaderPart::None || pressedHeader_ != HeaderPart::None) {
-            hoveredHeader_ = HeaderPart::None;
-            pressedHeader_ = HeaderPart::None;
-            markUiDirty();
-        }
-    };
-    headerControl_->onMouseDownCb = [this](const float x, const float y, const int button, const int) -> bool {
-        if (button != GLFW_MOUSE_BUTTON_LEFT) return false;
-        const HeaderPart hp = hitTestHeader(x, y);
-        if (hp == HeaderPart::None || hp == HeaderPart::DragArea) return false;
-        pressedHeader_ = hp;
-        markUiDirty();
-        return true;
-    };
-    headerControl_->onMouseUpCb = [this](const float x, const float y, const int button, const int) -> bool {
-        if (button != GLFW_MOUSE_BUTTON_LEFT || pressedHeader_ == HeaderPart::None) return false;
-        const HeaderPart armed = std::exchange(pressedHeader_, HeaderPart::None);
-        markUiDirty();
-        if (hitTestHeader(x, y) == armed) {
-            if (armed == HeaderPart::Close) closeRequested_ = true;
-            else if (armed == HeaderPart::Maximize) toggleMaximize();
-            else if (armed == HeaderPart::Minimize) windowHost_.minimizeWindow();
-        }
-        return true;
-    };
 }
 
 bool TextViewerWindow::needsFrequentTick() const {
@@ -213,10 +174,12 @@ void TextViewerWindow::open(
     shown_ = false;
     needsRender_ = true;
     uiDirty = true;
-    hoveredHeader_ = HeaderPart::None;
-    pressedHeader_ = HeaderPart::None;
-    title_ = title;
-    titleIconLayer_ = titleIconLayer;
+    if (titleBar_ != nullptr) {
+        titleBar_->title = title;
+        titleBar_->iconLayer = titleIconLayer;
+        titleBar_->windowFocused = true;
+        titleBar_->maximized = false;
+    }
     overlays.toast.dismiss();
     overlays.contextMenu.close();
     inputRouter.clearAll();
@@ -275,7 +238,7 @@ void TextViewerWindow::open(
     glfwWindowHint(GLFW_RESIZABLE, GLFW_TRUE);
     glfwWindowHint(GLFW_SCALE_TO_MONITOR, GLFW_FALSE);
 
-    GLFWwindow* win = glfwCreateWindow(initialRect.width, initialRect.height, title_.c_str(), nullptr, nullptr);
+    GLFWwindow* win = glfwCreateWindow(initialRect.width, initialRect.height, title.c_str(), nullptr, nullptr);
     if (win == nullptr) {
         windowHost_.detachAndDestroy();
         app_log::logError("TextViewerWindow: failed to create GLFW window");
@@ -295,7 +258,7 @@ void TextViewerWindow::open(
     surface_.slots[1].window = nullptr;
 
     windowHost_.attachSlot(0, win);
-    windowHost_.setTitle(title_);
+    windowHost_.setTitle(title);
     windowHost_.setRoundedCorners(0, true);
 
     surface_.initSceneAndSlots(gfx_->engine, windowHost_, CLEAR_SRGB);
@@ -315,12 +278,14 @@ void TextViewerWindow::open(
 
 void TextViewerWindow::update(const std::string& title, const std::string& text, const int titleIconLayer) {
     if (!open_) return;
-    title_ = title;
-    titleIconLayer_ = titleIconLayer;
+    if (titleBar_ != nullptr) {
+        titleBar_->title = title;
+        titleBar_->iconLayer = titleIconLayer;
+    }
     if (textArea_ != nullptr) {
         textArea_->setText(text, /*resetUndo=*/true);
     }
-    windowHost_.setTitle(title_);
+    windowHost_.setTitle(title);
     uiDirty = true;
     needsRender_ = true;
 }
@@ -402,31 +367,11 @@ void TextViewerWindow::toggleMaximize() {
     render(/*waitForPresent=*/true, /*revealIfFirst=*/false);
 }
 
-void TextViewerWindow::computeHeaderRects(const UiRect& headerRect, const float dpi) {
-    minBtnRect_ = {};
-    maxBtnRect_ = {};
-    closeBtnRect_ = {};
-    if (!headerRect.valid()) return;
-
-    const float capBtnW = dip(44.0f, dpi);
-    closeBtnRect_ = {headerRect.x1 - capBtnW, headerRect.y0, headerRect.x1, headerRect.y1};
-    maxBtnRect_ = {closeBtnRect_.x0 - capBtnW, headerRect.y0, closeBtnRect_.x0, headerRect.y1};
-    minBtnRect_ = {maxBtnRect_.x0 - capBtnW, headerRect.y0, maxBtnRect_.x0, headerRect.y1};
-}
-
-TextViewerWindow::HeaderPart TextViewerWindow::hitTestHeader(const float px, const float py) const {
-    if (headerControl_ == nullptr || !headerControl_->bounds().contains(px, py)) return HeaderPart::None;
-    if (closeBtnRect_.contains(px, py)) return HeaderPart::Close;
-    if (maxBtnRect_.contains(px, py)) return HeaderPart::Maximize;
-    if (minBtnRect_.contains(px, py)) return HeaderPart::Minimize;
-    return HeaderPart::DragArea;
-}
-
 platform::ChromeHit TextViewerWindow::hitTestChrome(const float px, const float py) const {
     int fbW = 0, fbH = 0;
     windowHost_.getClientSize(0, fbW, fbH);
     const float dpi = std::clamp(uiDpiScale(), 1.0f, 3.0f);
-    const bool isCaption = (hitTestHeader(px, py) == HeaderPart::DragArea);
+    const bool isCaption = (titleBar_ != nullptr) && titleBar_->isCaptionDragAt(px, py);
     return hitTestWindowChrome(fbW, fbH, dpi, maximized_, px, py, isCaption);
 }
 
@@ -453,9 +398,11 @@ void TextViewerWindow::render(const bool waitForPresent, const bool revealIfFirs
         slot.viewportHeight = fbH;
         surface_.setSlotViewport(slot, 0, 0, fbW, fbH);
 
+        if (titleBar_ != nullptr) {
+            titleBar_->windowFocused = focused_;
+            titleBar_->maximized = maximized_;
+        }
         performLayout(fbW, fbH, maximized_);
-        const UiRect headerRect = (headerControl_ != nullptr) ? headerControl_->bounds() : UiRect{};
-        computeHeaderRects(headerRect, dpi);
 
         UiFontAtlas& font = uiFontAtlas();
         std::vector<UiVertex> vertices;
@@ -469,46 +416,8 @@ void TextViewerWindow::render(const bool waitForPresent, const bool revealIfFirs
             UiMeshBuilder mb(fbW, fbH, vertices, indices);
             const UiRenderContext rctx{font, theme, dpi};
 
-            // Render rootControl (including UiTextArea + its child UiScrollbar).
+            // Render rootControl (UiTitleBar + UiTextArea + child UiScrollbar).
             rootControl.render(mb, rctx);
-
-            // Paint custom titlebar chrome on top of headerControl_'s bounds.
-            if (headerRect.valid()) {
-                const ThemeColor barBg = focused_ ? theme.titleBarBg : theme.titleBarInactiveBg;
-                mb.rect(headerRect, barBg);
-                mb.rect(headerRect.x0, headerRect.y1 - 1.0f, headerRect.x1, headerRect.y1, theme.separator);
-
-                float titleX = headerRect.x0 + dip(10.0f, dpi);
-                const float iconSz = dip(16.0f, dpi);
-                const float cy = (headerRect.y0 + headerRect.y1) * 0.5f;
-                if (titleIconLayer_ >= 0 && titleX + iconSz <= minBtnRect_.x0 - dip(8.0f, dpi)) {
-                    mb.iconQuad(titleX, cy - iconSz * 0.5f, titleX + iconSz, cy + iconSz * 0.5f, titleIconLayer_);
-                    titleX += iconSz + dip(7.0f, dpi);
-                }
-                const float titleMaxW = std::max(40.0f, minBtnRect_.x0 - titleX - dip(10.0f, dpi));
-                const std::string titleClip = font.truncateToWidth(title_, UiFontSize::Regular, titleMaxW);
-                mb.text(font, titleClip, UiFontSize::Regular,
-                        titleX, headerRect.y0, headerRect.height(), /*vCenter=*/true,
-                        focused_ ? theme.textPrimary : theme.textSecondary, &headerRect);
-
-                auto drawCapBtn = [&](const UiRect& r, const UiIcon icon, const bool hov, const bool pre, const bool isClose) {
-                    if (pre || hov) {
-                        const ThemeColor bg = isClose
-                                ? (pre ? theme.closePressedBg : theme.closeHoverBg)
-                                : (pre ? theme.itemPressed : theme.itemHover);
-                        mb.rect(r, bg);
-                    }
-                    const ThemeColor fg = (isClose && (hov || pre)) ? ThemeColor{255, 255, 255, 255} : theme.textPrimary;
-                    drawUiIcon(mb, font, icon, dip(11.0f, dpi),
-                            (r.x0 + r.x1) * 0.5f, (r.y0 + r.y1) * 0.5f, fg, dpi, nullptr, barBg);
-                };
-                drawCapBtn(minBtnRect_, UiIcon::Minimize,
-                        hoveredHeader_ == HeaderPart::Minimize, pressedHeader_ == HeaderPart::Minimize, false);
-                drawCapBtn(maxBtnRect_, maximized_ ? UiIcon::Restore : UiIcon::Maximize,
-                        hoveredHeader_ == HeaderPart::Maximize, pressedHeader_ == HeaderPart::Maximize, false);
-                drawCapBtn(closeBtnRect_, UiIcon::Close,
-                        hoveredHeader_ == HeaderPart::Close, pressedHeader_ == HeaderPart::Close, true);
-            }
 
             // Outer window border
             const int borderPx = computeBorderPx(dpi, maximized_);

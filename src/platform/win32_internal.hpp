@@ -27,25 +27,16 @@ void setHasInheritedStderr(bool inherited);
 // --- Path Helper (win32_system.cpp) ---
 std::filesystem::path fastFullPath(const std::filesystem::path& p);
 
-// --- Window, Theme, Icon, & Font Helpers (win32_system.cpp) ---
+// --- Window, Theme, & Icon Helpers (win32_system.cpp) ---
 HWND hwndOf(GLFWwindow* window);
 bool isSystemDarkMode();
-void applyImmersiveDarkTitleBar(HWND hwnd, bool darkMode);
 AppIcons loadAppIcons();
-UniqueFont createDpiGuiFont(
-        HWND hwnd,
-        int pointSize,
-        const wchar_t* faceName,
-        DWORD pitchAndFamily,
-        int weight = FW_NORMAL);
-void centerRectInBounds(const Rect& bounds, int width, int height, int& outX, int& outY);
-void centerWindowOverOwner(HWND hwnd, HWND owner, const Rect& fallbackMonitorRect);
 
 // --- GDI Bitmap / Icon Conversion Helpers (win32_shell_thumbs.cpp) ---
 RgbaBitmap hbitmapToRgba(HBITMAP hbm);
 RgbaBitmap hiconToRgba(HICON hIcon);
-// Returns custom/special OS icons (big + small HICON) for path if it differs from the generic
-// folder/file-type icon; returns empty AppIcons otherwise.
-AppIcons loadCustomPathIcons(const std::filesystem::path& path, bool isDirectory);
+// Returns OS window icons (big + small HICON) for path: for directories, always returns the
+// folder's real OS icon (custom or generic folder); for files, returns only custom icons.
+AppIcons loadPathWindowIcons(const std::filesystem::path& path, bool isDirectory);
 
 }  // namespace platform::win32_internal

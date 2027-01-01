@@ -2,12 +2,12 @@
 
 #include "platform/platform.hpp"
 
-#include <GLFW/glfw3.h>
-
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <string>
+
+struct GLFWmonitor;
+struct GLFWwindow;
 
 // Window sizing & backdrop constants shared across borderless application windows.
 constexpr int DEFAULT_WINDOW_WIDTH = 800;
@@ -39,37 +39,8 @@ inline platform::Rect toPlatformRect(const MonitorBounds& m) {
     return {m.x, m.y, m.width, m.height};
 }
 
-inline MonitorBounds boundsOfMonitor(GLFWmonitor* monitor) {
-    MonitorBounds bounds;
-    if (monitor == nullptr) return bounds;
-    glfwGetMonitorPos(monitor, &bounds.x, &bounds.y);
-    if (const GLFWvidmode* mode = glfwGetVideoMode(monitor)) {
-        bounds.width = mode->width;
-        bounds.height = mode->height;
-    }
-    return bounds;
-}
-
-inline MonitorBounds monitorForWindow(GLFWwindow* window) {
-    if (window != nullptr) {
-        int wx = 0, wy = 0, ww = 0, wh = 0;
-        glfwGetWindowPos(window, &wx, &wy);
-        glfwGetWindowSize(window, &ww, &wh);
-        const int cx = wx + ww / 2;
-        const int cy = wy + wh / 2;
-
-        int count = 0;
-        GLFWmonitor** monitors = glfwGetMonitors(&count);
-        for (int i = 0; i < count; i++) {
-            const MonitorBounds bounds = boundsOfMonitor(monitors[i]);
-            if (cx >= bounds.x && cx < bounds.x + bounds.width &&
-                cy >= bounds.y && cy < bounds.y + bounds.height) {
-                return bounds;
-            }
-        }
-    }
-    return boundsOfMonitor(glfwGetPrimaryMonitor());
-}
+MonitorBounds boundsOfMonitor(GLFWmonitor* monitor);
+MonitorBounds monitorForWindow(GLFWwindow* window);
 
 // Sizes a window to contentWidth x contentHeight (clamped to 80% if larger), centered on monitor.
 inline WindowRect centeredWindowRect(const int contentWidth, const int contentHeight, const MonitorBounds& monitor) {

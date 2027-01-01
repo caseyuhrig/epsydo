@@ -152,10 +152,6 @@ void NavigationController::prepareExplorerStateAndRegions(const int fbWidth, con
     const std::filesystem::path curDir = win_.activeFolderPath();
     syncActiveTabState(curDir);
 
-    if (!win_.explorerFocused && win_.filters.searchDragSelecting) {
-        win_.filters.searchDragSelecting = false;
-    }
-
     const bool showChrome = win_.explorerChromeVisible;
     win_.controls.tabBar->setVisible(showChrome);
     win_.controls.addressBar->setVisible(showChrome);
@@ -220,20 +216,11 @@ void NavigationController::prepareExplorerStateAndRegions(const int fbWidth, con
     win_.controls.addressBar->canGoUp = !parentDir.empty() && !pathsEqual(parentDir, curDir);
     win_.controls.addressBar->breadcrumbBar->model = &win_.breadcrumbs;
 
-    auto& sbView = win_.controls.addressBar->searchBox->view;
-    sbView.text = win_.filters.searchInput.text;
-    sbView.placeholder = "Filter " + (win_.activeFolderName.empty() ? "folder" : win_.activeFolderName) + " (Ctrl+F)";
-    sbView.focusedHint = "Type to filter...";
-    sbView.focused = win_.filters.searchFocused;
-    sbView.caretPos = std::min(win_.filters.searchInput.caretByte, win_.filters.searchInput.text.size());
-    sbView.selAnchor = std::min(win_.filters.searchInput.selAnchorByte, win_.filters.searchInput.text.size());
-    if (win_.filters.searchFocused) {
-        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                std::chrono::steady_clock::now() - win_.filters.searchCaretEpoch).count();
-        sbView.caretVisible = ((ms / 530) % 2) == 0;
-        win_.filters.lastSearchCaretVisible = sbView.caretVisible;
-    } else {
-        sbView.caretVisible = false;
+    UiSearchBox* sb = win_.controls.addressBar->searchBox;
+    sb->placeholder = "Filter " + (win_.activeFolderName.empty() ? "folder" : win_.activeFolderName) + " (Ctrl+F)";
+    sb->focusedHint = "Type to filter...";
+    if (sb->text() != win_.filters.searchQuery) {
+        sb->setText(win_.filters.searchQuery, /*notify=*/false);
     }
 
     win_.controls.commandToolbar->specs = win_.commands.buildToolbarSpecs();
@@ -252,7 +239,7 @@ void NavigationController::prepareExplorerStateAndRegions(const int fbWidth, con
             "", "Red", "Orange", "Yellow", "Green", "Cyan", "Blue", "Purple", "Dark", "Light"
         };
         std::string tag;
-        if (!win_.filters.searchInput.text.empty()) tag += "\"" + win_.filters.searchInput.text + "\"";
+        if (!win_.filters.searchQuery.empty()) tag += "\"" + win_.filters.searchQuery + "\"";
         if (win_.filters.filterType != ExplorerFilterType::All) {
             if (!tag.empty()) tag += ", ";
             tag += (win_.filters.filterType == ExplorerFilterType::Images) ? "Images"

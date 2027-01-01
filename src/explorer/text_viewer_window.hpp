@@ -4,6 +4,7 @@
 #include "gfx/filament_window_surface.hpp"
 #include "platform/platform.hpp"
 #include "ui/ui_text_area.hpp"
+#include "ui/ui_title_bar.hpp"
 #include "ui/ui_window.hpp"
 #include "ui/window_helpers.hpp"
 
@@ -46,14 +47,6 @@ public:
     void invokeContextMenuAction(int actionId) override;
 
 private:
-    enum class HeaderPart {
-        None,
-        Minimize,
-        Maximize,
-        Close,
-        DragArea,
-    };
-
     enum class ContextAction : int {
         None = 0,
         Undo,
@@ -66,8 +59,6 @@ private:
 
     void setupUiTree();
     void attachGlfwCallbacks(GLFWwindow* window);
-    void computeHeaderRects(const UiRect& headerRect, float dpi);
-    HeaderPart hitTestHeader(float px, float py) const;
     platform::ChromeHit hitTestChrome(float px, float py) const;
     void showContextMenu(int screenX, int screenY);
     void toggleMaximize();
@@ -77,7 +68,7 @@ private:
     platform::WindowHost windowHost_;
     FilamentWindowSurface surface_;
 
-    UiInteractiveControl* headerControl_ = nullptr;
+    UiTitleBar* titleBar_ = nullptr;
     UiTextArea* textArea_ = nullptr;
 
     bool open_ = false;
@@ -94,16 +85,6 @@ private:
     WindowRect savedRect_{};
     bool hasSavedRect_ = false;
     WindowRect restoreRect_{};
-
-    std::string title_;
-    int titleIconLayer_ = -1;
-
-    UiRect minBtnRect_{};
-    UiRect maxBtnRect_{};
-    UiRect closeBtnRect_{};
-
-    HeaderPart hoveredHeader_ = HeaderPart::None;
-    HeaderPart pressedHeader_ = HeaderPart::None;
 
     std::function<void()> onClosed_;
 };

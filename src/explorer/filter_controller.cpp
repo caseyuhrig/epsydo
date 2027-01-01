@@ -20,10 +20,10 @@
 
 
 void FilterController::copyStateFrom(const FilterController& src) {
-    searchInput = src.searchInput;
-    searchFocused = false;
-    searchDragSelecting = false;
-    searchInput.clearSelectionTo(searchInput.text.size());
+    searchQuery = src.searchQuery;
+    if (win_.controls.addressBar != nullptr && win_.controls.addressBar->searchBox != nullptr) {
+        win_.controls.addressBar->searchBox->setText(searchQuery, /*notify=*/false);
+    }
     favoritesOnly = src.favoritesOnly;
     filterType = src.filterType;
     filterOrient = src.filterOrient;
@@ -34,10 +34,10 @@ void FilterController::copyStateFrom(const FilterController& src) {
 }
 
 void FilterController::moveStateFrom(FilterController& src) {
-    searchInput = std::move(src.searchInput);
-    searchFocused = false;
-    searchDragSelecting = false;
-    searchInput.clearSelectionTo(searchInput.text.size());
+    searchQuery = std::move(src.searchQuery);
+    if (win_.controls.addressBar != nullptr && win_.controls.addressBar->searchBox != nullptr) {
+        win_.controls.addressBar->searchBox->setText(searchQuery, /*notify=*/false);
+    }
     favoritesOnly = src.favoritesOnly;
     filterType = src.filterType;
     filterOrient = src.filterOrient;
@@ -234,16 +234,18 @@ void FilterController::applyAndRefresh(const bool resetScroll) {
 
 void FilterController::clearAll(const bool refresh) {
     cancelAsyncJob();
-    const bool hadAny = !searchInput.text.empty() || searchFocused || favoritesOnly ||
+    UiSearchBox* sb = (win_.controls.addressBar != nullptr) ? win_.controls.addressBar->searchBox : nullptr;
+    const bool wasSearchFocused = (sb != nullptr && sb->focused());
+    const bool hadAny = !searchQuery.empty() || wasSearchFocused || favoritesOnly ||
             filterType != ExplorerFilterType::All ||
             filterOrient != ExplorerOrientationFilter::Any ||
             filterColor != 0 ||
             similarReviewActive;
-    searchInput.text.clear();
-    searchInput.caretByte = 0;
-    searchInput.selAnchorByte = 0;
-    searchFocused = false;
-    searchDragSelecting = false;
+    searchQuery.clear();
+    if (sb != nullptr) {
+        sb->clear(/*notify=*/false);
+        if (wasSearchFocused) sb->clearFocus();
+    }
     favoritesOnly = false;
     filterType = ExplorerFilterType::All;
     filterOrient = ExplorerOrientationFilter::Any;
@@ -302,7 +304,7 @@ void FilterController::syncThumbFilesFromFolderIndex(
         const std::optional<std::filesystem::path>& focusPath,
         const size_t fallbackIndex) {
     win_.thumbGrid.stopVideoPreview();
-    std::string lowerQuery = searchInput.text;
+    std::string lowerQuery = searchQuery;
     for (char& ch : lowerQuery) {
         if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
     }

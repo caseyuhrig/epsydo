@@ -1,8 +1,43 @@
 #include "ui/ui_window_frame.hpp"
+#include "ui/window_helpers.hpp"
+
+#include <GLFW/glfw3.h>
 
 namespace {
 constexpr float UI_RESIZE_EDGE_DIP = 8.0f;
 }  // namespace
+
+MonitorBounds boundsOfMonitor(GLFWmonitor* monitor) {
+    MonitorBounds bounds;
+    if (monitor == nullptr) return bounds;
+    glfwGetMonitorPos(monitor, &bounds.x, &bounds.y);
+    if (const GLFWvidmode* mode = glfwGetVideoMode(monitor)) {
+        bounds.width = mode->width;
+        bounds.height = mode->height;
+    }
+    return bounds;
+}
+
+MonitorBounds monitorForWindow(GLFWwindow* window) {
+    if (window != nullptr) {
+        int wx = 0, wy = 0, ww = 0, wh = 0;
+        glfwGetWindowPos(window, &wx, &wy);
+        glfwGetWindowSize(window, &ww, &wh);
+        const int cx = wx + ww / 2;
+        const int cy = wy + wh / 2;
+
+        int count = 0;
+        GLFWmonitor** monitors = glfwGetMonitors(&count);
+        for (int i = 0; i < count; i++) {
+            const MonitorBounds bounds = boundsOfMonitor(monitors[i]);
+            if (cx >= bounds.x && cx < bounds.x + bounds.width &&
+                cy >= bounds.y && cy < bounds.y + bounds.height) {
+                return bounds;
+            }
+        }
+    }
+    return boundsOfMonitor(glfwGetPrimaryMonitor());
+}
 
 platform::ChromeHit hitTestUiWindowResizeBorder(
         const int fbWidth, const int fbHeight,

@@ -124,14 +124,6 @@ bool isSystemDarkMode() {
     return status == ERROR_SUCCESS && value == 0;
 }
 
-void applyImmersiveDarkTitleBar(HWND hwnd, const bool darkMode) {
-    if (hwnd == nullptr) return;
-    const BOOL useDark = darkMode ? TRUE : FALSE;
-    if (FAILED(DwmSetWindowAttribute(hwnd, 20, &useDark, sizeof(useDark)))) {
-        DwmSetWindowAttribute(hwnd, 19, &useDark, sizeof(useDark));
-    }
-}
-
 AppIcons loadAppIcons() {
     HINSTANCE instance = GetModuleHandleW(nullptr);
     AppIcons icons;
@@ -142,51 +134,6 @@ AppIcons loadAppIcons() {
             instance, MAKEINTRESOURCEW(kAppIconResourceId), IMAGE_ICON,
             GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR)));
     return icons;
-}
-
-UniqueFont createDpiGuiFont(
-        HWND hwnd,
-        const int pointSize,
-        const wchar_t* faceName,
-        const DWORD pitchAndFamily,
-        const int weight) {
-    UniqueWindowDc dc = UniqueWindowDc::fromWindow(hwnd);
-    const int dpi = dc ? GetDeviceCaps(dc.get(), LOGPIXELSY) : 96;
-    return UniqueFont(CreateFontW(
-            -MulDiv(pointSize, dpi, 72), 0, 0, 0, weight, FALSE, FALSE, FALSE,
-            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-            CLEARTYPE_QUALITY, pitchAndFamily, faceName));
-}
-
-void centerRectInBounds(const Rect& bounds, const int width, const int height, int& outX, int& outY) {
-    outX = bounds.x + (bounds.width - width) / 2;
-    outY = bounds.y + (bounds.height - height) / 2;
-}
-
-void centerWindowOverOwner(HWND hwnd, HWND owner, const Rect& fallbackMonitorRect) {
-    if (hwnd == nullptr || !IsWindow(hwnd)) return;
-    RECT winRc{};
-    if (!GetWindowRect(hwnd, &winRc)) return;
-    const int winW = winRc.right - winRc.left;
-    const int winH = winRc.bottom - winRc.top;
-
-    Rect anchor = fallbackMonitorRect;
-    if (owner != nullptr && IsWindow(owner) && IsWindowVisible(owner) && !IsIconic(owner)) {
-        RECT ownerRc{};
-        if (GetWindowRect(owner, &ownerRc) &&
-            (ownerRc.right - ownerRc.left) > 16 &&
-            (ownerRc.bottom - ownerRc.top) > 16) {
-            anchor.x = ownerRc.left;
-            anchor.y = ownerRc.top;
-            anchor.width = ownerRc.right - ownerRc.left;
-            anchor.height = ownerRc.bottom - ownerRc.top;
-        }
-    }
-
-    int x = 0;
-    int y = 0;
-    centerRectInBounds(anchor, winW, winH, x, y);
-    SetWindowPos(hwnd, nullptr, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
 }  // namespace win32_internal

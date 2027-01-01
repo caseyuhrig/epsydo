@@ -2,7 +2,6 @@
 
 #include "explorer/explorer_types.hpp"
 #include "core/folder_index.hpp"
-#include "ui/ui_text_input.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -29,12 +28,7 @@ public:
     ExplorerOrientationFilter filterOrient = ExplorerOrientationFilter::Any;
     int filterColor = 0;  // 0 = Any, 1..9 = swatch index
     bool favoritesOnly = false;
-    UiTextInput searchInput;
-    bool searchFocused = false;
-    bool searchDragSelecting = false;
-    bool ignoreNextSearchSlash = false;
-    std::chrono::steady_clock::time_point searchCaretEpoch{};
-    bool lastSearchCaretVisible = true;
+    std::string searchQuery;
     bool similarReviewActive = false;
     std::vector<std::filesystem::path> similarGroupedPaths;
     size_t similarGroupCount = 0;
@@ -58,7 +52,7 @@ public:
 
     bool hasAsyncJob() const { return asyncJob != nullptr; }
     bool hasActiveFilter() const {
-        return !searchInput.text.empty() ||
+        return !searchQuery.empty() ||
                favoritesOnly ||
                filterType != ExplorerFilterType::All ||
                filterOrient != ExplorerOrientationFilter::Any ||

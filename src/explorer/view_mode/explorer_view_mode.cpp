@@ -180,130 +180,14 @@ void ExplorerViewMode::onKey(ExplorerWindow& app, const int key, int, const int 
     const bool noMods = (mods & (GLFW_MOD_CONTROL | GLFW_MOD_ALT | GLFW_MOD_SUPER)) == 0;
     const bool ctrlOnly = (mods & GLFW_MOD_CONTROL) != 0 && (mods & (GLFW_MOD_ALT | GLFW_MOD_SUPER)) == 0;
 
-    // Live instant search box editing in Explorer View.
-    if (app.filters.searchFocused) {
-        if (action != GLFW_PRESS && action != GLFW_REPEAT) return;
-        const bool shift = (mods & GLFW_MOD_SHIFT) != 0;
-        if (action == GLFW_PRESS && key == GLFW_KEY_ESCAPE) {
-            app.filters.searchInput.text.clear();
-            app.filters.searchInput.caretByte = 0;
-            app.filters.searchInput.selAnchorByte = 0;
-            app.filters.searchFocused = false;
-            app.filters.searchDragSelecting = false;
-            app.inputRouter.clearFocus();
-            app.filters.applyAndRefresh(true);
-            return;
-        }
-        if (action == GLFW_PRESS && (key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER)) {
-            app.filters.searchFocused = false;
-            app.filters.searchDragSelecting = false;
-            app.inputRouter.clearFocus();
-            app.uiDirty = true;
-            app.needsRender = true;
-            return;
-        }
-        if (action == GLFW_PRESS && ctrlOnly && key == GLFW_KEY_F) {
-            app.filters.searchInput.selectAll();
-            app.filters.searchCaretEpoch = std::chrono::steady_clock::now();
-            app.uiDirty = true;
-            app.needsRender = true;
-            return;
-        }
-        if (ctrlOnly && key == GLFW_KEY_A) {
-            app.filters.searchInput.selectAll();
-            app.filters.searchCaretEpoch = std::chrono::steady_clock::now();
-            app.uiDirty = true;
-            app.needsRender = true;
-            return;
-        }
-        if (ctrlOnly && key == GLFW_KEY_C) {
-            if (app.filters.searchInput.hasSelection()) {
-                platform::copyTextToClipboard(app.activeWindow(), app.filters.searchInput.selectedText());
-            }
-            return;
-        }
-        if (ctrlOnly && key == GLFW_KEY_X) {
-            if (app.filters.searchInput.hasSelection()) {
-                platform::copyTextToClipboard(app.activeWindow(), app.filters.searchInput.selectedText());
-                if (app.filters.searchInput.deleteSelection()) {
-                    app.filters.searchCaretEpoch = std::chrono::steady_clock::now();
-                    app.filters.applyAndRefresh(true);
-                }
-            }
-            return;
-        }
-        if (ctrlOnly && key == GLFW_KEY_V) {
-            if (const char* clip = glfwGetClipboardString(app.activeWindow()); clip != nullptr && *clip != '\0') {
-                std::string clean;
-                for (const char* p = clip; *p != '\0'; ++p) {
-                    if (*p == '\r' || *p == '\n') break;
-                    clean.push_back(*p);
-                }
-                if (app.filters.searchInput.insertUtf8(clean)) {
-                    app.filters.searchCaretEpoch = std::chrono::steady_clock::now();
-                    app.filters.applyAndRefresh(true);
-                }
-            }
-            return;
-        }
-        if (key == GLFW_KEY_BACKSPACE) {
-            if (app.filters.searchInput.backspace()) {
-                app.filters.searchCaretEpoch = std::chrono::steady_clock::now();
-                app.filters.applyAndRefresh(true);
-            }
-            return;
-        }
-        if (key == GLFW_KEY_DELETE) {
-            if (app.filters.searchInput.deleteForward()) {
-                app.filters.searchCaretEpoch = std::chrono::steady_clock::now();
-                app.filters.applyAndRefresh(true);
-            }
-            return;
-        }
-        if (key == GLFW_KEY_LEFT) {
-            app.filters.searchInput.moveCaretLeft(shift);
-            app.filters.searchCaretEpoch = std::chrono::steady_clock::now();
-            app.uiDirty = true;
-            app.needsRender = true;
-            return;
-        }
-        if (key == GLFW_KEY_RIGHT) {
-            app.filters.searchInput.moveCaretRight(shift);
-            app.filters.searchCaretEpoch = std::chrono::steady_clock::now();
-            app.uiDirty = true;
-            app.needsRender = true;
-            return;
-        }
-        if (key == GLFW_KEY_HOME) {
-            app.filters.searchInput.moveCaretHome(shift);
-            app.filters.searchCaretEpoch = std::chrono::steady_clock::now();
-            app.uiDirty = true;
-            app.needsRender = true;
-            return;
-        }
-        if (key == GLFW_KEY_END) {
-            app.filters.searchInput.moveCaretEnd(shift);
-            app.filters.searchCaretEpoch = std::chrono::steady_clock::now();
-            app.uiDirty = true;
-            app.needsRender = true;
-            return;
-        }
-        return;
-    }
-
     if (action == GLFW_PRESS) {
         if ((ctrlOnly && key == GLFW_KEY_F) ||
             (noMods && (mods & GLFW_MOD_SHIFT) == 0 && key == GLFW_KEY_SLASH)) {
-            if (app.explorerChromeVisible) {
+            if (app.explorerChromeVisible && app.controls.addressBar != nullptr &&
+                app.controls.addressBar->searchBox != nullptr) {
                 app.modals.closeDropdown();
-                app.filters.searchFocused = true;
-                app.filters.searchDragSelecting = false;
-                app.inputRouter.setFocus(app.controls.addressBar->searchBox);
-                app.filters.ignoreNextSearchSlash = (key == GLFW_KEY_SLASH);
-                app.filters.searchInput.selectAll();
-                app.filters.searchCaretEpoch = std::chrono::steady_clock::now();
-                app.uiDirty = true;
-                app.needsRender = true;
+                app.controls.addressBar->searchBox->focusAndSelectAll(
+                        /*suppressNextSlash=*/key == GLFW_KEY_SLASH);
                 return;
             }
         }

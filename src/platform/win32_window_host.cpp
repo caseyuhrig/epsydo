@@ -647,7 +647,7 @@ void WindowHost::setWindowIconForPath(const std::filesystem::path& path, const b
 
     win32_internal::AppIcons nextCustom = (!isDirectory && path.empty())
             ? win32_internal::AppIcons{}
-            : win32_internal::loadCustomPathIcons(path, isDirectory);
+            : win32_internal::loadPathWindowIcons(path, isDirectory);
 
     HICON bigIcon = nextCustom.big ? nextCustom.big.get() : impl_->appIcons.big.get();
     HICON smallIcon = nextCustom.smallIcon ? nextCustom.smallIcon.get() : impl_->appIcons.smallIcon.get();

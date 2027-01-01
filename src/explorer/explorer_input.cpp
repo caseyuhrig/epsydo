@@ -28,6 +28,7 @@ void onKey(GLFWwindow* window, const int key, const int scancode, const int acti
     if (app == nullptr) return;
     if (app->overlays.dispatchKey(*app, key, scancode, action, mods)) return;
     if (app->modals.isTransferInProgress()) return;
+    if (app->thumbnailMode && app->inputRouter.dispatchKey(app, key, scancode, action, mods)) return;
     app->activeViewMode().onKey(*app, key, scancode, action, mods);
 }
 

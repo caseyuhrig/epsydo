@@ -153,7 +153,7 @@ if(WIN32)
         src/platform/win32_shell_nav.cpp
         src/platform/win32_file_ops.cpp
         src/platform/win32_folder_watcher.cpp
-        src/platform/win32_audio_text.cpp
+        src/platform/win32_audio.cpp
         src/platform/win32_http.cpp
         src/platform/win32_install.cpp
         src/platform/win32_window_host.cpp
@@ -242,6 +242,7 @@ add_executable(epsydo
     src/ui/ui_tab_bar.cpp
     src/ui/ui_text_area.cpp
     src/ui/ui_text_input.cpp
+    src/ui/ui_title_bar.cpp
     src/ui/ui_toolbar.cpp
     src/ui/ui_tree_view.cpp
     src/ui/ui_window.cpp
