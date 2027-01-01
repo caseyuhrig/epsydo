@@ -733,6 +733,46 @@ RgbaBitmap extractGenericFolderIconRgba(const int maxDim) {
     return extractFileTypeIconRgba(std::filesystem::path("folder"), /*isDirectory=*/true, maxDim);
 }
 
+namespace {
+
+bool queryFolderIconResourceLocation(
+        const std::filesystem::path& fullPath,
+        const bool isCustom,
+        std::wstring& outDllPath,
+        int& outIndex) {
+    outDllPath.clear();
+    outIndex = 0;
+
+    if (isCustom && !fullPath.empty()) {
+        Microsoft::WRL::ComPtr<IShellItem> item;
+        if (SUCCEEDED(SHCreateItemFromParsingName(fullPath.c_str(), nullptr, IID_PPV_ARGS(&item))) && item) {
+            Microsoft::WRL::ComPtr<IExtractIconW> extractor;
+            if (SUCCEEDED(item->BindToHandler(nullptr, BHID_SFUIObject, IID_PPV_ARGS(&extractor))) && extractor) {
+                wchar_t iconFile[MAX_PATH]{};
+                int idx = 0;
+                UINT flags = 0;
+                if (SUCCEEDED(extractor->GetIconLocation(GIL_FORSHELL, iconFile, MAX_PATH, &idx, &flags)) &&
+                    (flags & GIL_NOTFILENAME) == 0 && iconFile[0] != L'\0') {
+                    outDllPath = iconFile;
+                    outIndex = idx;
+                    return true;
+                }
+            }
+        }
+    }
+
+    SHSTOCKICONINFO sii{};
+    sii.cbSize = sizeof(sii);
+    if (SUCCEEDED(SHGetStockIconInfo(SIID_FOLDER, SHGSI_ICONLOCATION, &sii)) && sii.szPath[0] != L'\0') {
+        outDllPath = sii.szPath;
+        outIndex = sii.iIcon;
+        return true;
+    }
+    return false;
+}
+
+}  // namespace
+
 namespace win32_internal {
 
 AppIcons loadPathWindowIcons(const std::filesystem::path& path, const bool isDirectory) {
@@ -750,24 +790,59 @@ AppIcons loadPathWindowIcons(const std::filesystem::path& path, const bool isDir
         if (!isDirectory) {
             // For non-directory windows (e.g. image viewer), keep the app icon unless the file has a custom icon.
             if (!hasReal || !isCustom) return icons;
-        } else if (!hasReal) {
-            // For directory windows (Explorer), always resolve at least the standard OS folder icon.
-            SHFILEINFOW genericInfo{};
-            if (SHGetFileInfoW(L"folder", FILE_ATTRIBUTE_DIRECTORY, &genericInfo, sizeof(genericInfo),
-                    SHGFI_USEFILEATTRIBUTES | SHGFI_SYSICONINDEX) == 0) {
-                return icons;
-            }
-            realIconIdx = genericInfo.iIcon;
         }
 
-        // Load a crisp HiDPI big icon (48x48 SHIL_EXTRALARGE -> 32x32 SHIL_LARGE -> SHGFI_LARGEICON)
-        // and a matching small icon (16x16 SHIL_SMALL -> SHGFI_SMALLICON).
-        const int bigOrder[2] = {SHIL_EXTRALARGE, SHIL_LARGE};
-        for (const int listId : bigOrder) {
-            Microsoft::WRL::ComPtr<IImageList> iml;
-            if (SUCCEEDED(SHGetImageList(listId, IID_PPV_ARGS(&iml))) && iml) {
-                if (SUCCEEDED(iml->GetIcon(realIconIdx, ILD_TRANSPARENT, icons.big.put())) && icons.big) {
-                    break;
+        // Request HiDPI-ready icon sizes (at least 48px big / 24px small so Windows 11's 125%-150% DPI
+        // taskbar renders the folder icon at full native 24 DIP size instead of a shrunken 16px bitmap).
+        const int bigPx = std::max(48, GetSystemMetrics(SM_CXICON));
+        const int smallPx = std::max(24, GetSystemMetrics(SM_CXSMICON));
+
+        if (isDirectory) {
+            std::wstring resDll;
+            int resIdx = 0;
+            if (queryFolderIconResourceLocation(hasReal ? full : std::filesystem::path{}, isCustom, resDll, resIdx)) {
+                HICON hBig = nullptr;
+                HICON hSmall = nullptr;
+                if (SHDefExtractIconW(resDll.c_str(), resIdx, 0, &hBig, &hSmall,
+                        MAKELONG(static_cast<WORD>(bigPx), static_cast<WORD>(smallPx))) == S_OK) {
+                    if (hBig != nullptr) icons.big.reset(hBig);
+                    if (hSmall != nullptr) icons.smallIcon.reset(hSmall);
+                }
+            }
+            if (!icons.big) {
+                SHSTOCKICONINFO sii{};
+                sii.cbSize = sizeof(sii);
+                if (!isCustom && SUCCEEDED(SHGetStockIconInfo(SIID_FOLDER, SHGSI_ICON | SHGSI_LARGEICON, &sii)) &&
+                    sii.hIcon != nullptr) {
+                    icons.big.reset(sii.hIcon);
+                }
+            }
+            if (!icons.smallIcon) {
+                SHSTOCKICONINFO sii{};
+                sii.cbSize = sizeof(sii);
+                if (!isCustom && SUCCEEDED(SHGetStockIconInfo(SIID_FOLDER, SHGSI_ICON | SHGSI_SMALLICON, &sii)) &&
+                    sii.hIcon != nullptr) {
+                    icons.smallIcon.reset(sii.hIcon);
+                }
+            }
+            if (!hasReal && (!icons.big || !icons.smallIcon)) {
+                SHFILEINFOW genericInfo{};
+                if (SHGetFileInfoW(L"folder", FILE_ATTRIBUTE_DIRECTORY, &genericInfo, sizeof(genericInfo),
+                        SHGFI_USEFILEATTRIBUTES | SHGFI_SYSICONINDEX) != 0) {
+                    realIconIdx = genericInfo.iIcon;
+                }
+            }
+        }
+
+        // Fallback to Windows system image list if SHDefExtractIconW didn't populate both sizes.
+        if (!icons.big && realIconIdx >= 0) {
+            const int bigOrder[2] = {SHIL_EXTRALARGE, SHIL_LARGE};
+            for (const int listId : bigOrder) {
+                Microsoft::WRL::ComPtr<IImageList> iml;
+                if (SUCCEEDED(SHGetImageList(listId, IID_PPV_ARGS(&iml))) && iml) {
+                    if (SUCCEEDED(iml->GetIcon(realIconIdx, ILD_TRANSPARENT, icons.big.put())) && icons.big) {
+                        break;
+                    }
                 }
             }
         }
@@ -781,9 +856,10 @@ AppIcons loadPathWindowIcons(const std::filesystem::path& path, const bool isDir
             }
         }
 
-        {
+        if (!icons.smallIcon && realIconIdx >= 0) {
+            const int smallList = (smallPx >= 24) ? SHIL_LARGE : SHIL_SMALL;
             Microsoft::WRL::ComPtr<IImageList> imlSmall;
-            if (SUCCEEDED(SHGetImageList(SHIL_SMALL, IID_PPV_ARGS(&imlSmall))) && imlSmall) {
+            if (SUCCEEDED(SHGetImageList(smallList, IID_PPV_ARGS(&imlSmall))) && imlSmall) {
                 (void)imlSmall->GetIcon(realIconIdx, ILD_TRANSPARENT, icons.smallIcon.put());
             }
         }

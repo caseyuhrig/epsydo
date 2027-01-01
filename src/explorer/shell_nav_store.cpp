@@ -23,17 +23,21 @@ int ShellNavStore::getOrLoadNavIconLayer(FilamentRuntime& gfx, const platform::N
 }
 
 int ShellNavStore::getOrLoadFolderIconLayer(FilamentRuntime& gfx, const std::filesystem::path& dir) {
-    if (defaultFolderIconLayer < 0) {
-        const platform::RgbaBitmap genericFolder = platform::extractGenericFolderIconRgba(UI_ICON_TEX_DIM);
-        if (!genericFolder.rgba.empty()) {
-            defaultFolderIconLayer = gfx.uploadIconRgba("__default_folder__", genericFolder);
+    if (dir.empty()) {
+        if (defaultFolderIconLayer < 0) {
+            const platform::RgbaBitmap genericFolder = platform::extractGenericFolderIconRgba(UI_ICON_TEX_DIM);
+            if (!genericFolder.rgba.empty()) {
+                defaultFolderIconLayer = gfx.uploadIconRgba("__default_folder__", genericFolder);
+            }
         }
+        return defaultFolderIconLayer;
     }
-    if (dir.empty()) return defaultFolderIconLayer;
     const std::string key = "tabdir:" + utf8FromPath(dir);
     if (const int existing = gfx.findIconLayer(key); existing >= 0) {
         return existing;
     }
+    // Always extract via IShellItemImageFactory first so normal folder tabs share the exact crisp
+    // edge-to-edge 24x24 Windows 11 folder icon (matching the sidebar) rather than padded SHIL_LARGE.
     const platform::PathIconResult res = platform::extractPathIconRgba(dir, /*isDirectory=*/true, UI_ICON_TEX_DIM);
     if (res.isCustom && !res.bitmap.rgba.empty()) {
         const int layer = gfx.uploadIconRgba(key, res.bitmap);
@@ -41,6 +45,12 @@ int ShellNavStore::getOrLoadFolderIconLayer(FilamentRuntime& gfx, const std::fil
     }
     if (defaultFolderIconLayer < 0 && !res.bitmap.rgba.empty()) {
         defaultFolderIconLayer = gfx.uploadIconRgba("__default_folder__", res.bitmap);
+    }
+    if (defaultFolderIconLayer < 0) {
+        const platform::RgbaBitmap genericFolder = platform::extractGenericFolderIconRgba(UI_ICON_TEX_DIM);
+        if (!genericFolder.rgba.empty()) {
+            defaultFolderIconLayer = gfx.uploadIconRgba("__default_folder__", genericFolder);
+        }
     }
     if (defaultFolderIconLayer >= 0) {
         gfx.aliasIconKey(key, defaultFolderIconLayer);
@@ -78,13 +88,6 @@ void ShellNavStore::ensureLoaded(FilamentRuntime& gfx) {
     if (initialized) return;
     initialized = true;
     templateRoots.clear();
-
-    if (defaultFolderIconLayer < 0) {
-        const platform::RgbaBitmap genericFolder = platform::extractGenericFolderIconRgba(UI_ICON_TEX_DIM);
-        if (!genericFolder.rgba.empty()) {
-            defaultFolderIconLayer = gfx.uploadIconRgba("__default_folder__", genericFolder);
-        }
-    }
 
     std::vector<platform::NavNode> roots = platform::loadRootNavNodes();
     templateRoots.reserve(roots.size());

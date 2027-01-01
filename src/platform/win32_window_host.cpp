@@ -6,11 +6,15 @@
 
 #include "platform/win32_internal.hpp"
 #include "platform/win32_raii.hpp"
+#include "core/logging.hpp"
 
 #include <windows.h>
 #include <dwmapi.h>
+#include <shellapi.h>
+#include <shlobj.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <memory>
 #include <string>
@@ -58,6 +62,7 @@ struct WindowHost::Impl {
     bool windowFocused = true;
 
     HWND ownerHwnd = nullptr;
+    std::wstring ownerClassName;
     win32_internal::AppIcons appIcons;
     win32_internal::AppIcons customWindowIcons;
     std::filesystem::path lastIconPath;
@@ -169,7 +174,7 @@ struct WindowHost::Impl {
     }
 
     inline static std::unordered_map<HWND, Impl*> gHwndToHost;
-    inline static int gHostRefCount = 0;
+    inline static std::atomic<uint64_t> gNextOwnerClassId{1};
 
     static Impl* findHost(HWND hwnd) {
         if (hwnd == nullptr) return nullptr;
@@ -185,6 +190,16 @@ struct WindowHost::Impl {
             }
         }
         Impl* host = findHost(hwnd);
+        if (msg == WM_GETICON && host != nullptr) {
+            HICON big = host->customWindowIcons.big ? host->customWindowIcons.big.get() : host->appIcons.big.get();
+            HICON smallIc = host->customWindowIcons.smallIcon ? host->customWindowIcons.smallIcon.get() : host->appIcons.smallIcon.get();
+            if (wParam == ICON_BIG && big != nullptr) {
+                return reinterpret_cast<LRESULT>(big);
+            }
+            if ((wParam == ICON_SMALL || wParam == ICON_SMALL2) && smallIc != nullptr) {
+                return reinterpret_cast<LRESULT>(smallIc);
+            }
+        }
         if (msg == WM_CLOSE) {
             if (host != nullptr) {
                 if (host->cb.blocksCloseAndContextMenu && host->cb.blocksCloseAndContextMenu()) {
@@ -520,10 +535,14 @@ WindowHost::~WindowHost() { detachAndDestroy(); }
 
 void WindowHost::initOwner(const Rect& initialRect, WindowHostCallbacks callbacks) {
     impl_->cb = std::move(callbacks);
-    Impl::gHostRefCount++;
 
     HINSTANCE instance = GetModuleHandleW(nullptr);
     impl_->appIcons = win32_internal::loadAppIcons();
+
+    // Give each WindowHost its own owner window class so GCLP_HICON / GCLP_HICONSM can be updated
+    // independently per window (folder icon for Explorer windows, app icon for Image Viewers).
+    impl_->ownerClassName = std::wstring(OWNER_WINDOW_CLASS) + L"_" +
+            std::to_wstring(Impl::gNextOwnerClassId.fetch_add(1, std::memory_order_relaxed));
 
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
@@ -531,12 +550,12 @@ void WindowHost::initOwner(const Rect& initialRect, WindowHostCallbacks callback
     wc.hInstance = instance;
     wc.hIcon = impl_->appIcons.big.get();
     wc.hIconSm = impl_->appIcons.smallIcon.get();
-    wc.lpszClassName = OWNER_WINDOW_CLASS;
+    wc.lpszClassName = impl_->ownerClassName.c_str();
     RegisterClassExW(&wc);
 
     impl_->ownerHwnd = CreateWindowExW(
             WS_EX_APPWINDOW | WS_EX_LAYERED,
-            OWNER_WINDOW_CLASS,
+            impl_->ownerClassName.c_str(),
             L"epsydo",
             WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU,
             initialRect.x, initialRect.y, 1, 1,
@@ -607,10 +626,10 @@ void WindowHost::detachAndDestroy() {
         Impl::gHwndToHost.erase(impl_->ownerHwnd);
         DestroyWindow(impl_->ownerHwnd);
         impl_->ownerHwnd = nullptr;
-        if (--Impl::gHostRefCount <= 0) {
-            Impl::gHostRefCount = 0;
-            UnregisterClassW(OWNER_WINDOW_CLASS, GetModuleHandleW(nullptr));
-        }
+    }
+    if (!impl_->ownerClassName.empty()) {
+        UnregisterClassW(impl_->ownerClassName.c_str(), GetModuleHandleW(nullptr));
+        impl_->ownerClassName.clear();
     }
     impl_->customWindowIcons.big.reset();
     impl_->customWindowIcons.smallIcon.reset();
@@ -648,9 +667,26 @@ void WindowHost::setWindowIconForPath(const std::filesystem::path& path, const b
     win32_internal::AppIcons nextCustom = (!isDirectory && path.empty())
             ? win32_internal::AppIcons{}
             : win32_internal::loadPathWindowIcons(path, isDirectory);
+    if (isDirectory && !nextCustom.big) {
+        app_log::logError("setWindowIconForPath: failed to load folder icon");
+    }
 
     HICON bigIcon = nextCustom.big ? nextCustom.big.get() : impl_->appIcons.big.get();
     HICON smallIcon = nextCustom.smallIcon ? nextCustom.smallIcon.get() : impl_->appIcons.smallIcon.get();
+
+    // Store nextCustom BEFORE updating class/window icons so any synchronous WM_GETICON sees the new
+    // handles, while keeping the previous icons alive until Windows switches over.
+    win32_internal::AppIcons oldCustom = std::move(impl_->customWindowIcons);
+    impl_->customWindowIcons = std::move(nextCustom);
+
+    if (impl_->ownerHwnd != nullptr && IsWindow(impl_->ownerHwnd)) {
+        if (bigIcon != nullptr) {
+            SetClassLongPtrW(impl_->ownerHwnd, GCLP_HICON, reinterpret_cast<LONG_PTR>(bigIcon));
+        }
+        if (smallIcon != nullptr) {
+            SetClassLongPtrW(impl_->ownerHwnd, GCLP_HICONSM, reinterpret_cast<LONG_PTR>(smallIcon));
+        }
+    }
 
     auto applyIcons = [&](HWND hwnd) {
         if (hwnd == nullptr || !IsWindow(hwnd)) return;
@@ -666,9 +702,11 @@ void WindowHost::setWindowIconForPath(const std::filesystem::path& path, const b
     for (const auto& slot : impl_->slots) {
         applyIcons(slot.hwnd);
     }
-
-    // Release previous custom HICONs only after WM_SETICON has switched Windows to the new handles.
-    impl_->customWindowIcons = std::move(nextCustom);
+    if (impl_->shown && impl_->ownerHwnd != nullptr && IsWindow(impl_->ownerHwnd)) {
+        SetWindowPos(impl_->ownerHwnd, nullptr, 0, 0, 0, 0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    }
+    (void)oldCustom;
 }
 
 void WindowHost::getClientSize(const int slotIndex, int& width, int& height) const {
@@ -761,6 +799,16 @@ void WindowHost::revealFirstWindow(const int slotIndex) {
     if (impl_->ownerHwnd != nullptr && IsWindow(impl_->ownerHwnd)) {
         SetWindowPos(impl_->ownerHwnd, HWND_TOP, 0, 0, 0, 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_NOACTIVATE);
+        // Re-assert WM_SETICON after ownerHwnd becomes visible so Windows 11's XAML taskbar
+        // latches the active folder/window icon on initial reveal.
+        HICON bigIcon = impl_->customWindowIcons.big ? impl_->customWindowIcons.big.get() : impl_->appIcons.big.get();
+        HICON smallIcon = impl_->customWindowIcons.smallIcon ? impl_->customWindowIcons.smallIcon.get() : impl_->appIcons.smallIcon.get();
+        if (bigIcon != nullptr) {
+            SendMessageW(impl_->ownerHwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(bigIcon));
+        }
+        if (smallIcon != nullptr) {
+            SendMessageW(impl_->ownerHwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(smallIcon));
+        }
     }
     if (slot.window != nullptr) {
         glfwShowWindow(slot.window);

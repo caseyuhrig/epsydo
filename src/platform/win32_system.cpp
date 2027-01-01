@@ -126,13 +126,15 @@ bool isSystemDarkMode() {
 
 AppIcons loadAppIcons() {
     HINSTANCE instance = GetModuleHandleW(nullptr);
+    const int bigPx = std::max(48, GetSystemMetrics(SM_CXICON));
+    const int smallPx = std::max(24, GetSystemMetrics(SM_CXSMICON));
     AppIcons icons;
     icons.big.reset(static_cast<HICON>(LoadImageW(
             instance, MAKEINTRESOURCEW(kAppIconResourceId), IMAGE_ICON,
-            GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR)));
+            bigPx, bigPx, LR_DEFAULTCOLOR)));
     icons.smallIcon.reset(static_cast<HICON>(LoadImageW(
             instance, MAKEINTRESOURCEW(kAppIconResourceId), IMAGE_ICON,
-            GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR)));
+            smallPx, smallPx, LR_DEFAULTCOLOR)));
     return icons;
 }
 
