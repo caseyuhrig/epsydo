@@ -65,21 +65,13 @@ std::filesystem::path normalizeDirectoryPath(const std::filesystem::path& dirPat
 }
 
 bool sameFilename(const std::filesystem::path& a, const std::filesystem::path& b) {
-#ifdef _WIN32
-    return file_utils::asciiLower(file_utils::utf8FromPath(a.filename())) ==
-           file_utils::asciiLower(file_utils::utf8FromPath(b.filename()));
-#else
-    return a.filename() == b.filename();
-#endif
+    return file_utils::normalizeFilenameKey(file_utils::utf8FromPath(a.filename())) ==
+           file_utils::normalizeFilenameKey(file_utils::utf8FromPath(b.filename()));
 }
 
 bool sameDirectory(const std::filesystem::path& a, const std::filesystem::path& b) {
-#ifdef _WIN32
-    return file_utils::asciiLower(file_utils::utf8FromPath(a)) ==
-           file_utils::asciiLower(file_utils::utf8FromPath(b));
-#else
-    return a == b;
-#endif
+    return file_utils::normalizeFilenameKey(file_utils::utf8FromPath(a)) ==
+           file_utils::normalizeFilenameKey(file_utils::utf8FromPath(b));
 }
 
 }  // namespace
@@ -494,11 +486,7 @@ size_t FolderIndex::removeFiles(const std::vector<std::filesystem::path>& filePa
         const std::filesystem::path normalized = normalizeDirectoryPath(filePath);
         const std::filesystem::path fileDir = normalizeDirectoryPath(normalized.parent_path());
         if (!sameDirectory(directory_, fileDir)) continue;
-#ifdef _WIN32
-        targets.insert(file_utils::asciiLower(file_utils::utf8FromPath(normalized.filename())));
-#else
-        targets.insert(file_utils::utf8FromPath(normalized.filename()));
-#endif
+        targets.insert(file_utils::normalizeFilenameKey(file_utils::utf8FromPath(normalized.filename())));
     }
     if (targets.empty()) return 0;
 
@@ -508,11 +496,7 @@ size_t FolderIndex::removeFiles(const std::vector<std::filesystem::path>& filePa
         size_t removedBeforeCurrent = 0;
         size_t writePos = 0;
         for (size_t i = 0; i < entries_.size(); i++) {
-#ifdef _WIN32
-            const std::string key = file_utils::asciiLower(entries_[i].filenameUtf8);
-#else
-            const std::string& key = entries_[i].filenameUtf8;
-#endif
+            const std::string key = file_utils::normalizeFilenameKey(entries_[i].filenameUtf8);
             if (targets.find(key) != targets.end()) {
                 if (i < currentIndex_) removedBeforeCurrent++;
                 continue;
@@ -542,11 +526,7 @@ size_t FolderIndex::removeFiles(const std::vector<std::filesystem::path>& filePa
         if (list.empty()) return 0;
         size_t writePos = 0;
         for (size_t i = 0; i < list.size(); i++) {
-#ifdef _WIN32
-            const std::string key = file_utils::asciiLower(list[i].filenameUtf8);
-#else
-            const std::string& key = list[i].filenameUtf8;
-#endif
+            const std::string key = file_utils::normalizeFilenameKey(list[i].filenameUtf8);
             if (targets.find(key) != targets.end()) {
                 continue;
             }

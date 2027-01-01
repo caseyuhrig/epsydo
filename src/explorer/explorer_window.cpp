@@ -4,10 +4,6 @@
 #include "explorer/view_mode/explorer_view_mode.hpp"
 #include "explorer/view_mode/image_view_mode.hpp"
 
-#include <filament/Engine.h>
-#include <filament/Scene.h>
-#include <utils/EntityManager.h>
-
 #include <GLFW/glfw3.h>
 
 #include <filesystem>
@@ -206,6 +202,34 @@ void ExplorerWindow::renderExplorerUi(
             thumbCaptionsVisible, thumbSelection.size(),
             currentVisibleCaptions, currentVisibleTvOverlays, currentSelectedTiles);
 
+    // Draw anti-aliased favorite stars on visible favorited thumbnail tiles.
+    if (!thumbFiles.empty() && !favorites.empty()) {
+        const ThumbGridMetrics m = thumbGrid.computeMetrics(fbWidth, fbHeight);
+        const int pad = explorerChromeVisible ? 8 : thumbLayout.pageMargin;
+        int firstRow = 0, lastRow = -1;
+        m.visibleRowRange(thumbScrollY, pad, firstRow, lastRow);
+        const float starSize = std::clamp(static_cast<float>(thumbLayout.cellSize) * 0.14f, 18.0f, 30.0f);
+        const float margin = 6.0f;
+        const float gridTop = static_cast<float>(m.gridY);
+        const float gridBot = static_cast<float>(m.gridY + m.gridH);
+        for (int row = firstRow; row <= lastRow; row++) {
+            size_t rowStart = 0, rowEnd = 0;
+            m.rowRange(row, thumbFiles.size(), rowStart, rowEnd);
+            for (size_t idx = rowStart; idx < rowEnd; idx++) {
+                if (isThumbDirectory(idx)) continue;
+                if (!favorites.contains(thumbFiles[idx])) continue;
+                const ThumbTileBox box = m.tileAt(idx, thumbLayout.cellSize, pad);
+                const float cellY = static_cast<float>(m.gridY) + box.y - static_cast<float>(thumbScrollY);
+                const float x1 = box.x + box.w - margin;
+                const float x0 = x1 - starSize;
+                const float y0 = cellY + margin;
+                const float y1 = y0 + starSize;
+                if (y0 < gridTop || y1 > gridBot) continue;
+                mb.star(x0, y0, x1, y1);
+            }
+        }
+    }
+
     drawUiWindowBorder(mb, theme, fbWidth, fbHeight, dpi, borderPx, explorerFocused);
 }
 
@@ -366,48 +390,9 @@ void ExplorerWindow::destroy() {
     prefetcher.stop();
     thumbCache.stop();
     if (surface.engine != nullptr) {
-        filament::Engine* eng = surface.engine;
-        filament::Scene* sc = surface.scene;
-        eng->flushAndWait();
-        starMesh.destroy(eng, sc);
-        if (starMaterialInstance != nullptr) {
-            eng->destroy(starMaterialInstance);
-            starMaterialInstance = nullptr;
-        }
-        thumbGridMesh.destroy(eng, sc);
-        if (thumbArrayTexture != nullptr) {
-            eng->destroy(thumbArrayTexture);
-            thumbArrayTexture = nullptr;
-        }
-        if (thumbMaterialInstance != nullptr) {
-            eng->destroy(thumbMaterialInstance);
-            thumbMaterialInstance = nullptr;
-        }
-        if (quadInScene && sc != nullptr) {
-            sc->remove(quadEntity);
-            quadInScene = false;
-        }
-        if (quadEntity) {
-            eng->destroy(quadEntity);
-            utils::EntityManager::get().destroy(quadEntity);
-            quadEntity = {};
-        }
-        if (imageTexture != nullptr) {
-            eng->destroy(imageTexture);
-            imageTexture = nullptr;
-        }
-        if (materialInstance != nullptr) {
-            eng->destroy(materialInstance);
-            materialInstance = nullptr;
-        }
-        if (vertexBuffer != nullptr) {
-            eng->destroy(vertexBuffer);
-            vertexBuffer = nullptr;
-        }
-        if (indexBuffer != nullptr) {
-            eng->destroy(indexBuffer);
-            indexBuffer = nullptr;
-        }
+        surface.flushAndWait();
+        thumbArray.destroy(surface.engine, surface.scene);
+        imageQuad.destroy(surface.engine, surface.scene);
     }
     surface.destroy();
     windowHost.detachAndDestroy();

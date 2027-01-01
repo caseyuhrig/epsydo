@@ -132,7 +132,7 @@ target_link_libraries(cobbletext PRIVATE
 )
 
 set(MATERIAL_INCLUDES "")
-foreach(name image thumb_grid star ui)
+foreach(name image thumb_grid ui)
     set(material_out "${CMAKE_CURRENT_BINARY_DIR}/${name}_material.inc")
     add_custom_command(
         OUTPUT "${material_out}"
@@ -174,7 +174,9 @@ add_executable(epsydo
     src/explorer/explorer_context_menu.cpp
     src/explorer/explorer_input.cpp
     src/explorer/shell_nav_store.cpp
+    src/gfx/filament_image_quad.cpp
     src/gfx/filament_runtime.cpp
+    src/gfx/filament_thumb_array.cpp
     src/gfx/filament_window_surface.cpp
     src/ui/theme.cpp
     src/explorer/explorer_window.cpp

@@ -48,7 +48,7 @@ void ImageViewMode::onExternalFolderChange(ExplorerWindow& app) {
             return;
         }
         app.prefetcher.requestNeighbors();
-        app.starDirty = true;
+        app.uiDirty = true;
         app.needsRender = true;
         return;
     }

@@ -25,6 +25,14 @@ std::string formatBytes(uint64_t bytes);
 std::string asciiLower(std::string_view s);
 std::string lowerExtensionUtf8(const std::filesystem::path& p);
 
+// Platform-aware path key helpers (case-insensitive & backslash-normalized on Windows, exact on POSIX).
+char preferredPathSeparator();
+std::string normalizeFilenameKey(std::string_view nameUtf8);
+std::string normalizePathKey(const std::filesystem::path& p);
+bool pathsEqual(const std::filesystem::path& a, const std::filesystem::path& b);
+std::string cleanFolderPathString(std::string raw);
+std::string normalizeFolderKeyString(std::string_view raw);
+
 const std::vector<std::string_view>& supportedImageExtensions();
 bool isImagePath(const std::filesystem::path& p);
 bool isVideoPath(const std::filesystem::path& p);

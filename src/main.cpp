@@ -12,12 +12,10 @@
 #include "explorer/explorer_types.hpp"
 #include "explorer/explorer_app.hpp"
 #include "explorer/explorer_window.hpp"
+#include "gfx/filament_runtime.hpp"
 #include "media/image_io.hpp"
 #include "platform/platform.hpp"
 
-#include <utils/Panic.h>
-
-#include <cstdlib>
 #include <exception>
 #include <filesystem>
 #include <optional>
@@ -26,11 +24,6 @@
 #include <vector>
 
 namespace {
-
-void onFilamentPanic(void*, const utils::Panic& panic) {
-    app_log::reportFatalException(panic.what(), "Filament Panic");
-    std::_Exit(1);
-}
 
 struct CommandLineOptions {
     bool install = false;
@@ -77,7 +70,7 @@ int main(int argc, char** argv) {
     }
 
     app_log::initLogging();
-    utils::Panic::setPanicHandler(onFilamentPanic, nullptr);
+    FilamentRuntime::installPanicHandler();
 
     log(std::string("=== epsydo started (build ") + __DATE__ + " " + __TIME__ + ") ===");
 

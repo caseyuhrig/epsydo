@@ -40,7 +40,6 @@ void FavoritesController::syncToSiblingWindows() {
         } else if (win->thumbnailMode) {
             win->thumbGridDirty = true;
         }
-        win->starDirty = true;
         win->uiDirty = true;
         win->needsRender = true;
         // Present immediately so a background Explorer window behind the Image Viewer
@@ -70,7 +69,6 @@ void FavoritesController::pollExternalChange(const bool force) {
     } else if (win_.thumbnailMode) {
         win_.thumbGridDirty = true;
     }
-    win_.starDirty = true;
     win_.uiDirty = true;
     win_.needsRender = true;
 }
@@ -94,7 +92,7 @@ void FavoritesController::toggleFavorite() {
     } else if (win_.thumbnailMode) {
         win_.thumbGridDirty = true;
     }
-    win_.starDirty = true;
+    win_.uiDirty = true;
     win_.needsRender = true;
 
     syncToSiblingWindows();

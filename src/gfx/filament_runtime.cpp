@@ -6,13 +6,20 @@
 #include <filament/Engine.h>
 #include <filament/Material.h>
 #include <filament/Texture.h>
+#include <utils/Panic.h>
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <stdexcept>
 #include <utility>
 
 namespace {
+
+void onFilamentPanic(void*, const utils::Panic& panic) {
+    app_log::reportFatalException(panic.what(), "Filament Panic");
+    std::_Exit(1);
+}
 
 constexpr uint8_t UI_MATERIAL[] = {
 #include "ui_material.inc"
@@ -63,6 +70,10 @@ FilamentRuntime::~FilamentRuntime() {
     destroy();
 }
 
+void FilamentRuntime::installPanicHandler() {
+    utils::Panic::setPanicHandler(onFilamentPanic, nullptr);
+}
+
 void FilamentRuntime::init() {
     if (engine != nullptr) return;
     engine = filament::Engine::Builder()
@@ -73,9 +84,29 @@ void FilamentRuntime::init() {
     }
     app_log::logInfo("Filament Vulkan engine initialized");
 
-    uiMaterial = filament::Material::Builder()
-            .package(UI_MATERIAL, sizeof(UI_MATERIAL))
+    uiMaterial = createMaterial(UI_MATERIAL, sizeof(UI_MATERIAL));
+}
+
+filament::Material* FilamentRuntime::createMaterial(const uint8_t* packageData, const size_t packageSize) {
+    if (engine == nullptr || packageData == nullptr || packageSize == 0) return nullptr;
+    return filament::Material::Builder()
+            .package(packageData, packageSize)
             .build(*engine);
+}
+
+void FilamentRuntime::destroyMaterial(filament::Material*& material) {
+    if (engine != nullptr && material != nullptr) {
+        engine->destroy(material);
+    }
+    material = nullptr;
+}
+
+void FilamentRuntime::flush() const {
+    if (engine != nullptr) engine->flush();
+}
+
+void FilamentRuntime::flushAndWait() const {
+    if (engine != nullptr) engine->flushAndWait();
 }
 
 void FilamentRuntime::ensureUiInitialized(const float dpi) {

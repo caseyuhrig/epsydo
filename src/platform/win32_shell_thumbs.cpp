@@ -566,7 +566,7 @@ ShellThumbResult extractFileThumbnailRgbaEx(
     }
 }
 
-RgbaBitmap extractFileTypeIconRgba(
+static RgbaBitmap extractFileTypeIconRgba(
         const std::filesystem::path& filePath, const bool isDirectory, const int maxDim) {
     try {
         if (maxDim <= 0) return {};

@@ -2,6 +2,7 @@
 
 #include <filament/Material.h>
 #include <filament/TextureSampler.h>
+#include <filament/Viewport.h>
 #include <utils/EntityManager.h>
 
 #include <utility>
@@ -50,6 +51,25 @@ void FilamentWindowSurface::setClearColor(const float r, const float g, const fl
         if (slot.renderer != nullptr) {
             slot.renderer->setClearOptions(clear);
         }
+    }
+}
+
+void FilamentWindowSurface::setSlotViewport(
+        WindowSlot& slot, const int left, const int bottom, const int width, const int height) {
+    if (slot.view != nullptr && width > 0 && height > 0) {
+        slot.view->setViewport({left, bottom, static_cast<uint32_t>(width), static_cast<uint32_t>(height)});
+    }
+}
+
+void FilamentWindowSurface::flush() const {
+    if (engine != nullptr) {
+        engine->flush();
+    }
+}
+
+void FilamentWindowSurface::flushAndWait() const {
+    if (engine != nullptr) {
+        engine->flushAndWait();
     }
 }
 

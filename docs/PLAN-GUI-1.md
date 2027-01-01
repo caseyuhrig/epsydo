@@ -4,7 +4,7 @@
 
 This plan captures the next architectural phase for `src/ui/` and `src/explorer/` following the initial layer split (`src/{core,media,ui,explorer,platform}/`), `Theme` rename, `IUiWindowHost` decoupling, breadcrumb/tab models, and `LayoutManager` / `ExplicitLayout` introduction.
 
-See also: [`docs/ui.md`](ui.md) for the broader unified Vulkan UI vision and [`docs/architecture.md`](architecture.md) for the current source layout.
+See also: [`docs/architecture.md`](architecture.md) for the current source layout.
 
 ---
 

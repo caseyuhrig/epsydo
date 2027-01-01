@@ -101,7 +101,6 @@ public:
     // Explorer-specific Filament materials (built on gfx.engine)
     filament::Material* imageMaterial = nullptr;
     filament::Material* thumbMaterial = nullptr;
-    filament::Material* starMaterial = nullptr;
 
     // Multi-window registry & pending cross-window requests
     WindowId nextWindowId = 1;

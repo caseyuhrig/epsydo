@@ -9,7 +9,7 @@
 #include <vector>
 
 // Owns the shared OS shell namespace tree template and resolves sidebar/folder icons
-// into the reusable UiRuntime icon atlas.
+// into the reusable FilamentRuntime icon atlas.
 class ShellNavStore {
 public:
     std::vector<NavTreeItem> templateRoots;

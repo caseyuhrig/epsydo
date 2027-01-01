@@ -445,7 +445,6 @@ void CommandRouter::handleExplorerAction(const ExplorerHitResult& hit, const boo
                     win_.thumbGrid.ensureSelectedVisible(win_.active().viewportWidth, win_.active().viewportHeight);
                     win_.thumbQueueDirty = true;
                     win_.thumbGridDirty = true;
-                    win_.starDirty = true;
                     win_.uiDirty = true;
                     win_.needsRender = true;
                 } else {
@@ -1043,7 +1042,6 @@ void CommandRouter::executeContextMenuAction(const ExplorerContextAction act) {
                     win_.thumbGrid.ensureSelectedVisible(win_.active().viewportWidth, win_.active().viewportHeight);
                     win_.thumbQueueDirty = true;
                     win_.thumbGridDirty = true;
-                    win_.starDirty = true;
                     win_.uiDirty = true;
                     win_.needsRender = true;
                 } else {

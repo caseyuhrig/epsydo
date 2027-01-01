@@ -92,10 +92,3 @@ inline WindowRect centeredWindowRect(const int contentWidth, const int contentHe
     rect.y = monitor.y + (monitor.height - rect.height) / 2;
     return rect;
 }
-
-inline void showUserMessage(const std::string& message, const bool isError) {
-    const bool wroteConsole = platform::writeConsole(message);
-    if (!wroteConsole) {
-        platform::showMessageDialog(nullptr, "epsydo", message, isError);
-    }
-}

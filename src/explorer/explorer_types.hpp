@@ -27,6 +27,7 @@
 // implementations live in src/core/file_utils.{hpp,cpp} and src/core/logging.{hpp,cpp}).
 using file_utils::formatBytes;
 using file_utils::pathFromUtf8;
+using file_utils::pathsEqual;
 using file_utils::resolveFullPath;
 using file_utils::resolveFullPathKeepLink;
 using file_utils::stripTrailingSeparators;
@@ -40,9 +41,11 @@ inline void logError(const std::string& line) {
     app_log::logError(line);
 }
 
-inline bool pathsEqual(const std::filesystem::path& a, const std::filesystem::path& b) {
-    if (a.empty() || b.empty()) return false;
-    return FavoritesStore::normalizeKey(a) == FavoritesStore::normalizeKey(b);
+inline void showUserMessage(const std::string& message, const bool isError) {
+    const bool wroteConsole = platform::writeConsole(message);
+    if (!wroteConsole) {
+        platform::showMessageDialog(nullptr, "epsydo", message, isError);
+    }
 }
 
 enum class WindowCommandKind {

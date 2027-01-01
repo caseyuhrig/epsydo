@@ -163,7 +163,7 @@ void HoverPreviewPlayer::tick(ExplorerWindow& app) {
         }
         int fw = 0, fh = 0;
         if (stream_->takeLatestFrame(frameScratch_, fw, fh)) {
-            if (app.thumbArrayTexture != nullptr &&
+            if (app.thumbArray.hasTexture() &&
                 fw > 0 && fh > 0 &&
                 fw <= ThumbCache::MAX_THUMB_DIM && fh <= ThumbCache::MAX_THUMB_DIM) {
                 auto mips = ThumbCache::buildMipChain(
@@ -173,11 +173,10 @@ void HoverPreviewPlayer::tick(ExplorerWindow& app) {
                 for (uint8_t level = 0; level < uploadLevels; level++) {
                     ThumbMipLevel& m = mips[level];
                     if (m.width <= 0 || m.height <= 0 || m.rgba.empty()) continue;
-                    app.thumbArrayTexture->setImage(*app.surface.engine, level,
+                    app.thumbArray.uploadMipRegion(app.surface.engine, level,
                             0, 0, THUMB_VIDEO_PREVIEW_LAYER,
-                            static_cast<uint32_t>(m.width), static_cast<uint32_t>(m.height), 1,
-                            pixelBufferFromVector(std::move(m.rgba),
-                                    filament::Texture::Format::RGBA, filament::Texture::Type::UBYTE));
+                            static_cast<uint32_t>(m.width), static_cast<uint32_t>(m.height),
+                            std::move(m.rgba));
                 }
                 if (!hasFrame_ || frameW_ != fw || frameH_ != fh) {
                     hasFrame_ = true;

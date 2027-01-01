@@ -59,6 +59,9 @@ struct FilamentWindowSurface {
     void initSceneAndSlots(filament::Engine* eng, platform::WindowHost& host, float clearSrgb);
 
     void setClearColor(float r, float g, float b, float a = 1.0f);
+    void setSlotViewport(WindowSlot& slot, int left, int bottom, int width, int height);
+    void flush() const;
+    void flushAndWait() const;
     bool ensureSwapChainSized(WindowSlot& slot, int fbWidth, int fbHeight, platform::WindowHost& host, bool& outResized);
     bool presentSlot(WindowSlot& slot, bool mustPresent);
 

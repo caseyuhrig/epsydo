@@ -280,6 +280,22 @@ public:
         pushQuad(v0, v1, v2, v3);
     }
 
+    // Anti-aliased 5-pointed SDF star (mode 3 in ui.mat).
+    void star(const float x0, const float y0, const float x1, const float y1,
+              const ThemeColor fill = {255, 224, 0, 128},
+              const ThemeColor border = {0, 0, 0, 255},
+              const float borderSdfWidth = 0.13f) {
+        if (x1 <= x0 || y1 <= y0 || (fill.a == 0 && border.a == 0)) return;
+        const float rf = fill.rf(), gf = fill.gf(), bf = fill.bf(), af = fill.af();
+        const float br = border.rf(), bg = border.gf(), bb = border.bf(), ba = border.af();
+        // UV0 spans [-1, 1]^2 with +Y up so sdStar5 points upright.
+        const UiVertex v0{ndcX(x0), ndcY(y0), 0.0f, rf, gf, bf, af, -1.0f,  1.0f, 3.0f, borderSdfWidth, br, bg, bb, ba};
+        const UiVertex v1{ndcX(x1), ndcY(y0), 0.0f, rf, gf, bf, af,  1.0f,  1.0f, 3.0f, borderSdfWidth, br, bg, bb, ba};
+        const UiVertex v2{ndcX(x1), ndcY(y1), 0.0f, rf, gf, bf, af,  1.0f, -1.0f, 3.0f, borderSdfWidth, br, bg, bb, ba};
+        const UiVertex v3{ndcX(x0), ndcY(y1), 0.0f, rf, gf, bf, af, -1.0f, -1.0f, 3.0f, borderSdfWidth, br, bg, bb, ba};
+        pushQuad(v0, v1, v2, v3);
+    }
+
     void emitGlyphQuads(const std::vector<UiGlyphQuad>& quads, const ThemeColor c,
                         const UiRect* clip = nullptr) {
         if (c.a == 0) return;

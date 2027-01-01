@@ -44,66 +44,11 @@ std::string sanitizeProfileName(std::string name) {
 }
 
 std::string cleanFolderPathString(std::string raw) {
-    raw = trimWhitespace(std::move(raw));
-    if (raw.empty()) return {};
-
-    // Strip any accidental quotes (Windows paths cannot contain '"').
-    raw.erase(std::remove(raw.begin(), raw.end(), '"'), raw.end());
-    if (raw.empty()) return {};
-
-#ifdef _WIN32
-    for (char& ch : raw) {
-        if (ch == '/') ch = '\\';
-    }
-    // Collapse duplicate backslashes except leading UNC prefix ("\\server\share").
-    std::string collapsed;
-    collapsed.reserve(raw.size());
-    const bool isUnc = raw.size() >= 2 && raw[0] == '\\' && raw[1] == '\\';
-    size_t startIdx = 0;
-    if (isUnc) {
-        collapsed = "\\\\";
-        startIdx = 2;
-        while (startIdx < raw.size() && raw[startIdx] == '\\') startIdx++;
-    }
-    for (size_t i = startIdx; i < raw.size(); i++) {
-        if (raw[i] == '\\' && !collapsed.empty() && collapsed.back() == '\\') {
-            continue;
-        }
-        collapsed.push_back(raw[i]);
-    }
-    raw = std::move(collapsed);
-
-    // Strip trailing backslashes except drive roots ("C:\") and bare UNC prefix.
-    while (raw.size() > 1 && raw.back() == '\\') {
-        if (raw.size() == 3 && std::isalpha(static_cast<unsigned char>(raw[0])) && raw[1] == ':') {
-            break;  // Keep "C:\"
-        }
-        if (isUnc && raw.size() == 2) {
-            break;
-        }
-        raw.pop_back();
-    }
-    // Normalize bare drive letter ("C:") to "C:\".
-    if (raw.size() == 2 && std::isalpha(static_cast<unsigned char>(raw[0])) && raw[1] == ':') {
-        raw.push_back('\\');
-    }
-#else
-    while (raw.size() > 1 && raw.back() == '/') {
-        raw.pop_back();
-    }
-#endif
-    return raw;
+    return file_utils::cleanFolderPathString(std::move(raw));
 }
 
 std::string normalizeFolderKeyFromString(const std::string& raw) {
-    std::string cleaned = cleanFolderPathString(raw);
-    if (cleaned.empty()) return {};
-#ifdef _WIN32
-    for (char& ch : cleaned) {
-        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-    }
-#endif
-    return cleaned;
+    return file_utils::normalizeFolderKeyString(raw);
 }
 
 std::string formatFolderDisplayPath(const std::filesystem::path& folderPath) {

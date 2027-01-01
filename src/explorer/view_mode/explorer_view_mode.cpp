@@ -106,7 +106,6 @@ void ExplorerViewMode::onExternalFolderChange(ExplorerWindow& app) {
     app.thumbGrid.ensureSelectedVisible(app.active().viewportWidth, app.active().viewportHeight);
     app.thumbQueueDirty = true;
     app.thumbGridDirty = true;
-    app.starDirty = true;
     app.uiDirty = true;
     app.needsRender = true;
 }

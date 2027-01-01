@@ -22,8 +22,6 @@ This document covers the internal architecture, rendering pipeline, media/thumbn
 - **Notifications & Modals:** Themed Vulkan modals (Rename, Delete with link-target detection, New Folder, confirmation prompts), a 5-tone toast overlay (Info, Positive, Warning, Danger, Custom) with distinct chimes, and a toggleable HUD status pill.
 - **System Integration:** Automatic light/dark system theme tracking, live folder watching, resizable OS shell navigation tree (Quick Access, drives, lazy-loaded folders), and built-in `install`/`uninstall` commands managing `~/.epsydo/bin`, user `PATH`, file associations, and shell context-menu entries.
 
-See [ui.md](ui.md) for the planned unified Vulkan UI toolkit refactor (`src/ui/`).
-
 ---
 
 ## Thumbnail & Media Pipeline
@@ -78,14 +76,14 @@ The codebase is organized into clear, decoupled layers so reusable UI controls, 
   - Core & theming: `theme.{hpp,cpp}`, `layout_manager.hpp`, `container_layouts.{hpp,cpp}`, `ui_control.{hpp,cpp}`, `ui_window.{hpp,cpp}`, `window_helpers.hpp`, `ui_input_router.{hpp,cpp}`, `ui_icons.{hpp,cpp}`, `ui_primitives.hpp`, `ui_font.{hpp,cpp}`, `ui_text_input.{hpp,cpp}`, `ui_window_host.hpp`
   - Reusable controls: `ui_tab_bar.{hpp,cpp}`, `ui_address_bar.{hpp,cpp}`, `ui_breadcrumb_bar.{hpp,cpp}`, `ui_search_box.{hpp,cpp}`, `ui_toolbar.{hpp,cpp}`, `ui_dropdown_menu.{hpp,cpp}`, `ui_tree_view.{hpp,cpp}`, `ui_split_pane.{hpp,cpp}`, `ui_scrollbar.{hpp,cpp}`, `ui_status_bar.{hpp,cpp}`, `ui_window_frame.{hpp,cpp}`, `ui_menu.{hpp,cpp}`, `modal_dialog.{hpp,cpp}`
   - Overlays: `ui_overlay.hpp`, `ui_overlay_stack.{hpp,cpp}`, `hud_overlay.{hpp,cpp}`, `toast_overlay.{hpp,cpp}`, `dropdown_overlay.{hpp,cpp}`, `modal_overlay.{hpp,cpp}`, `context_menu_overlay.{hpp,cpp}`
-- `src/gfx/` — Filament/Vulkan rendering backend (isolates Filament engine, swapchains, and GPU buffers from `src/ui/`):
-  - `filament_runtime.{hpp,cpp}`, `filament_window_surface.{hpp,cpp}`, `filament_helpers.hpp`
+- `src/gfx/` — Filament/Vulkan rendering backend (isolates all Filament engine, swapchain, material, and GPU buffer code from `src/ui/` and `src/explorer/`):
+  - `filament_runtime.{hpp,cpp}`, `filament_window_surface.{hpp,cpp}`, `filament_image_quad.{hpp,cpp}`, `filament_thumb_array.{hpp,cpp}`, `filament_helpers.hpp`
 - `src/explorer/` — File Explorer & Image Viewer application composition:
   - Runtime & windowing: `explorer_types.hpp`, `thumb_grid_types.hpp`, `explorer_app.{hpp,cpp}`, `shell_nav_store.{hpp,cpp}`, `explorer_window.{hpp,cpp}`, `window_renderer.{hpp,cpp}`, `tile_overlays.{hpp,cpp}`, `explorer_input.cpp`, `explorer_context_menu.{hpp,cpp}`
   - Controllers: `navigation_controller.{hpp,cpp}`, `thumb_grid_controller.{hpp,cpp}`, `image_view_controller.{hpp,cpp}`, `filter_controller.{hpp,cpp}`, `favorites_controller.{hpp,cpp}`, `file_ops_controller.{hpp,cpp}`, `batch_ops_controller.{hpp,cpp}`, `command_router.{hpp,cpp}`, `modal_controller.{hpp,cpp}`, `hover_preview_player.{hpp,cpp}`
   - View modes: `view_mode/{view_mode.hpp,explorer_view_mode,image_view_mode,empty_folder_view_mode}.{hpp,cpp}`
 - `src/platform/` — OS abstraction boundary (`platform.hpp`) and platform implementations (`win32_*.{hpp,cpp}`)
-- `materials/*.mat` — Filament shader materials (`image`, `thumb_grid`, `star`, `ui`)
+- `materials/*.mat` — Filament shader materials (`image`, `thumb_grid`, `ui`)
 - `tests/data_safety_tests.cpp` — automated tests for selection, link-safe deletion, favorites/settings durability, PATH install, and similar-image grouping
 
 ---

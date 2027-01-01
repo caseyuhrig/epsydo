@@ -11,14 +11,7 @@ std::filesystem::path FavoritesStore::filePath() {
 }
 
 std::string FavoritesStore::normalizeKey(const std::filesystem::path& path) {
-    if (path.empty()) return {};
-    const std::filesystem::path normalized = file_utils::resolveFullPath(path).lexically_normal();
-    std::string utf8 = file_utils::utf8FromPath(normalized);
-#ifdef _WIN32
-    std::replace(utf8.begin(), utf8.end(), '/', '\\');
-    utf8 = file_utils::asciiLower(utf8);
-#endif
-    return utf8;
+    return file_utils::normalizePathKey(path);
 }
 
 void FavoritesStore::load() {
@@ -221,13 +214,7 @@ size_t FavoritesStore::renameDirectory(
 
     const std::string oldPrefix = (oldKey.back() == '\\' || oldKey.back() == '/')
             ? oldKey
-            : (oldKey +
-#ifdef _WIN32
-               "\\"
-#else
-               "/"
-#endif
-              );
+            : (oldKey + file_utils::preferredPathSeparator());
 
     size_t updatedCount = 0;
     std::vector<std::filesystem::path> rewritten;

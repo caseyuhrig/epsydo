@@ -48,8 +48,17 @@ public:
         return static_cast<int>(std::lround(std::clamp(dpi, 0.5f, 4.0f) * 100.0f));
     }
 
+    // Installs the process-wide Filament panic handler (routes to app_log fatal report).
+    static void installPanicHandler();
+
     // Initializes the Filament Vulkan engine and shared UI material.
     void init();
+
+    // Builds or destroys an application-owned Filament material package on `engine`.
+    filament::Material* createMaterial(const uint8_t* packageData, size_t packageSize);
+    void destroyMaterial(filament::Material*& material);
+    void flush() const;
+    void flushAndWait() const;
 
     // Lazily initializes the shared icon atlas texture and pre-warms the font atlas for dpi.
     void ensureUiInitialized(float dpi);

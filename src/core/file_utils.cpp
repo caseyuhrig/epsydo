@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -116,6 +117,101 @@ std::string asciiLower(const std::string_view s) {
 
 std::string lowerExtensionUtf8(const std::filesystem::path& p) {
     return asciiLower(utf8FromPath(p.extension()));
+}
+
+char preferredPathSeparator() {
+#ifdef _WIN32
+    return '\\';
+#else
+    return '/';
+#endif
+}
+
+std::string normalizeFilenameKey(const std::string_view nameUtf8) {
+#ifdef _WIN32
+    return asciiLower(nameUtf8);
+#else
+    return std::string(nameUtf8);
+#endif
+}
+
+std::string normalizePathKey(const std::filesystem::path& p) {
+    if (p.empty()) return {};
+    const std::filesystem::path normalized = resolveFullPath(p).lexically_normal();
+    std::string utf8 = utf8FromPath(normalized);
+#ifdef _WIN32
+    std::replace(utf8.begin(), utf8.end(), '/', '\\');
+    utf8 = asciiLower(utf8);
+#endif
+    return utf8;
+}
+
+bool pathsEqual(const std::filesystem::path& a, const std::filesystem::path& b) {
+    if (a.empty() || b.empty()) return false;
+    return normalizePathKey(a) == normalizePathKey(b);
+}
+
+std::string cleanFolderPathString(std::string raw) {
+    while (!raw.empty() && (raw.front() == ' ' || raw.front() == '\t' || raw.front() == '\r' || raw.front() == '\n')) {
+        raw.erase(raw.begin());
+    }
+    while (!raw.empty() && (raw.back() == ' ' || raw.back() == '\t' || raw.back() == '\r' || raw.back() == '\n')) {
+        raw.pop_back();
+    }
+    if (raw.empty()) return {};
+
+    // Strip any accidental quotes (Windows paths cannot contain '"').
+    raw.erase(std::remove(raw.begin(), raw.end(), '"'), raw.end());
+    if (raw.empty()) return {};
+
+#ifdef _WIN32
+    for (char& ch : raw) {
+        if (ch == '/') ch = '\\';
+    }
+    // Collapse duplicate backslashes except leading UNC prefix ("\\server\share").
+    std::string collapsed;
+    collapsed.reserve(raw.size());
+    const bool isUnc = raw.size() >= 2 && raw[0] == '\\' && raw[1] == '\\';
+    size_t startIdx = 0;
+    if (isUnc) {
+        collapsed = "\\\\";
+        startIdx = 2;
+        while (startIdx < raw.size() && raw[startIdx] == '\\') startIdx++;
+    }
+    for (size_t i = startIdx; i < raw.size(); i++) {
+        if (raw[i] == '\\' && !collapsed.empty() && collapsed.back() == '\\') {
+            continue;
+        }
+        collapsed.push_back(raw[i]);
+    }
+    raw = std::move(collapsed);
+
+    // Strip trailing backslashes except drive roots ("C:\") and bare UNC prefix.
+    while (raw.size() > 1 && raw.back() == '\\') {
+        if (raw.size() == 3 && std::isalpha(static_cast<unsigned char>(raw[0])) && raw[1] == ':') {
+            break;  // Keep "C:\"
+        }
+        if (isUnc && raw.size() == 2) {
+            break;
+        }
+        raw.pop_back();
+    }
+    // Normalize bare drive letter ("C:") to "C:\".
+    if (raw.size() == 2 && std::isalpha(static_cast<unsigned char>(raw[0])) && raw[1] == ':') {
+        raw.push_back('\\');
+    }
+#else
+    while (raw.size() > 1 && raw.back() == '/') {
+        raw.pop_back();
+    }
+#endif
+    return raw;
+}
+
+std::string normalizeFolderKeyString(const std::string_view raw) {
+    const std::string cleaned = cleanFolderPathString(std::string(raw));
+    if (cleaned.empty()) return {};
+    return normalizeFilenameKey(cleaned);
 }
 
 const std::vector<std::string_view>& supportedImageExtensions() {

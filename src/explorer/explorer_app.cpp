@@ -1,23 +1,6 @@
 #include "explorer/explorer_app.hpp"
 
 #include "explorer/explorer_window.hpp"
-#include "gfx/filament_helpers.hpp"
-
-#include <filament/Camera.h>
-#include <filament/Engine.h>
-#include <filament/IndexBuffer.h>
-#include <filament/Material.h>
-#include <filament/MaterialInstance.h>
-#include <filament/RenderableManager.h>
-#include <filament/Renderer.h>
-#include <filament/Scene.h>
-#include <filament/SwapChain.h>
-#include <filament/TextureSampler.h>
-#include <filament/TransformManager.h>
-#include <filament/VertexBuffer.h>
-#include <filament/View.h>
-#include <math/vec3.h>
-#include <utils/EntityManager.h>
 
 #include <GLFW/glfw3.h>
 
@@ -37,18 +20,12 @@
 
 namespace {
 
-using filament::math::float3;
-
 constexpr uint8_t IMAGE_MATERIAL[] = {
 #include "image_material.inc"
 };
 
 constexpr uint8_t THUMB_GRID_MATERIAL[] = {
 #include "thumb_grid_material.inc"
-};
-
-constexpr uint8_t STAR_MATERIAL[] = {
-#include "star_material.inc"
 };
 
 void onGlfwError(const int code, const char* description) {
@@ -98,23 +75,14 @@ void ExplorerApp::init() {
 
     gfx.init();
 
-    imageMaterial = filament::Material::Builder()
-            .package(IMAGE_MATERIAL, sizeof(IMAGE_MATERIAL))
-            .build(*gfx.engine);
-    thumbMaterial = filament::Material::Builder()
-            .package(THUMB_GRID_MATERIAL, sizeof(THUMB_GRID_MATERIAL))
-            .build(*gfx.engine);
-    starMaterial = filament::Material::Builder()
-            .package(STAR_MATERIAL, sizeof(STAR_MATERIAL))
-            .build(*gfx.engine);
+    imageMaterial = gfx.createMaterial(IMAGE_MATERIAL, sizeof(IMAGE_MATERIAL));
+    thumbMaterial = gfx.createMaterial(THUMB_GRID_MATERIAL, sizeof(THUMB_GRID_MATERIAL));
 }
 
 void ExplorerApp::ensureUiSharedInitialized(const float dpi) {
     gfx.ensureUiInitialized(dpi);
     navStore.ensureLoaded(gfx);
-    if (gfx.engine != nullptr) {
-        gfx.engine->flush();
-    }
+    gfx.flush();
 }
 
 void ExplorerApp::removePinnedNavNode(const platform::NavNode& target) {
@@ -157,19 +125,9 @@ void ExplorerApp::destroy() {
     mediaArt.stop();
 
     if (gfx.engine != nullptr) {
-        gfx.engine->flushAndWait();
-        if (starMaterial != nullptr) {
-            gfx.engine->destroy(starMaterial);
-            starMaterial = nullptr;
-        }
-        if (thumbMaterial != nullptr) {
-            gfx.engine->destroy(thumbMaterial);
-            thumbMaterial = nullptr;
-        }
-        if (imageMaterial != nullptr) {
-            gfx.engine->destroy(imageMaterial);
-            imageMaterial = nullptr;
-        }
+        gfx.flushAndWait();
+        gfx.destroyMaterial(thumbMaterial);
+        gfx.destroyMaterial(imageMaterial);
     }
     gfx.destroy();
 }
@@ -283,17 +241,8 @@ void ExplorerApp::dockWindowIntoTarget(PendingDock&& req) {
 
     // 0ms GPU thumbnail transfer from the docked window straight into the target window!
     bool transferredGpu = false;
-    if (src->thumbArrayTexture != nullptr &&
-        src->thumbMaterialInstance != nullptr && target->thumbMaterialInstance != nullptr) {
-        std::swap(target->thumbArrayTexture, src->thumbArrayTexture);
-        const filament::TextureSampler sampler = thumbArraySampler();
-        target->thumbMaterialInstance->setParameter("thumbs", target->thumbArrayTexture, sampler);
-        if (src->thumbArrayTexture != nullptr) {
-            src->thumbMaterialInstance->setParameter("thumbs", src->thumbArrayTexture, sampler);
-        } else {
-            src->thumbGridMesh.hide(src->surface.scene);
-        }
-
+    if (target->thumbArray.hasMaterial() &&
+        target->thumbArray.transferTextureFrom(src->thumbArray, src->surface.scene, thumbMaterial, CLEAR_LINEAR)) {
         target->thumbFolderGen++;
         target->thumbFiles = std::move(src->thumbFiles);
         target->thumbFilenamesUtf8 = std::move(src->thumbFilenamesUtf8);
@@ -354,7 +303,6 @@ void ExplorerApp::dockWindowIntoTarget(PendingDock&& req) {
     target->thumbCache.setFolder(target->thumbFolderGen, target->thumbFiles);
     target->nav.scheduleMediaArtForCurrentFolder();
     target->thumbGridDirty = true;
-    target->starDirty = true;
     target->uiDirty = true;
     target->updateWindowTitle(movingTab.directory);
 
@@ -515,43 +463,7 @@ std::unique_ptr<ExplorerWindow> ExplorerApp::createWindow(
     }
 
     app.surface.initSceneAndSlots(gfx.engine, app.windowHost, CLEAR_SRGB);
-
-    app.materialInstance = imageMaterial->createInstance();
-    app.materialInstance->setParameter("background", float3{CLEAR_LINEAR, CLEAR_LINEAR, CLEAR_LINEAR});
-
-    std::vector<QuadVertex> vertices = {
-            {-1.0f,  1.0f, 0.0f, 0.0f, 0.0f},
-            { 1.0f,  1.0f, 0.0f, 1.0f, 0.0f},
-            { 1.0f, -1.0f, 0.0f, 1.0f, 1.0f},
-            {-1.0f, -1.0f, 0.0f, 0.0f, 1.0f},
-            { 0.0f,  0.0f, 0.0f, 0.0f, 0.0f},
-    };
-    std::vector<uint16_t> indices = {0, 1, 2, 0, 2, 3};
-
-    filament::VertexBuffer::Builder quadVbBuilder;
-    quadVbBuilder.vertexCount(static_cast<uint32_t>(vertices.size())).bufferCount(1);
-    configureQuadVertex(quadVbBuilder);
-    app.vertexBuffer = quadVbBuilder.build(*app.surface.engine);
-    app.vertexBuffer->setBufferAt(*app.surface.engine, 0, bufferDescriptorFromVector(std::move(vertices)));
-
-    app.indexBuffer = filament::IndexBuffer::Builder()
-            .indexCount(static_cast<uint32_t>(indices.size()))
-            .bufferType(filament::IndexBuffer::IndexType::USHORT)
-            .build(*app.surface.engine);
-    app.indexBuffer->setBuffer(*app.surface.engine, bufferDescriptorFromVector(std::move(indices)));
-
-    app.quadEntity = utils::EntityManager::get().create();
-    filament::RenderableManager::Builder(1)
-            .boundingBox(DynamicRenderableMesh<QuadVertex, uint16_t>::defaultUnitBounds())
-            .material(0, app.materialInstance)
-            .geometry(0, filament::RenderableManager::PrimitiveType::TRIANGLES, app.vertexBuffer, app.indexBuffer, 0, 6)
-            .culling(false)
-            .receiveShadows(false)
-            .castShadows(false)
-            .build(*app.surface.engine, app.quadEntity);
-    app.surface.engine->getTransformManager().create(app.quadEntity);
-
-    app.starMaterialInstance = starMaterial->createInstance();
+    app.imageQuad.init(app.surface.engine, imageMaterial, CLEAR_LINEAR);
 
     app.favorites.load();
     app.favorites.invalidateCache();
@@ -622,25 +534,11 @@ void ExplorerApp::spawnTornOffWindow(PendingTearOff&& req) {
     win.thumbFolderGen = 1;
 
     // Fast path: if the source window currently has this exact tab active, swap its already-uploaded
-    // GPU thumbArrayTexture directly into the new window — 0ms thumbnail decode!
+    // GPU thumbnail array directly into the new window — 0ms thumbnail decode!
     bool transferredGpuThumbs = false;
-    if (src != nullptr && src->thumbnailMode && src->thumbArrayTexture != nullptr &&
-        src->activeTabIndex == req.tabIndex && src->thumbMaterialInstance != nullptr) {
-        if (win.thumbMaterialInstance == nullptr) {
-            win.thumbMaterialInstance = thumbMaterial->createInstance();
-            win.thumbMaterialInstance->setParameter("background", float3{CLEAR_LINEAR, CLEAR_LINEAR, CLEAR_LINEAR});
-        }
+    if (src != nullptr && src->thumbnailMode && src->activeTabIndex == req.tabIndex &&
+        win.thumbArray.transferTextureFrom(src->thumbArray, src->surface.scene, thumbMaterial, CLEAR_LINEAR)) {
         win.thumbCache.start();
-        std::swap(win.thumbArrayTexture, src->thumbArrayTexture);
-        const filament::TextureSampler sampler = thumbArraySampler();
-        win.thumbMaterialInstance->setParameter("thumbs", win.thumbArrayTexture, sampler);
-        if (src->thumbArrayTexture != nullptr) {
-            src->thumbMaterialInstance->setParameter("thumbs", src->thumbArrayTexture, sampler);
-        } else {
-            // Source handed its GPU thumb texture to the torn-off window; hide its stale grid
-            // until pendingAsyncTabReload lazily allocates a fresh texture on demand.
-            src->thumbGridMesh.hide(src->surface.scene);
-        }
 
         win.thumbFiles = src->thumbFiles;
         win.thumbFilenamesUtf8 = src->thumbFilenamesUtf8;
@@ -1176,7 +1074,6 @@ void ExplorerApp::run(ExplorerStartupTarget target) {
                         focusAfter->favorites.pollExternalChange(/*force=*/true);
                         focusAfter->windowHost.focusSlot(focusAfter->surface.activeSlot);
                         focusAfter->explorerFocused = true;
-                        focusAfter->starDirty = true;
                         focusAfter->uiDirty = true;
                         focusAfter->needsRender = true;
                     }
@@ -1247,7 +1144,7 @@ void ExplorerApp::run(ExplorerStartupTarget target) {
 
             // Quietly pre-warm one hidden spare Explorer window whenever any window has 2+ tabs
             // and the UI is idle, so tearing off a tab opens in ~5ms with zero creation stall.
-            // Defer thumbArrayTexture (~268 MB VRAM) until actual tear-off (which swaps or creates lazily).
+            // Defer thumbArray GPU texture (~268 MB VRAM) until actual tear-off (which swaps or creates lazily).
             if (spareWindow == nullptr) {
                 ExplorerWindow* multiTabWin = nullptr;
                 bool anyBusy = false;

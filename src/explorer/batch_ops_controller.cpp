@@ -181,7 +181,7 @@ void BatchOpsController::moveFavorites() {
                             }
                         }
                     } else if (win_.thumbnailMode) {
-                        win_.starDirty = true;
+                        win_.uiDirty = true;
                         thumbNeedsUpdate = true;
                     }
                 }
@@ -205,7 +205,6 @@ void BatchOpsController::moveFavorites() {
                     win_.thumbGrid.ensureSelectedVisible(win_.active().viewportWidth, win_.active().viewportHeight);
                     win_.thumbQueueDirty = true;
                     win_.thumbGridDirty = true;
-                    win_.starDirty = true;
                     win_.uiDirty = true;
                     win_.needsRender = true;
                 }
@@ -241,7 +240,6 @@ void BatchOpsController::moveFavorites() {
                     win_.thumbGrid.ensureSelectedVisible(win_.active().viewportWidth, win_.active().viewportHeight);
                     win_.thumbQueueDirty = true;
                     win_.thumbGridDirty = true;
-                    win_.starDirty = true;
                     win_.uiDirty = true;
                     win_.needsRender = true;
                 } else if (remainingCount == 0) {
@@ -262,7 +260,7 @@ void BatchOpsController::moveFavorites() {
                     }
                 } else {
                     win_.prefetcher.requestNeighbors();
-                    win_.starDirty = true;
+                    win_.uiDirty = true;
                     win_.needsRender = true;
                 }
 
@@ -484,7 +482,7 @@ void BatchOpsController::checkForDuplicates() {
                                                             }
                                                         } else {
                                                             win_.prefetcher.requestNeighbors();
-                                                            win_.starDirty = true;
+                                                            win_.uiDirty = true;
                                                             win_.needsRender = true;
                                                         }
                                                     }
@@ -920,7 +918,6 @@ void BatchOpsController::compressPathsToZip(const std::vector<std::filesystem::p
                     win_.thumbGrid.ensureSelectedVisible(win_.active().viewportWidth, win_.active().viewportHeight);
                     win_.thumbQueueDirty = true;
                     win_.thumbGridDirty = true;
-                    win_.starDirty = true;
                     win_.uiDirty = true;
                     win_.needsRender = true;
                 } else if (ok) {

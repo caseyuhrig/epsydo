@@ -16,7 +16,6 @@ public:
     void applyExplorerRoundedCorners();
     void applyBackgroundClearColors();
     void setSceneMode(bool showThumbnails);
-    void rebuildStarOverlayMesh(int fbWidth, int fbHeight);
     void updateSlotLayout(WindowSlot& slot, int explicitWidth = 0, int explicitHeight = 0);
     bool renderSlot(WindowSlot& slot, bool waitForPresent = false, bool revealIfFirst = false);
     bool swapToStandby(const WindowRect& targetRect, const std::optional<PixelRect>& targetClip);
@@ -25,5 +24,9 @@ public:
     void rebuildExplorerUiMesh(int fbWidth, int fbHeight, bool alreadyPrepared = false);
 
 private:
+    bool hasImageFavoriteStar() const;
+    void appendImageFavoriteStar(int fbWidth, int fbHeight, int uiW, int uiH,
+            std::vector<UiVertex>& vertices, std::vector<uint32_t>& indices) const;
+
     ExplorerWindow& win_;
 };

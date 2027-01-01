@@ -63,7 +63,6 @@ void FilterController::toggleFavoritesFilter() {
         win_.thumbGrid.ensureSelectedVisible(win_.active().viewportWidth, win_.active().viewportHeight);
         win_.thumbQueueDirty = true;
         win_.thumbGridDirty = true;
-        win_.starDirty = true;
         win_.uiDirty = true;
         win_.needsRender = true;
         if (favoritesOnly) {
@@ -77,7 +76,7 @@ void FilterController::toggleFavoritesFilter() {
         win_.thumbGrid.ensureSelectedVisible(win_.active().viewportWidth, win_.active().viewportHeight);
         win_.thumbQueueDirty = true;
         win_.thumbGridDirty = true;
-        win_.starDirty = true;
+        win_.uiDirty = true;
         win_.needsRender = true;
     }
 }
@@ -229,7 +228,6 @@ void FilterController::applyAndRefresh(const bool resetScroll) {
     win_.thumbGrid.ensureSelectedVisible(win_.active().viewportWidth, win_.active().viewportHeight);
     win_.thumbQueueDirty = true;
     win_.thumbGridDirty = true;
-    win_.starDirty = true;
     win_.uiDirty = true;
     win_.needsRender = true;
 }

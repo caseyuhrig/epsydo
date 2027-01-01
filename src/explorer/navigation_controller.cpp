@@ -46,7 +46,6 @@ void NavigationController::applyFolderSettings(const std::filesystem::path& dirP
     win_.navPaneWidthDip = std::clamp(s.navPaneWidthDip, 140, 520);
     win_.cachedGalleryValid = false;
     win_.thumbGridDirty = true;
-    win_.starDirty = true;
     win_.navRowsCacheDirty = true;
     win_.uiDirty = true;
     win_.needsRender = true;
@@ -604,7 +603,6 @@ void NavigationController::setThumbGalleryMode(const bool enabled) {
     win_.thumbGrid.ensureSelectedVisible(fbW, fbH);
     win_.thumbQueueDirty = true;
     win_.thumbGridDirty = true;
-    win_.starDirty = true;
     win_.uiDirty = true;
     win_.needsRender = true;
 }
@@ -678,7 +676,6 @@ void NavigationController::setOnlineMediaArt(const bool enabled) {
     scheduleMediaArtForCurrentFolder();
     win_.thumbQueueDirty = true;
     win_.thumbGridDirty = true;
-    win_.starDirty = true;
     win_.uiDirty = true;
     win_.needsRender = true;
 }
@@ -720,7 +717,6 @@ void NavigationController::setUseMoviePosters(const bool enabled) {
     scheduleMediaArtForCurrentFolder();
     win_.thumbQueueDirty = true;
     win_.thumbGridDirty = true;
-    win_.starDirty = true;
     win_.uiDirty = true;
     win_.needsRender = true;
 }
@@ -775,7 +771,6 @@ void NavigationController::setThumbCellSizePreset(const int px) {
     win_.thumbGrid.ensureSelectedVisible(win_.active().viewportWidth, win_.active().viewportHeight);
     win_.thumbQueueDirty = true;
     win_.thumbGridDirty = true;
-    win_.starDirty = true;
     win_.uiDirty = true;
     win_.needsRender = true;
 }
@@ -836,7 +831,6 @@ void NavigationController::refreshCurrentFolder() {
     win_.thumbGrid.ensureSelectedVisible(win_.active().viewportWidth, win_.active().viewportHeight);
     win_.thumbQueueDirty = true;
     win_.thumbGridDirty = true;
-    win_.starDirty = true;
     win_.uiDirty = true;
     win_.needsRender = true;
 }

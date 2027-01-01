@@ -1,15 +1,6 @@
 #include "explorer/image_view_controller.hpp"
 #include "explorer/explorer_window.hpp"
 
-#include <filament/Engine.h>
-#include <filament/MaterialInstance.h>
-#include <filament/Scene.h>
-#include <filament/Texture.h>
-#include <filament/TextureSampler.h>
-#include <filament/TransformManager.h>
-#include <math/mat4.h>
-#include <math/vec3.h>
-
 #include <GLFW/glfw3.h>
 
 #include <algorithm>
@@ -22,9 +13,6 @@
 #include <unordered_set>
 #include <utility>
 #include <vector>
-
-using filament::math::float3;
-using filament::math::mat4f;
 
 // =============================================================================
 // Image View: loading, viewport transforms, zoom/pan, slideshow, HUD & favorites
@@ -152,10 +140,8 @@ void ImageViewController::advanceSlideshowIfDue() {
 void ImageViewController::advanceAnimationIfDue() {
     if (win_.thumbnailMode || win_.showingEmptyMessage) return;
     if (const AnimationFrame* frame = win_.animPlayer.advanceIfDue();
-        frame != nullptr && win_.surface.engine != nullptr && win_.imageTexture != nullptr) {
-        win_.imageTexture->setImage(*win_.surface.engine, 0,
-                pixelBufferFromVector(std::vector<uint8_t>(frame->rgba),
-                        filament::Texture::Format::RGBA, filament::Texture::Type::UBYTE));
+        frame != nullptr && win_.surface.engine != nullptr && win_.imageQuad.texture != nullptr) {
+        win_.imageQuad.updateFrameRgba(win_.surface.engine, std::vector<uint8_t>(frame->rgba));
         win_.needsRender = true;
     }
 }
@@ -168,10 +154,8 @@ void ImageViewController::toggleAnimPause() {
 void ImageViewController::stepAnimationFrame(const int delta) {
     if (delta == 0 || win_.thumbnailMode || win_.showingEmptyMessage) return;
     if (const AnimationFrame* frame = win_.animPlayer.stepFrame(delta);
-        frame != nullptr && win_.surface.engine != nullptr && win_.imageTexture != nullptr) {
-        win_.imageTexture->setImage(*win_.surface.engine, 0,
-                pixelBufferFromVector(std::vector<uint8_t>(frame->rgba),
-                        filament::Texture::Format::RGBA, filament::Texture::Type::UBYTE));
+        frame != nullptr && win_.surface.engine != nullptr && win_.imageQuad.texture != nullptr) {
+        win_.imageQuad.updateFrameRgba(win_.surface.engine, std::vector<uint8_t>(frame->rgba));
         win_.needsRender = true;
     }
 }
@@ -218,33 +202,16 @@ void ImageViewController::clampPan(const int vpW, const int vpH) {
 }
 
 void ImageViewController::applyQuadTransform(const int vpW, const int vpH) {
-    if (!win_.quadInScene || win_.imageWidth <= 0 || win_.imageHeight <= 0 || vpW <= 0 || vpH <= 0) return;
-    const int effW = win_.effectiveImageWidth();
-    const int effH = win_.effectiveImageHeight();
-    const double fitScale = std::min(
-            static_cast<double>(vpW) / static_cast<double>(effW),
-            static_cast<double>(vpH) / static_cast<double>(effH));
-    const float halfW = static_cast<float>(0.5 * static_cast<double>(win_.imageWidth) * fitScale);
-    const float halfH = static_cast<float>(0.5 * static_cast<double>(win_.imageHeight) * fitScale);
-
+    if (!win_.imageQuad.inScene || win_.imageWidth <= 0 || win_.imageHeight <= 0 || vpW <= 0 || vpH <= 0) return;
     clampPan(vpW, vpH);
-
-    constexpr float HALF_PI = 1.5707963267948966f;
-    const float rotAngle = -static_cast<float>(win_.viewRotationQuad) * HALF_PI;
-    const float flipX = win_.viewFlipH ? -1.0f : 1.0f;
-    const float flipY = win_.viewFlipV ? -1.0f : 1.0f;
-    const float z = static_cast<float>(win_.zoomLevel);
-
-    const mat4f toNdc = mat4f::scaling(float3{2.0f / static_cast<float>(vpW), 2.0f / static_cast<float>(vpH), 1.0f});
-    const mat4f panM = mat4f::translation(float3{static_cast<float>(win_.panPxX), static_cast<float>(-win_.panPxY), 0.0f});
-    const mat4f zoomM = mat4f::scaling(float3{z, z, 1.0f});
-    const mat4f rotM = mat4f::rotation(rotAngle, float3{0.0f, 0.0f, 1.0f});
-    const mat4f flipM = mat4f::scaling(float3{flipX, flipY, 1.0f});
-    const mat4f sizeM = mat4f::scaling(float3{halfW, halfH, 1.0f});
-
-    auto& transforms = win_.surface.engine->getTransformManager();
-    const auto instance = transforms.getInstance(win_.quadEntity);
-    transforms.setTransform(instance, toNdc * panM * zoomM * rotM * flipM * sizeM);
+    win_.imageQuad.setTransform(
+            win_.surface.engine,
+            vpW, vpH,
+            win_.imageWidth, win_.imageHeight,
+            win_.zoomLevel,
+            win_.panPxX, win_.panPxY,
+            win_.viewRotationQuad,
+            win_.viewFlipH, win_.viewFlipV);
 }
 
 void ImageViewController::zoomAt(const double factor, const double clientX, const double clientY) {
@@ -525,56 +492,28 @@ PixelRect ImageViewController::fittedRectInMonitor() const {
 
 void ImageViewController::uploadDecodedImage(LoadedImage& decoded, const std::string& label, const bool resizeWindow) {
     const bool isAnim = decoded.animation.has_value() && decoded.animation->isAnimated();
-    const uint32_t levels = isAnim ? 1u : mipLevelsFor(decoded.width, decoded.height);
-    filament::Texture* newTexture = filament::Texture::Builder()
-            .width(static_cast<uint32_t>(decoded.width))
-            .height(static_cast<uint32_t>(decoded.height))
-            .levels(levels)
-            .sampler(filament::Texture::Sampler::SAMPLER_2D)
-            .format(filament::Texture::InternalFormat::SRGB8_A8)
-            .usage(isAnim
-                    ? filament::Texture::Usage::DEFAULT
-                    : (filament::Texture::Usage::DEFAULT | filament::Texture::Usage::GEN_MIPMAPPABLE))
-            .build(*win_.surface.engine);
-
     const size_t byteSize = static_cast<size_t>(decoded.width) * static_cast<size_t>(decoded.height) * 4u;
     auto* pixelOwner = new LoadedImage();
     pixelOwner->pixels = decoded.pixels;
     pixelOwner->allocator = decoded.allocator;
     decoded.pixels = nullptr;  // Ownership transferred to Filament.
-    filament::Texture::PixelBufferDescriptor buffer(
-            pixelOwner->pixels,
-            byteSize,
-            filament::Texture::Format::RGBA,
-            filament::Texture::Type::UBYTE,
-            [](void*, size_t, void* user) {
-                delete static_cast<LoadedImage*>(user);
-            },
-            pixelOwner);
 
-    newTexture->setImage(*win_.surface.engine, 0, std::move(buffer));
-    if (levels > 1) {
-        newTexture->generateMipmaps(*win_.surface.engine);
-    }
-    if (win_.shown) {
-        win_.surface.engine->flushAndWait();
-    }
+    filament::Texture* previousTexture = win_.imageQuad.uploadOwnedRgba(
+            win_.surface.engine,
+            decoded.width, decoded.height,
+            /*generateMipmaps=*/!isAnim,
+            pixelOwner->pixels, byteSize,
+            [](void* user) { delete static_cast<LoadedImage*>(user); },
+            pixelOwner,
+            /*flushAfterUpload=*/win_.shown);
 
-    filament::TextureSampler sampler(
-            levels > 1 ? filament::TextureSampler::MinFilter::LINEAR_MIPMAP_LINEAR
-                       : filament::TextureSampler::MinFilter::LINEAR,
-            filament::TextureSampler::MagFilter::LINEAR,
-            filament::TextureSampler::WrapMode::CLAMP_TO_EDGE);
-    win_.materialInstance->setParameter("picture", newTexture, sampler);
-
-    filament::Texture* previousTexture = win_.imageTexture;
-    win_.imageTexture = newTexture;
     win_.imageWidth = decoded.width;
     win_.imageHeight = decoded.height;
     win_.hasLoadedImage = true;
     resetTransform();
     win_.animPlayer.setAnimation(std::move(decoded.animation));
     win_.renderer.setSceneMode(false);
+    win_.uiDirty = true;
 
     bool flushed = false;
     win_.renderer.applyBackgroundClearColors();
@@ -619,9 +558,9 @@ void ImageViewController::uploadDecodedImage(LoadedImage& decoded, const std::st
 
     if (previousTexture != nullptr) {
         if (!flushed) {
-            win_.surface.engine->flushAndWait();
+            win_.surface.flushAndWait();
         }
-        win_.surface.engine->destroy(previousTexture);
+        FilamentImageQuad::destroyTexture(win_.surface.engine, previousTexture);
     }
 
     std::string loadMsg = "Loaded image: " + label + " (" + std::to_string(win_.imageWidth) + "x" + std::to_string(win_.imageHeight);
@@ -811,29 +750,10 @@ void ImageViewController::showEmptyFolderMessage() {
     constexpr int CARD_H = 220;
 
     std::vector<uint8_t> rgba = renderEmptyFolderCardRgba(CARD_W, CARD_H);
-    filament::Texture* newTexture = filament::Texture::Builder()
-            .width(static_cast<uint32_t>(CARD_W))
-            .height(static_cast<uint32_t>(CARD_H))
-            .levels(1)
-            .sampler(filament::Texture::Sampler::SAMPLER_2D)
-            .format(filament::Texture::InternalFormat::SRGB8_A8)
-            .build(*win_.surface.engine);
+    filament::Texture* previousTexture = win_.imageQuad.uploadRgba(
+            win_.surface.engine, CARD_W, CARD_H, /*generateMipmaps=*/false,
+            std::move(rgba), /*flushAfterUpload=*/win_.shown);
 
-    newTexture->setImage(*win_.surface.engine, 0,
-            pixelBufferFromVector(std::move(rgba),
-                    filament::Texture::Format::RGBA, filament::Texture::Type::UBYTE));
-    if (win_.shown) {
-        win_.surface.engine->flushAndWait();
-    }
-
-    filament::TextureSampler sampler(
-            filament::TextureSampler::MinFilter::LINEAR,
-            filament::TextureSampler::MagFilter::LINEAR,
-            filament::TextureSampler::WrapMode::CLAMP_TO_EDGE);
-    win_.materialInstance->setParameter("picture", newTexture, sampler);
-
-    filament::Texture* previousTexture = win_.imageTexture;
-    win_.imageTexture = newTexture;
     win_.imageWidth = CARD_W;
     win_.imageHeight = CARD_H;
     win_.hasLoadedImage = false;
@@ -849,7 +769,7 @@ void ImageViewController::showEmptyFolderMessage() {
     win_.thumbSelection.clear();
 
     win_.renderer.setSceneMode(false);
-    win_.starDirty = true;
+    win_.uiDirty = true;
     win_.renderer.applyBackgroundClearColors();
 
     const MonitorBounds monitor = monitorForWindow(win_.activeWindow());
@@ -867,9 +787,9 @@ void ImageViewController::showEmptyFolderMessage() {
 
     if (previousTexture != nullptr) {
         if (!flushed) {
-            win_.surface.engine->flushAndWait();
+            win_.surface.flushAndWait();
         }
-        win_.surface.engine->destroy(previousTexture);
+        FilamentImageQuad::destroyTexture(win_.surface.engine, previousTexture);
     }
 
     const std::filesystem::path dir = win_.folderIndex.directory();

@@ -1,10 +1,8 @@
 #pragma once
 
 #include "core/file_utils.hpp"
+#include "gfx/filament_thumb_array.hpp"
 #include "ui/window_helpers.hpp"
-
-#include <filament/TextureSampler.h>
-#include <filament/VertexBuffer.h>
 
 #include <algorithm>
 #include <cmath>
@@ -30,14 +28,6 @@ constexpr uint32_t THUMB_FAILED_LAYER = THUMB_GPU_LAYERS - 1;
 constexpr uint8_t THUMB_TEXTURE_MIP_LEVELS = 4;  // 512, 256, 128, 64 on the GPU array texture
 constexpr int THUMB_PACKED_CELL_THRESHOLD = 256;
 
-inline filament::TextureSampler thumbArraySampler() {
-    filament::TextureSampler sampler(
-            filament::TextureSampler::MinFilter::LINEAR_MIPMAP_LINEAR,
-            filament::TextureSampler::MagFilter::LINEAR,
-            filament::TextureSampler::WrapMode::CLAMP_TO_EDGE);
-    return sampler;
-}
-
 struct ThumbLayout {
     int cellSize = 216;
     int pageMargin = 1;       // 1px black border around the entire thumbnail screen
@@ -48,24 +38,6 @@ struct ThumbLayout {
 
     int scrollbarSpace() const { return scrollbarWidth + scrollbarPad * 2; }
 };
-
-struct ThumbVertex {
-    float x, y, z;
-    float r, g, b, a;
-    float u, v;
-    float layer, textured;
-};
-
-inline void configureThumbVertex(filament::VertexBuffer::Builder& b) {
-    b.attribute(filament::VertexAttribute::POSITION, 0, filament::VertexBuffer::AttributeType::FLOAT3,
-            offsetof(ThumbVertex, x), sizeof(ThumbVertex))
-     .attribute(filament::VertexAttribute::COLOR, 0, filament::VertexBuffer::AttributeType::FLOAT4,
-            offsetof(ThumbVertex, r), sizeof(ThumbVertex))
-     .attribute(filament::VertexAttribute::UV0, 0, filament::VertexBuffer::AttributeType::FLOAT2,
-            offsetof(ThumbVertex, u), sizeof(ThumbVertex))
-     .attribute(filament::VertexAttribute::UV1, 0, filament::VertexBuffer::AttributeType::FLOAT2,
-            offsetof(ThumbVertex, layer), sizeof(ThumbVertex));
-}
 
 struct ThumbGpuSlot {
     bool occupied = false;

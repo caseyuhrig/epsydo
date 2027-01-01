@@ -242,8 +242,6 @@ ShellThumbResult extractFileThumbnailRgbaEx(
         ShellThumbMode mode = ShellThumbMode::Default,
         int timeoutMs = 2500,
         const std::function<bool()>& isCancelled = {});
-RgbaBitmap extractFileTypeIconRgba(
-        const std::filesystem::path& filePath, bool isDirectory, int maxDim);
 
 struct PathIconResult {
     RgbaBitmap bitmap;

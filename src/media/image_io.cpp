@@ -20,9 +20,9 @@
 #include <bit>
 #include <cmath>
 #include <cstdint>
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -33,15 +33,6 @@ namespace {
 
 constexpr size_t MAX_ANIMATION_BYTES = 256u * 1024u * 1024u;
 constexpr int MAX_ANIMATION_FRAMES = 600;
-
-struct FileCloser {
-    void operator()(FILE* file) const noexcept {
-        if (file != nullptr) {
-            std::fclose(file);
-        }
-    }
-};
-using UniqueFile = std::unique_ptr<FILE, FileCloser>;
 
 struct WebPAnimDecoderDeleter {
     void operator()(WebPAnimDecoder* dec) const noexcept {
@@ -67,44 +58,23 @@ void initStbiWriteDefaults() {
     });
 }
 
-FILE* openFilePortable(const std::filesystem::path& filePath, const char* mode) {
-#ifdef _WIN32
-    wchar_t wideMode[8] = {};
-    for (size_t i = 0; i < 7 && mode[i] != '\0'; i++) {
-        wideMode[i] = static_cast<wchar_t>(mode[i]);
-    }
-    return _wfopen(filePath.c_str(), wideMode);
-#else
-    return std::fopen(filePath.c_str(), mode);
-#endif
-}
-
 bool readAllBytes(const std::filesystem::path& filePath, std::vector<uint8_t>& out, const size_t maxBytes = 512u * 1024u * 1024u) {
     out.clear();
-    UniqueFile file(openFilePortable(filePath, "rb"));
+    std::ifstream file(filePath, std::ios::binary | std::ios::ate);
     if (!file) return false;
-    if (std::fseek(file.get(), 0, SEEK_END) != 0) {
-        return false;
-    }
-    const long long fileSize =
-#ifdef _WIN32
-            _ftelli64(file.get());
-#else
-            static_cast<long long>(std::ftell(file.get()));
-#endif
+    const std::streamoff fileSize = file.tellg();
     if (fileSize <= 0 || static_cast<uint64_t>(fileSize) > maxBytes) {
         return false;
     }
-    std::rewind(file.get());
+    file.seekg(0, std::ios::beg);
     out.resize(static_cast<size_t>(fileSize));
-    const size_t readBytes = std::fread(out.data(), 1, out.size(), file.get());
-    file.reset();
-    out.resize(readBytes);
+    file.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(out.size()));
+    out.resize(static_cast<size_t>(file.gcount()));
     return !out.empty();
 }
 
 struct PngWriteCtx {
-    FILE* file = nullptr;
+    std::ofstream* file = nullptr;
     bool failed = false;
     std::vector<uint8_t> injectAfterIhdr;
     size_t writtenBytes = 0;
@@ -167,31 +137,32 @@ void writeChunkToFile(void* context, void* data, const int size) {
     }
     const auto* bytes = static_cast<const uint8_t*>(data);
     const size_t expected = static_cast<size_t>(size);
+    const auto writeAll = [&](const uint8_t* ptr, const size_t count) -> bool {
+        if (count == 0) return true;
+        ctx->file->write(reinterpret_cast<const char*>(ptr), static_cast<std::streamsize>(count));
+        return static_cast<bool>(*ctx->file);
+    };
     // PNG signature (8 bytes) + IHDR chunk (4 len + 4 type + 13 data + 4 CRC = 25 bytes) = 33 bytes.
     constexpr size_t kAfterIhdrOffset = 33u;
     if (!ctx->injected && !ctx->injectAfterIhdr.empty() &&
         ctx->writtenBytes <= kAfterIhdrOffset &&
         ctx->writtenBytes + expected >= kAfterIhdrOffset) {
         const size_t firstPart = kAfterIhdrOffset - ctx->writtenBytes;
-        if (firstPart > 0 && std::fwrite(bytes, 1, firstPart, ctx->file) != firstPart) {
-            ctx->failed = true;
-            return;
-        }
-        if (std::fwrite(ctx->injectAfterIhdr.data(), 1, ctx->injectAfterIhdr.size(), ctx->file) !=
-            ctx->injectAfterIhdr.size()) {
+        if (!writeAll(bytes, firstPart) ||
+            !writeAll(ctx->injectAfterIhdr.data(), ctx->injectAfterIhdr.size())) {
             ctx->failed = true;
             return;
         }
         ctx->injected = true;
         const size_t secondPart = expected - firstPart;
-        if (secondPart > 0 && std::fwrite(bytes + firstPart, 1, secondPart, ctx->file) != secondPart) {
+        if (!writeAll(bytes + firstPart, secondPart)) {
             ctx->failed = true;
             return;
         }
         ctx->writtenBytes += expected;
         return;
     }
-    if (std::fwrite(bytes, 1, expected, ctx->file) != expected) {
+    if (!writeAll(bytes, expected)) {
         ctx->failed = true;
         return;
     }
@@ -702,19 +673,24 @@ bool writePngFileAtomic(
 
         tempPath = file_utils::makeUniqueTempPath(targetPath);
 
-        UniqueFile file(openFilePortable(tempPath, "wb"));
-        if (!file) return false;
+        bool writeOk = false;
+        {
+            std::ofstream file(tempPath, std::ios::binary | std::ios::trunc);
+            if (!file) return false;
 
-        initStbiWriteDefaults();
-        PngWriteCtx ctx{file.get(), false};
-        if (sourceStamp.has_value() && sourceStamp->valid) {
-            ctx.injectAfterIhdr = buildPngStampTextChunk(*sourceStamp);
+            initStbiWriteDefaults();
+            PngWriteCtx ctx{&file, false};
+            if (sourceStamp.has_value() && sourceStamp->valid) {
+                ctx.injectAfterIhdr = buildPngStampTextChunk(*sourceStamp);
+            }
+            const int ok = stbi_write_png_to_func(writeChunkToFile, &ctx, width, height, 4, rgba, width * 4);
+            file.flush();
+            const bool flushedOk = (ok != 0) && !ctx.failed && static_cast<bool>(file);
+            file.close();
+            writeOk = flushedOk && static_cast<bool>(file);
         }
-        const int ok = stbi_write_png_to_func(writeChunkToFile, &ctx, width, height, 4, rgba, width * 4);
-        const bool writeOk = (ok != 0) && !ctx.failed && (std::fflush(file.get()) == 0) && (std::ferror(file.get()) == 0);
-        const bool closeOk = (std::fclose(file.release()) == 0);
 
-        if (!writeOk || !closeOk) {
+        if (!writeOk) {
             std::filesystem::remove(tempPath, ec);
             return false;
         }
@@ -736,11 +712,12 @@ bool writePngFileAtomic(
 file_utils::FileStamp readPngFileStamp(const std::filesystem::path& pngPath) {
     file_utils::FileStamp stamp;
     if (pngPath.empty()) return stamp;
-    UniqueFile file(openFilePortable(pngPath, "rb"));
+    std::ifstream file(pngPath, std::ios::binary);
     if (!file) return stamp;
 
     uint8_t buf[256]{};
-    const size_t n = std::fread(buf, 1, sizeof(buf), file.get());
+    file.read(reinterpret_cast<char*>(buf), sizeof(buf));
+    const size_t n = static_cast<size_t>(file.gcount());
     static constexpr uint8_t kPngSig[8] = {137, 80, 78, 71, 13, 10, 26, 10};
     if (n < 33u || std::memcmp(buf, kPngSig, 8) != 0) return stamp;
 
@@ -795,13 +772,14 @@ bool probeImageDimensions(const std::filesystem::path& filePath, int& width, int
     channels = 0;
     if (filePath.empty()) return false;
 
-    UniqueFile file(openFilePortable(filePath, "rb"));
+    std::ifstream file(filePath, std::ios::binary);
     if (!file) return false;
 
     uint8_t header[64]{};
-    const size_t readHdr = std::fread(header, 1, sizeof(header), file.get());
+    file.read(reinterpret_cast<char*>(header), sizeof(header));
+    const size_t readHdr = static_cast<size_t>(file.gcount());
     if (isWebpHeader(header, readHdr)) {
-        file.reset();
+        file.close();
         WebPBitstreamFeatures features{};
         if (WebPGetFeatures(header, readHdr, &features) == VP8_STATUS_OK &&
             features.width > 0 && features.height > 0) {
@@ -818,13 +796,32 @@ bool probeImageDimensions(const std::filesystem::path& filePath, int& width, int
         return false;
     }
 
-    std::rewind(file.get());
-    const int ok = stbi_info_from_file(file.get(), &width, &height, &channels);
+    file.clear();
+    file.seekg(0, std::ios::beg);
+    static constexpr stbi_io_callbacks kIfstreamCallbacks{
+            [](void* user, char* data, const int size) -> int {
+                auto* in = static_cast<std::ifstream*>(user);
+                in->read(data, size);
+                return static_cast<int>(in->gcount());
+            },
+            [](void* user, const int n) {
+                auto* in = static_cast<std::ifstream*>(user);
+                in->clear();
+                in->seekg(n, std::ios::cur);
+            },
+            [](void* user) -> int {
+                auto* in = static_cast<std::ifstream*>(user);
+                return in->eof() ? 1 : 0;
+            },
+    };
+    const int ok = stbi_info_from_callbacks(&kIfstreamCallbacks, &file, &width, &height, &channels);
     if (ok != 0 && width > 0 && height > 0 && isJpegHeader(header, readHdr)) {
         // Check first 64KB for EXIF Orientation so probed dimensions match auto-oriented pixels.
-        std::rewind(file.get());
+        file.clear();
+        file.seekg(0, std::ios::beg);
         std::vector<uint8_t> headBuf(65536);
-        const size_t got = std::fread(headBuf.data(), 1, headBuf.size(), file.get());
+        file.read(reinterpret_cast<char*>(headBuf.data()), static_cast<std::streamsize>(headBuf.size()));
+        const size_t got = static_cast<size_t>(file.gcount());
         const int orient = readJpegExifOrientation(headBuf.data(), got);
         if (orient >= 5 && orient <= 8) {
             std::swap(width, height);

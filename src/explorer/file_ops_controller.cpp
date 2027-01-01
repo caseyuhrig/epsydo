@@ -118,7 +118,6 @@ void FileOpsController::deletePaths(
         win_.thumbGrid.ensureSelectedVisible(win_.active().viewportWidth, win_.active().viewportHeight);
         win_.thumbQueueDirty = true;
         win_.thumbGridDirty = true;
-        win_.starDirty = true;
         win_.uiDirty = true;
         win_.needsRender = true;
     };
@@ -372,7 +371,6 @@ void FileOpsController::renameCurrentFile() {
                     win_.thumbGrid.ensureSelectedVisible(win_.active().viewportWidth, win_.active().viewportHeight);
                     win_.thumbQueueDirty = true;
                     win_.thumbGridDirty = true;
-                    win_.starDirty = true;
                     win_.uiDirty = true;
                     win_.needsRender = true;
                 }

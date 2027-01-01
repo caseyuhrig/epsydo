@@ -8,7 +8,8 @@
 #include "explorer/explorer_context_menu.hpp"
 #include "ui/theme.hpp"
 #include "explorer/favorites_controller.hpp"
-#include "gfx/filament_helpers.hpp"
+#include "gfx/filament_image_quad.hpp"
+#include "gfx/filament_thumb_array.hpp"
 #include "gfx/filament_window_surface.hpp"
 #include "explorer/file_ops_controller.hpp"
 #include "explorer/filter_controller.hpp"
@@ -38,15 +39,6 @@
 #include "ui/ui_window.hpp"
 #include "explorer/view_mode/view_mode.hpp"
 #include "explorer/window_renderer.hpp"
-
-#include <filament/Camera.h>
-#include <filament/Engine.h>
-#include <filament/IndexBuffer.h>
-#include <filament/MaterialInstance.h>
-#include <filament/Scene.h>
-#include <filament/Texture.h>
-#include <filament/VertexBuffer.h>
-#include <utils/Entity.h>
 
 #include <array>
 #include <chrono>
@@ -81,24 +73,12 @@ struct ExplorerWindow : public UiWindow {
     FilamentWindowSurface surface;
 
     // Single-image rendering resources.
-    filament::MaterialInstance* materialInstance = nullptr;
-    filament::VertexBuffer* vertexBuffer = nullptr;
-    filament::IndexBuffer* indexBuffer = nullptr;
-    filament::Texture* imageTexture = nullptr;
-    utils::Entity quadEntity;
-    bool quadInScene = false;
+    FilamentImageQuad imageQuad;
     bool hasLoadedImage = false;
     bool showingEmptyMessage = false;
 
     // Thumbnail grid rendering resources (single draw call via SAMPLER_2D_ARRAY).
-    filament::MaterialInstance* thumbMaterialInstance = nullptr;
-    filament::Texture* thumbArrayTexture = nullptr;
-    DynamicRenderableMesh<ThumbVertex, uint32_t> thumbGridMesh;
-
-    // Favorite star overlay rendering resources (transparent SDF star rendered on top).
-    filament::MaterialInstance* starMaterialInstance = nullptr;
-    DynamicRenderableMesh<QuadVertex, uint32_t> starMesh;
-    bool starDirty = true;
+    FilamentThumbArray thumbArray;
 
     // Subsystem controllers (overlays, inputRouter, theme, uiDirty, and layoutManager live on UiWindow).
     ModalController modals{*this};

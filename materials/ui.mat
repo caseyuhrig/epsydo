@@ -1,12 +1,12 @@
 // Single-draw-call cross-platform 2D UI shader for Explorer chrome, custom borders,
-// rounded tabs/pills, antialiased font atlas glyphs, and RGBA Shell icon arrays.
+// rounded tabs/pills, antialiased font atlas glyphs, RGBA Shell icon arrays, and SDF stars.
 //
 // Per-vertex encoding:
 //   color    : sRGB color + alpha (0..1)
-//   uv0      : texture UV (modes 1 & 2) OR pixel coordinate relative to rect center (mode 0)
-//   uv1.x    : mode (0 = rounded/solid rect, 1 = font atlas alpha mask, 2 = icon array RGBA)
-//   uv1.y    : icon array layer (mode 2)
-//   custom0  : (halfW, halfH, cornerRadiusPx, borderStrokePx) for mode 0 (stroke == 0 -> filled)
+//   uv0      : texture UV (modes 1 & 2), pixel coord from rect center (mode 0), or [-1,1]^2 (+Y up) (mode 3)
+//   uv1.x    : mode (0 = rounded/solid rect, 1 = font atlas alpha mask, 2 = icon array RGBA, 3 = SDF 5-point star)
+//   uv1.y    : icon array layer (mode 2) or star SDF border width (mode 3)
+//   custom0  : (halfW, halfH, cornerRadiusPx, borderStrokePx) for mode 0, or border RGBA for mode 3
 material {
     name : ui,
     shadingModel : unlit,
@@ -35,6 +35,20 @@ fragment {
     float sdRoundedBox(vec2 p, vec2 b, float r) {
         vec2 q = abs(p) - b + vec2(r);
         return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
+    }
+
+    // Upright 5-pointed star SDF in [-1, 1]^2 (+Y up).
+    float sdStar5(vec2 p, float r, float rf) {
+        const vec2 k1 = vec2(0.809016994375, -0.587785252292);
+        const vec2 k2 = vec2(-k1.x, k1.y);
+        p.x = abs(p.x);
+        p -= 2.0 * max(dot(k1, p), 0.0) * k1;
+        p -= 2.0 * max(dot(k2, p), 0.0) * k2;
+        p.x = abs(p.x);
+        p.y -= r;
+        vec2 ba = rf * vec2(-k1.y, k1.x) - vec2(0.0, 1.0);
+        float h = clamp(dot(p, ba) / dot(ba, ba), 0.0, r);
+        return length(p - ba * h) * sign(p.y * ba.x - p.x * ba.y);
     }
 
     void material(inout MaterialInputs material) {
@@ -78,7 +92,7 @@ fragment {
                 discard;
             }
             material.baseColor = vec4(col.rgb * alpha, alpha);
-        } else {
+        } else if (mode < 2.5) {
             // Mode 2: RGBA icon texture array (native OS Shell icons).
             float layer = floor(uv1.y + 0.5);
             vec4 texel = texture(materialParams_iconAtlas, vec3(uv0, layer));
@@ -88,6 +102,21 @@ fragment {
             }
             vec3 rgb = texel.rgb * col.rgb;
             material.baseColor = vec4(rgb * alpha, alpha);
+        } else {
+            // Mode 3: Anti-aliased 5-pointed SDF star (fill = col, border = rectMeta, width = uv1.y).
+            float d = sdStar5(uv0, 0.86, 0.42);
+            float aa = max(fwidth(d), 0.02);
+            float border = uv1.y;
+            float outerMask = 1.0 - smoothstep(-aa, aa, d);
+            if (outerMask <= 0.001) {
+                discard;
+            }
+            float fillMask = 1.0 - smoothstep(-border - aa, -border + aa, d);
+            float borderMask = clamp(outerMask - fillMask, 0.0, 1.0);
+            vec4 borderCol = variable_rectMeta;
+            vec3 premulRgb = col.rgb * (col.a * fillMask) + borderCol.rgb * (borderCol.a * borderMask);
+            float alpha = col.a * fillMask + borderCol.a * borderMask;
+            material.baseColor = vec4(premulRgb, alpha);
         }
     }
 }
