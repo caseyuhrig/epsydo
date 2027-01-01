@@ -2,6 +2,7 @@
 
 #include "ui/context_menu_overlay.hpp"
 #include "ui/dropdown_overlay.hpp"
+#include "ui/hud_overlay.hpp"
 #include "ui/modal_overlay.hpp"
 #include "ui/toast_overlay.hpp"
 
@@ -10,10 +11,11 @@
 #include <vector>
 
 // Owns and dispatches the window's non-blocking popup overlays in Z-order:
-// bottom-to-top render (Toast -> Dropdown -> ContextMenu -> Modal),
-// top-to-bottom input (Modal -> ContextMenu -> Dropdown -> Toast).
+// bottom-to-top render (Hud -> Toast -> Dropdown -> ContextMenu -> Modal),
+// top-to-bottom input (Modal -> ContextMenu -> Dropdown -> Toast -> Hud).
 class UiOverlayStack : public IUiOverlayStack {
 public:
+    HudOverlay hud;
     ToastOverlay toast;
     DropdownOverlay dropdown;
     ContextMenuOverlay contextMenu;
@@ -40,7 +42,7 @@ public:
             std::vector<uint32_t>& indices);
 
 private:
-    std::array<UiOverlay*, 4> layersTopToBottom() { return {&modal, &contextMenu, &dropdown, &toast}; }
-    std::array<const UiOverlay*, 4> layersTopToBottom() const { return {&modal, &contextMenu, &dropdown, &toast}; }
-    std::array<UiOverlay*, 4> layersBottomToTop() { return {&toast, &dropdown, &contextMenu, &modal}; }
+    std::array<UiOverlay*, 5> layersTopToBottom() { return {&modal, &contextMenu, &dropdown, &toast, &hud}; }
+    std::array<const UiOverlay*, 5> layersTopToBottom() const { return {&modal, &contextMenu, &dropdown, &toast, &hud}; }
+    std::array<UiOverlay*, 5> layersBottomToTop() { return {&hud, &toast, &dropdown, &contextMenu, &modal}; }
 };

@@ -264,7 +264,7 @@ void onMouseButton(GLFWwindow* window, const int button, const int action, const
             } else {
                 app->tabDragGrabOffsetX = 60.0f;
             }
-            app->windowHost.setMouseCapture(app->activeSlot, true);
+            app->windowHost.setMouseCapture(app->surface.activeSlot, true);
         }
         return;
     }
@@ -340,7 +340,7 @@ void onCursorPos(GLFWwindow* window, const double xpos, const double ypos) {
                     app->uiDirty = true;
                     app->needsRender = true;
                 }
-                app->windowHost.setCursorShape(app->activeSlot, platform::CursorShape::Arrow);
+                app->windowHost.setCursorShape(app->surface.activeSlot, platform::CursorShape::Arrow);
                 return;
             }
         }
@@ -369,7 +369,7 @@ void onCursorPos(GLFWwindow* window, const double xpos, const double ypos) {
                         app->tearOffLastWinX = INT32_MIN;
                         app->tearOffLastWinY = INT32_MIN;
                     } else {
-                        app->windowHost.beginWindowDrag(app->activeSlot);
+                        app->windowHost.beginWindowDrag(app->surface.activeSlot);
                     }
                 }
                 return;
@@ -430,7 +430,7 @@ void onCursorPos(GLFWwindow* window, const double xpos, const double ypos) {
                     }
                 }
             }
-            app->windowHost.setCursorShape(app->activeSlot, platform::CursorShape::Hand);
+            app->windowHost.setCursorShape(app->surface.activeSlot, platform::CursorShape::Hand);
             app->uiDirty = true;
             app->needsRender = true;
             return;
@@ -442,7 +442,7 @@ void onCursorPos(GLFWwindow* window, const double xpos, const double ypos) {
                 app->nav.updateFolderSettings([savedNavW](AppSettings& s) { s.navPaneWidthDip = savedNavW; });
                 return;
             }
-            app->windowHost.setCursorShape(app->activeSlot, platform::CursorShape::ResizeEW);
+            app->windowHost.setCursorShape(app->surface.activeSlot, platform::CursorShape::ResizeEW);
             const float dpi = std::clamp(app->currentDpiScale(), 1.0f, 3.0f);
             const int newDip = std::clamp(static_cast<int>(std::lround(xpos / dpi)), 140, 520);
             if (newDip != app->navPaneWidthDip) {
@@ -462,7 +462,7 @@ void onCursorPos(GLFWwindow* window, const double xpos, const double ypos) {
                 app->needsRender = true;
                 return;
             }
-            app->windowHost.setCursorShape(app->activeSlot, platform::CursorShape::Arrow);
+            app->windowHost.setCursorShape(app->surface.activeSlot, platform::CursorShape::Arrow);
             app->nav.scrollNavToThumbTop(static_cast<float>(ypos) - app->navScrollbarDragOffsetY);
             return;
         }
@@ -473,7 +473,7 @@ void onCursorPos(GLFWwindow* window, const double xpos, const double ypos) {
                 app->needsRender = true;
                 return;
             }
-            app->windowHost.setCursorShape(app->activeSlot, platform::CursorShape::Arrow);
+            app->windowHost.setCursorShape(app->surface.activeSlot, platform::CursorShape::Arrow);
             app->thumbGrid.scrollToThumbTop(static_cast<float>(ypos) - app->gridScrollbarDragOffsetY);
             return;
         }
@@ -503,7 +503,7 @@ void onCursorPos(GLFWwindow* window, const double xpos, const double ypos) {
             desiredCursor = platform::CursorShape::Hand;
         }
         app->thumbGrid.updateVideoHoverTarget(hoveredThumbIdx);
-        app->windowHost.setCursorShape(app->activeSlot, desiredCursor);
+        app->windowHost.setCursorShape(app->surface.activeSlot, desiredCursor);
         return;
     }
 
@@ -554,7 +554,7 @@ void onCursorPos(GLFWwindow* window, const double xpos, const double ypos) {
             const int moveWinDy = static_cast<int>(std::lround(overflowY));
             if (moveWinDx != 0 || moveWinDy != 0) {
                 const WindowRect cur = app->currentWindowRect();
-                app->windowHost.setSlotPosition(app->activeSlot, cur.x + moveWinDx, cur.y + moveWinDy);
+                app->windowHost.setSlotPosition(app->surface.activeSlot, cur.x + moveWinDx, cur.y + moveWinDy);
             }
         }
         if (panned) {
@@ -591,7 +591,7 @@ void onWindowRefresh(GLFWwindow* window) {
     if (auto* app = static_cast<ExplorerWindow*>(glfwGetWindowUserPointer(window))) {
         if (app->suppressResizeRender || window != app->activeWindow() || !app->shown) return;
         int curW = 0, curH = 0;
-        app->windowHost.getClientSize(app->activeSlot, curW, curH);
+        app->windowHost.getClientSize(app->surface.activeSlot, curW, curH);
         // Avoid submitting a duplicate frame immediately after WM_SIZE already presented this size.
         if (!app->needsRender &&
             curW == app->lastPresentedWidth &&

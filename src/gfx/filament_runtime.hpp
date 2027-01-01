@@ -21,10 +21,10 @@ class Texture;
 constexpr uint32_t UI_ICON_SLOTS = 255;
 constexpr int UI_ICON_TEX_DIM = 24;
 
-// Reusable process-wide Vulkan UI graphics runtime shared across all UiWindow instances.
-// Owns the Filament Vulkan Engine, shared UI/HUD shader materials, per-DPI Cobbletext
+// Reusable process-wide Filament/Vulkan graphics runtime shared across all windows.
+// Owns the Filament Vulkan Engine, shared UI shader material, per-DPI Cobbletext
 // font atlas GPU textures, and a generic 24x24 RGBA SAMPLER_2D_ARRAY icon atlas.
-class UiRuntime {
+class FilamentRuntime {
 public:
     struct DpiFontEntry {
         UiFontAtlas atlas;
@@ -35,21 +35,20 @@ public:
         float dpi = 1.0f;
     };
 
-    UiRuntime() = default;
-    ~UiRuntime();
-    UiRuntime(const UiRuntime&) = delete;
-    UiRuntime& operator=(const UiRuntime&) = delete;
+    FilamentRuntime() = default;
+    ~FilamentRuntime();
+    FilamentRuntime(const FilamentRuntime&) = delete;
+    FilamentRuntime& operator=(const FilamentRuntime&) = delete;
 
     filament::Engine* engine = nullptr;
     filament::Material* uiMaterial = nullptr;
-    filament::Material* hudMaterial = nullptr;
     filament::Texture* iconArrayTexture = nullptr;
 
     static int quantizeDpi(const float dpi) {
         return static_cast<int>(std::lround(std::clamp(dpi, 0.5f, 4.0f) * 100.0f));
     }
 
-    // Initializes the Filament Vulkan engine and generic UI/HUD materials.
+    // Initializes the Filament Vulkan engine and shared UI material.
     void init();
 
     // Lazily initializes the shared icon atlas texture and pre-warms the font atlas for dpi.

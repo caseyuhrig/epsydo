@@ -1,8 +1,8 @@
 #pragma once
 
 #include "explorer/explorer_types.hpp"
+#include "gfx/filament_runtime.hpp"
 #include "platform/platform.hpp"
-#include "ui/ui_runtime.hpp"
 
 #include <filesystem>
 #include <string>
@@ -18,11 +18,11 @@ public:
 
     static std::string navIconKey(const platform::NavNode& node);
 
-    int findNavIconLayer(const UiRuntime& ui, const platform::NavNode& node) const;
-    int getOrLoadNavIconLayer(UiRuntime& ui, const platform::NavNode& node);
-    int getOrLoadFolderIconLayer(UiRuntime& ui, const std::filesystem::path& dir);
+    int findNavIconLayer(const FilamentRuntime& gfx, const platform::NavNode& node) const;
+    int getOrLoadNavIconLayer(FilamentRuntime& gfx, const platform::NavNode& node);
+    int getOrLoadFolderIconLayer(FilamentRuntime& gfx, const std::filesystem::path& dir);
 
-    void ensureLoaded(UiRuntime& ui);
+    void ensureLoaded(FilamentRuntime& gfx);
 
     static bool erasePinnedNode(std::vector<NavTreeItem>& items, const platform::NavNode& target);
 };

@@ -5,10 +5,10 @@
 #include "explorer/explorer_types.hpp"
 #include "explorer/image_view_controller.hpp"
 #include "explorer/shell_nav_store.hpp"
+#include "gfx/filament_runtime.hpp"
 #include "media/image_io.hpp"
 #include "media/media_art.hpp"
 #include "media/media_metadata_cache.hpp"
-#include "ui/ui_runtime.hpp"
 
 #include <chrono>
 #include <cstddef>
@@ -82,7 +82,7 @@ struct PendingNewExplorerWindow {
 };
 
 // Application-level coordinator for the File Explorer & Image Viewer.
-// Composes the reusable UiRuntime (Vulkan engine, UI materials, font/icon atlases),
+// Composes the reusable FilamentRuntime (Vulkan engine, UI material, font/icon atlases),
 // ShellNavStore, MediaMetadataCache, MediaArtService, Explorer-specific GPU materials,
 // and the multi-window lifecycle (tab tear-off, cross-window docking, and main loop).
 class ExplorerApp {
@@ -93,12 +93,12 @@ public:
     ExplorerApp& operator=(const ExplorerApp&) = delete;
 
     // Shared layered runtimes & caches
-    UiRuntime ui;
+    FilamentRuntime gfx;
     ShellNavStore navStore;
     MediaMetadataCache mediaCache;
     media_art::MediaArtService mediaArt;
 
-    // Explorer-specific Filament materials (built on ui.engine)
+    // Explorer-specific Filament materials (built on gfx.engine)
     filament::Material* imageMaterial = nullptr;
     filament::Material* thumbMaterial = nullptr;
     filament::Material* starMaterial = nullptr;

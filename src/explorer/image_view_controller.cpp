@@ -152,8 +152,8 @@ void ImageViewController::advanceSlideshowIfDue() {
 void ImageViewController::advanceAnimationIfDue() {
     if (win_.thumbnailMode || win_.showingEmptyMessage) return;
     if (const AnimationFrame* frame = win_.animPlayer.advanceIfDue();
-        frame != nullptr && win_.engine != nullptr && win_.imageTexture != nullptr) {
-        win_.imageTexture->setImage(*win_.engine, 0,
+        frame != nullptr && win_.surface.engine != nullptr && win_.imageTexture != nullptr) {
+        win_.imageTexture->setImage(*win_.surface.engine, 0,
                 pixelBufferFromVector(std::vector<uint8_t>(frame->rgba),
                         filament::Texture::Format::RGBA, filament::Texture::Type::UBYTE));
         win_.needsRender = true;
@@ -168,8 +168,8 @@ void ImageViewController::toggleAnimPause() {
 void ImageViewController::stepAnimationFrame(const int delta) {
     if (delta == 0 || win_.thumbnailMode || win_.showingEmptyMessage) return;
     if (const AnimationFrame* frame = win_.animPlayer.stepFrame(delta);
-        frame != nullptr && win_.engine != nullptr && win_.imageTexture != nullptr) {
-        win_.imageTexture->setImage(*win_.engine, 0,
+        frame != nullptr && win_.surface.engine != nullptr && win_.imageTexture != nullptr) {
+        win_.imageTexture->setImage(*win_.surface.engine, 0,
                 pixelBufferFromVector(std::vector<uint8_t>(frame->rgba),
                         filament::Texture::Format::RGBA, filament::Texture::Type::UBYTE));
         win_.needsRender = true;
@@ -242,7 +242,7 @@ void ImageViewController::applyQuadTransform(const int vpW, const int vpH) {
     const mat4f flipM = mat4f::scaling(float3{flipX, flipY, 1.0f});
     const mat4f sizeM = mat4f::scaling(float3{halfW, halfH, 1.0f});
 
-    auto& transforms = win_.engine->getTransformManager();
+    auto& transforms = win_.surface.engine->getTransformManager();
     const auto instance = transforms.getInstance(win_.quadEntity);
     transforms.setTransform(instance, toNdc * panM * zoomM * rotM * flipM * sizeM);
 }
@@ -433,22 +433,25 @@ void ImageViewController::flip(const bool horizontal) {
 }
 
 void ImageViewController::toggleHudPinned() {
-    const bool savedHud = win_.hudOverlay.togglePinned();
+    const bool savedHud = win_.overlays.hud.togglePinned();
     win_.nav.updateFolderSettings([savedHud](AppSettings& s) { s.hudPinned = savedHud; });
+    win_.uiDirty = true;
     win_.needsRender = true;
 }
 
-void ImageViewController::updateHudOverlay(const int vpW, const int vpH) {
+void ImageViewController::updateHudOverlay() {
     std::string text;
     float opacity = 0.0f;
-    if (win_.hudOverlay.isPinned()) {
+    if (win_.overlays.hud.isPinned()) {
         text = win_.buildPinnedHudText();
         opacity = 1.0f;
     } else if (win_.isSelectedThumbRendering()) {
         text = "Rendering thumbnail...";
         opacity = 0.92f;
     }
-    win_.hudOverlay.update(win_.engine, win_.scene, text, opacity, vpW, vpH);
+    if (win_.overlays.hud.setContent(std::move(text), opacity)) {
+        win_.uiDirty = true;
+    }
 }
 
 void ImageViewController::toggleBlackBackground() {
@@ -532,7 +535,7 @@ void ImageViewController::uploadDecodedImage(LoadedImage& decoded, const std::st
             .usage(isAnim
                     ? filament::Texture::Usage::DEFAULT
                     : (filament::Texture::Usage::DEFAULT | filament::Texture::Usage::GEN_MIPMAPPABLE))
-            .build(*win_.engine);
+            .build(*win_.surface.engine);
 
     const size_t byteSize = static_cast<size_t>(decoded.width) * static_cast<size_t>(decoded.height) * 4u;
     auto* pixelOwner = new LoadedImage();
@@ -549,12 +552,12 @@ void ImageViewController::uploadDecodedImage(LoadedImage& decoded, const std::st
             },
             pixelOwner);
 
-    newTexture->setImage(*win_.engine, 0, std::move(buffer));
+    newTexture->setImage(*win_.surface.engine, 0, std::move(buffer));
     if (levels > 1) {
-        newTexture->generateMipmaps(*win_.engine);
+        newTexture->generateMipmaps(*win_.surface.engine);
     }
     if (win_.shown) {
-        win_.engine->flushAndWait();
+        win_.surface.engine->flushAndWait();
     }
 
     filament::TextureSampler sampler(
@@ -586,9 +589,9 @@ void ImageViewController::uploadDecodedImage(LoadedImage& decoded, const std::st
                 ? std::nullopt
                 : std::optional<PixelRect>(fittedRectInMonitor());
         const bool clipMatches = targetClip.has_value()
-                ? (win_.windowHost.clipRegion(win_.activeSlot) == *targetClip)
-                : !win_.windowHost.hasClipRegion(win_.activeSlot);
-        if (clipMatches && win_.windowHost.matchesWindowRect(win_.activeSlot, monRect)) {
+                ? (win_.windowHost.clipRegion(win_.surface.activeSlot) == *targetClip)
+                : !win_.windowHost.hasClipRegion(win_.surface.activeSlot);
+        if (clipMatches && win_.windowHost.matchesWindowRect(win_.surface.activeSlot, monRect)) {
             win_.renderer.updateSlotLayout(win_.active(), monRect.width, monRect.height);
             win_.windowHost.waitVBlank();
             flushed = win_.renderer.renderSlot(win_.active(), true, false);
@@ -601,7 +604,7 @@ void ImageViewController::uploadDecodedImage(LoadedImage& decoded, const std::st
                 ? ViewSizeMode::Actual
                 : ViewSizeMode::Fit80;
         const WindowRect targetRect = windowRectForImage(win_.imageWidth, win_.imageHeight, monitor, nonFsMode);
-        if (win_.windowHost.matchesWindowRect(win_.activeSlot, targetRect) && !win_.windowHost.hasClipRegion(win_.activeSlot)) {
+        if (win_.windowHost.matchesWindowRect(win_.surface.activeSlot, targetRect) && !win_.windowHost.hasClipRegion(win_.surface.activeSlot)) {
             win_.renderer.updateSlotLayout(win_.active(), targetRect.width, targetRect.height);
             win_.windowHost.waitVBlank();
             flushed = win_.renderer.renderSlot(win_.active(), true, false);
@@ -616,9 +619,9 @@ void ImageViewController::uploadDecodedImage(LoadedImage& decoded, const std::st
 
     if (previousTexture != nullptr) {
         if (!flushed) {
-            win_.engine->flushAndWait();
+            win_.surface.engine->flushAndWait();
         }
-        win_.engine->destroy(previousTexture);
+        win_.surface.engine->destroy(previousTexture);
     }
 
     std::string loadMsg = "Loaded image: " + label + " (" + std::to_string(win_.imageWidth) + "x" + std::to_string(win_.imageHeight);
@@ -814,13 +817,13 @@ void ImageViewController::showEmptyFolderMessage() {
             .levels(1)
             .sampler(filament::Texture::Sampler::SAMPLER_2D)
             .format(filament::Texture::InternalFormat::SRGB8_A8)
-            .build(*win_.engine);
+            .build(*win_.surface.engine);
 
-    newTexture->setImage(*win_.engine, 0,
+    newTexture->setImage(*win_.surface.engine, 0,
             pixelBufferFromVector(std::move(rgba),
                     filament::Texture::Format::RGBA, filament::Texture::Type::UBYTE));
     if (win_.shown) {
-        win_.engine->flushAndWait();
+        win_.surface.engine->flushAndWait();
     }
 
     filament::TextureSampler sampler(
@@ -853,7 +856,7 @@ void ImageViewController::showEmptyFolderMessage() {
     const WindowRect targetRect = centeredWindowRect(CARD_W, CARD_H, monitor);
     bool flushed = false;
     if (win_.shown) {
-        if (win_.windowHost.matchesWindowRect(win_.activeSlot, targetRect) && !win_.windowHost.hasClipRegion(win_.activeSlot)) {
+        if (win_.windowHost.matchesWindowRect(win_.surface.activeSlot, targetRect) && !win_.windowHost.hasClipRegion(win_.surface.activeSlot)) {
             win_.renderer.updateSlotLayout(win_.active(), targetRect.width, targetRect.height);
             win_.windowHost.waitVBlank();
             flushed = win_.renderer.renderSlot(win_.active(), true, false);
@@ -864,9 +867,9 @@ void ImageViewController::showEmptyFolderMessage() {
 
     if (previousTexture != nullptr) {
         if (!flushed) {
-            win_.engine->flushAndWait();
+            win_.surface.engine->flushAndWait();
         }
-        win_.engine->destroy(previousTexture);
+        win_.surface.engine->destroy(previousTexture);
     }
 
     const std::filesystem::path dir = win_.folderIndex.directory();
@@ -931,9 +934,9 @@ void ImageViewController::setViewSizeMode(const ViewSizeMode targetMode) {
                 ? std::nullopt
                 : std::optional<PixelRect>(fittedRectInMonitor());
         const bool clipMatches = targetClip.has_value()
-                ? (win_.windowHost.clipRegion(win_.activeSlot) == *targetClip)
-                : !win_.windowHost.hasClipRegion(win_.activeSlot);
-        if (clipMatches && win_.windowHost.matchesWindowRect(win_.activeSlot, monRect)) {
+                ? (win_.windowHost.clipRegion(win_.surface.activeSlot) == *targetClip)
+                : !win_.windowHost.hasClipRegion(win_.surface.activeSlot);
+        if (clipMatches && win_.windowHost.matchesWindowRect(win_.surface.activeSlot, monRect)) {
             win_.renderer.updateSlotLayout(win_.active(), monRect.width, monRect.height);
             win_.windowHost.waitVBlank();
             win_.renderer.renderSlot(win_.active(), true, false);

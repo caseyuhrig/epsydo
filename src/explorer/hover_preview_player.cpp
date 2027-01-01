@@ -41,7 +41,7 @@ void HoverPreviewPlayer::updateTarget(ExplorerWindow& app, const int hitIndex) {
     }
     int curSX = 0, curSY = 0;
     if (!platform::cursorScreenPos(curSX, curSY) ||
-        !app.windowHost.isSlotTopmostAtScreenPoint(app.activeSlot, curSX, curSY)) {
+        !app.windowHost.isSlotTopmostAtScreenPoint(app.surface.activeSlot, curSX, curSY)) {
         if (isBusy()) app.thumbGrid.stopVideoPreview();
         return;
     }
@@ -98,8 +98,8 @@ void HoverPreviewPlayer::tick(ExplorerWindow& app) {
     if (isBusy()) {
         int curSX = 0, curSY = 0, curCX = 0, curCY = 0;
         if (!platform::cursorScreenPos(curSX, curSY) ||
-            !app.windowHost.isSlotTopmostAtScreenPoint(app.activeSlot, curSX, curSY) ||
-            !app.windowHost.screenToClient(app.activeSlot, curSX, curSY, curCX, curCY)) {
+            !app.windowHost.isSlotTopmostAtScreenPoint(app.surface.activeSlot, curSX, curSY) ||
+            !app.windowHost.screenToClient(app.surface.activeSlot, curSX, curSY, curCX, curCY)) {
             app.thumbGrid.stopVideoPreview();
             return;
         }
@@ -173,7 +173,7 @@ void HoverPreviewPlayer::tick(ExplorerWindow& app) {
                 for (uint8_t level = 0; level < uploadLevels; level++) {
                     ThumbMipLevel& m = mips[level];
                     if (m.width <= 0 || m.height <= 0 || m.rgba.empty()) continue;
-                    app.thumbArrayTexture->setImage(*app.engine, level,
+                    app.thumbArrayTexture->setImage(*app.surface.engine, level,
                             0, 0, THUMB_VIDEO_PREVIEW_LAYER,
                             static_cast<uint32_t>(m.width), static_cast<uint32_t>(m.height), 1,
                             pixelBufferFromVector(std::move(m.rgba),

@@ -74,16 +74,18 @@ The codebase is organized into clear, decoupled layers so reusable UI controls, 
   - `image_io.{hpp,cpp}`, `image_prefetcher.{hpp,cpp}`, `animation_player.{hpp,cpp}`, `media_decode.{hpp,cpp}`, `audio_waveform.{hpp,cpp}`
   - `thumb_cache.{hpp,cpp}`, `thumb_generator.{hpp,cpp}`, `metadata.{hpp,cpp}`, `similar_images.{hpp,cpp}`, `slideshow_controller.{hpp,cpp}`
   - `media_art.{hpp,cpp}`, `media_art_compositor.{hpp,cpp}`, `media_art/*`, `media_metadata_cache.hpp`
-- `src/ui/` — generic, Explorer-independent Vulkan UI toolkit & controls (communicates with windows through `IUiWindowHost`):
-  - Core & theming: `theme.{hpp,cpp}`, `layout_manager.hpp`, `container_layouts.{hpp,cpp}`, `ui_control.{hpp,cpp}`, `ui_window.{hpp,cpp}`, `window_helpers.hpp`, `ui_runtime.{hpp,cpp}`, `ui_input_router.{hpp,cpp}`, `ui_icons.{hpp,cpp}`, `ui_primitives.hpp`, `ui_font.{hpp,cpp}`, `ui_text_input.{hpp,cpp}`, `ui_window_host.hpp`, `filament_helpers.hpp`
+- `src/ui/` — generic, graphics-backend-independent UI toolkit & controls (communicates with windows through `IUiWindowHost`; zero Filament/Vulkan includes):
+  - Core & theming: `theme.{hpp,cpp}`, `layout_manager.hpp`, `container_layouts.{hpp,cpp}`, `ui_control.{hpp,cpp}`, `ui_window.{hpp,cpp}`, `window_helpers.hpp`, `ui_input_router.{hpp,cpp}`, `ui_icons.{hpp,cpp}`, `ui_primitives.hpp`, `ui_font.{hpp,cpp}`, `ui_text_input.{hpp,cpp}`, `ui_window_host.hpp`
   - Reusable controls: `ui_tab_bar.{hpp,cpp}`, `ui_address_bar.{hpp,cpp}`, `ui_breadcrumb_bar.{hpp,cpp}`, `ui_search_box.{hpp,cpp}`, `ui_toolbar.{hpp,cpp}`, `ui_dropdown_menu.{hpp,cpp}`, `ui_tree_view.{hpp,cpp}`, `ui_split_pane.{hpp,cpp}`, `ui_scrollbar.{hpp,cpp}`, `ui_status_bar.{hpp,cpp}`, `ui_window_frame.{hpp,cpp}`, `ui_menu.{hpp,cpp}`, `modal_dialog.{hpp,cpp}`
-  - Overlays: `ui_overlay.hpp`, `ui_overlay_stack.{hpp,cpp}`, `toast_overlay.{hpp,cpp}`, `dropdown_overlay.{hpp,cpp}`, `modal_overlay.{hpp,cpp}`, `context_menu_overlay.{hpp,cpp}`, `hud_overlay.{hpp,cpp}`
+  - Overlays: `ui_overlay.hpp`, `ui_overlay_stack.{hpp,cpp}`, `hud_overlay.{hpp,cpp}`, `toast_overlay.{hpp,cpp}`, `dropdown_overlay.{hpp,cpp}`, `modal_overlay.{hpp,cpp}`, `context_menu_overlay.{hpp,cpp}`
+- `src/gfx/` — Filament/Vulkan rendering backend (isolates Filament engine, swapchains, and GPU buffers from `src/ui/`):
+  - `filament_runtime.{hpp,cpp}`, `filament_window_surface.{hpp,cpp}`, `filament_helpers.hpp`
 - `src/explorer/` — File Explorer & Image Viewer application composition:
   - Runtime & windowing: `explorer_types.hpp`, `thumb_grid_types.hpp`, `explorer_app.{hpp,cpp}`, `shell_nav_store.{hpp,cpp}`, `explorer_window.{hpp,cpp}`, `window_renderer.{hpp,cpp}`, `tile_overlays.{hpp,cpp}`, `explorer_input.cpp`, `explorer_context_menu.{hpp,cpp}`
   - Controllers: `navigation_controller.{hpp,cpp}`, `thumb_grid_controller.{hpp,cpp}`, `image_view_controller.{hpp,cpp}`, `filter_controller.{hpp,cpp}`, `favorites_controller.{hpp,cpp}`, `file_ops_controller.{hpp,cpp}`, `batch_ops_controller.{hpp,cpp}`, `command_router.{hpp,cpp}`, `modal_controller.{hpp,cpp}`, `hover_preview_player.{hpp,cpp}`
   - View modes: `view_mode/{view_mode.hpp,explorer_view_mode,image_view_mode,empty_folder_view_mode}.{hpp,cpp}`
 - `src/platform/` — OS abstraction boundary (`platform.hpp`) and platform implementations (`win32_*.{hpp,cpp}`)
-- `materials/*.mat` — Filament shader materials (`image`, `thumb_grid`, `star`, `hud`, `ui`)
+- `materials/*.mat` — Filament shader materials (`image`, `thumb_grid`, `star`, `ui`)
 - `tests/data_safety_tests.cpp` — automated tests for selection, link-safe deletion, favorites/settings durability, PATH install, and similar-image grouping
 
 ---

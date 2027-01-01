@@ -1,21 +1,12 @@
 #pragma once
 
-#include "ui/filament_helpers.hpp"
+#include "ui/ui_overlay.hpp"
 
-#include <filament/Engine.h>
-#include <filament/MaterialInstance.h>
-#include <filament/Scene.h>
-#include <filament/Texture.h>
-
-#include <cstdint>
 #include <string>
 
-// Pinned/transient bottom HUD status pill overlay backed by a single RGBA8 Filament texture.
-class HudOverlay {
+// Non-blocking bottom HUD status pill overlay rendered directly via UiMeshBuilder + UiFontAtlas.
+class HudOverlay final : public UiOverlay {
 public:
-    void init(filament::MaterialInstance* matInstance);
-    void destroy(filament::Engine* engine, filament::Scene* scene);
-
     bool isPinned() const { return pinned_; }
     void setPinned(const bool pinned) { pinned_ = pinned; }
     bool togglePinned() {
@@ -23,22 +14,23 @@ public:
         return pinned_;
     }
 
-    void update(
-            filament::Engine* engine,
-            filament::Scene* scene,
-            const std::string& text,
-            float opacity,
-            int vpW,
-            int vpH);
+    // Updates HUD text/opacity. Returns true if visible content changed and the UI mesh should rebuild.
+    bool setContent(std::string text, float opacity);
+
+    bool isVisible(const IUiWindowHost&) const override {
+        return !text_.empty() && opacity_ > 0.005f;
+    }
+
+    void appendMesh(
+            IUiWindowHost& host,
+            int uiOffX, int uiOffY, int uiW, int uiH,
+            float dpi,
+            UiFontAtlas& font,
+            std::vector<UiVertex>& vertices,
+            std::vector<uint32_t>& indices) override;
 
 private:
-    filament::MaterialInstance* materialInstance_ = nullptr;
-    filament::Texture* texture_ = nullptr;
-    DynamicRenderableMesh<QuadVertex, uint16_t> mesh_;
     bool pinned_ = false;
-    std::string lastRenderedText_;
-    int lastPillW_ = 0;
-    int lastVpW_ = 0;
-    int lastVpH_ = 0;
-    float lastOpacity_ = -1.0f;
+    std::string text_;
+    float opacity_ = 0.0f;
 };

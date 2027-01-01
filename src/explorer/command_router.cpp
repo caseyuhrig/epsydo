@@ -758,7 +758,7 @@ void CommandRouter::showContextMenu(const int screenX, const int screenY) {
 
     int clientX = 0;
     int clientY = 0;
-    if (!win_.windowHost.screenToClient(win_.activeSlot, screenX, screenY, clientX, clientY)) {
+    if (!win_.windowHost.screenToClient(win_.surface.activeSlot, screenX, screenY, clientX, clientY)) {
         return;
     }
 
@@ -849,7 +849,7 @@ void CommandRouter::showContextMenu(const int screenX, const int screenY) {
     req.blackBackgroundChecked = win_.blackBackground;
     req.isZoomed = !win_.thumbnailMode && !win_.showingEmptyMessage && win_.hasLoadedImage && std::abs(win_.zoomLevel - 1.0) > 0.01;
     req.canTransform = !win_.thumbnailMode && !win_.showingEmptyMessage && win_.hasLoadedImage;
-    req.hudPinned = win_.hudOverlay.isPinned();
+    req.hudPinned = win_.overlays.hud.isPinned();
     req.isAnimated = win_.animPlayer.isAnimated();
     req.animPaused = win_.animPlayer.isPaused();
     req.slideshowActive = win_.slideshow.isActive();
@@ -880,7 +880,7 @@ void CommandRouter::showContextMenu(const int screenX, const int screenY) {
             req.fromNavOrBreadcrumb);
     win_.overlays.contextMenu.layout(uiW, uiH, win_.currentDpiScale(), win_.uiFontForWindow());
     win_.resetCursorIdle(true);
-    win_.windowHost.setCursorShape(win_.activeSlot, platform::CursorShape::Arrow);
+    win_.windowHost.setCursorShape(win_.surface.activeSlot, platform::CursorShape::Arrow);
     win_.uiDirty = true;
     win_.needsRender = true;
 }

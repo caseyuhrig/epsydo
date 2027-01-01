@@ -384,7 +384,7 @@ void ThumbGridController::uploadPlaceholderLayer(const uint32_t layer, const std
     const size_t uploadLevels = std::min<size_t>(mips.size(), THUMB_TEXTURE_MIP_LEVELS);
     for (uint8_t level = 0; level < uploadLevels; level++) {
         auto& m = mips[level];
-        win_.thumbArrayTexture->setImage(*win_.engine, level,
+        win_.thumbArrayTexture->setImage(*win_.surface.engine, level,
                 0, 0, layer,
                 static_cast<uint32_t>(m.width),
                 static_cast<uint32_t>(m.height),
@@ -404,7 +404,7 @@ void ThumbGridController::ensureResourcesInitialized() {
             .levels(THUMB_TEXTURE_MIP_LEVELS)
             .sampler(filament::Texture::Sampler::SAMPLER_2D_ARRAY)
             .format(filament::Texture::InternalFormat::SRGB8_A8)
-            .build(*win_.engine);
+            .build(*win_.surface.engine);
 
     static const std::vector<uint8_t> kLoadingPlaceholder = renderPlaceholderRgba(
             ThumbCache::MAX_THUMB_DIM, "Rendering...",
@@ -422,7 +422,7 @@ void ThumbGridController::ensureResourcesInitialized() {
     win_.thumbMaterialInstance->setParameter("thumbs", win_.thumbArrayTexture, thumbArraySampler());
     // Submit the array texture allocation and placeholder uploads immediately instead of batching
     // them with dozens of subsequent thumbnail staging copies.
-    win_.engine->flush();
+    win_.surface.engine->flush();
 
     win_.thumbCache.start();
 }
@@ -475,7 +475,7 @@ void ThumbGridController::preloadVisibleBeforePresent(const int fbWidth, const i
         while (pollAndUploadCompleted()) {
             uploadedBatch = true;
             // Flush each small batch so staging buffers submit & recycle incrementally on the GPU.
-            win_.engine->flush();
+            win_.surface.engine->flush();
         }
         if (allVisibleReady(fbWidth, fbHeight)) break;
         if (!win_.thumbCache.hasFastPendingWork()) break;
@@ -485,7 +485,7 @@ void ThumbGridController::preloadVisibleBeforePresent(const int fbWidth, const i
         }
     }
     while (pollAndUploadCompleted()) {
-        win_.engine->flush();
+        win_.surface.engine->flush();
     }
 }
 
@@ -929,7 +929,7 @@ bool ThumbGridController::pollAndUploadCompleted() {
             if (srcIdx >= done.mips.size()) break;
             ThumbMipLevel& m = done.mips[srcIdx];
             if (m.width <= 0 || m.height <= 0 || m.rgba.empty()) continue;
-            win_.thumbArrayTexture->setImage(*win_.engine, level,
+            win_.thumbArrayTexture->setImage(*win_.surface.engine, level,
                     baseOffX >> level, baseOffY >> level, gpuLayer,
                     static_cast<uint32_t>(m.width), static_cast<uint32_t>(m.height), 1,
                     pixelBufferFromVector(std::move(m.rgba),
@@ -1277,7 +1277,7 @@ void ThumbGridController::rebuildMesh(const int fbWidth, const int fbHeight) {
 
     // Main grid scrollbar is rendered in ExplorerWindow::renderExplorerUi() with slim Win11 Fluent styling & arrows.
 
-    win_.thumbGridMesh.upload(win_.engine, win_.scene, win_.thumbMaterialInstance,
+    win_.thumbGridMesh.upload(win_.surface.engine, win_.surface.scene, win_.thumbMaterialInstance,
             std::move(vertices), std::move(indices),
             configureThumbVertex,
             /*priority=*/4, /*cull=*/false,

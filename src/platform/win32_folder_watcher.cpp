@@ -1,9 +1,7 @@
 #include "core/folder_watcher.hpp"
 #include "core/file_utils.hpp"
 
-#ifdef _WIN32
 #include <windows.h>
-#endif
 
 #include <algorithm>
 #include <atomic>
@@ -22,7 +20,6 @@ int64_t steadyNowMs() {
             std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
-#ifdef _WIN32
 bool isInternalTempFilename(const std::wstring_view filename) {
     std::wstring lower;
     lower.reserve(filename.size());
@@ -32,18 +29,15 @@ bool isInternalTempFilename(const std::wstring_view filename) {
     return lower.find(L".tmp.") != std::wstring::npos ||
            lower.ends_with(L".thumb.png");
 }
-#endif
 
 std::string normalizeDirKey(const std::filesystem::path& path) {
     if (path.empty()) return {};
     std::string utf8 = file_utils::utf8FromPath(file_utils::resolveFullPath(path).lexically_normal());
-#ifdef _WIN32
     std::replace(utf8.begin(), utf8.end(), '/', '\\');
     while (utf8.size() > 3 && utf8.back() == '\\') utf8.pop_back();
     for (char& ch : utf8) {
         if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch + ('a' - 'A'));
     }
-#endif
     return utf8;
 }
 
@@ -52,10 +46,8 @@ std::string normalizeDirKey(const std::filesystem::path& path) {
 struct FolderWatcher::Impl {
     std::mutex mutex_;
     std::filesystem::path watchedDir_;
-#ifdef _WIN32
     HANDLE stopEvent_ = nullptr;
     HANDLE dirHandle_ = nullptr;
-#endif
     std::thread worker_;
 
     std::atomic<bool> running_{false};
@@ -87,7 +79,6 @@ void FolderWatcher::watch(const std::filesystem::path& dirPath) {
 
     stop();
 
-#ifdef _WIN32
     HANDLE stopEv = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (stopEv == nullptr) return;
 
@@ -119,20 +110,16 @@ void FolderWatcher::watch(const std::filesystem::path& dirPath) {
         impl_->watchedDir_.clear();
         throw;
     }
-#endif
 }
 
 void FolderWatcher::requestStop() {
-#ifdef _WIN32
     const std::lock_guard<std::mutex> lock(impl_->mutex_);
     if (impl_->stopEvent_ != nullptr) {
         SetEvent(impl_->stopEvent_);
     }
-#endif
 }
 
 void FolderWatcher::stop() {
-#ifdef _WIN32
     requestStop();
     if (impl_->worker_.joinable()) {
         impl_->worker_.join();
@@ -148,7 +135,6 @@ void FolderWatcher::stop() {
         impl_->watchedDir_.clear();
     }
     impl_->pendingChange_.store(false, std::memory_order_relaxed);
-#endif
 }
 
 void FolderWatcher::clearPending() {
@@ -168,7 +154,6 @@ bool FolderWatcher::consumeDebouncedChange(const std::chrono::milliseconds debou
 }
 
 void FolderWatcher::Impl::runLoop(std::filesystem::path dir) {
-#ifdef _WIN32
     HANDLE stopEv = nullptr;
     {
         const std::lock_guard<std::mutex> lock(mutex_);
@@ -285,7 +270,4 @@ void FolderWatcher::Impl::runLoop(std::filesystem::path dir) {
         dirHandle_ = nullptr;
         CloseHandle(dirH);
     }
-#else
-    (void)dir;
-#endif
 }

@@ -88,7 +88,7 @@ void ModalController::openModalDialog(
     lastCaretVisible_ = true;
     active_ = true;
     win_.resetCursorIdle(true);
-    win_.windowHost.setCursorShape(win_.activeSlot, platform::CursorShape::Arrow);
+    win_.windowHost.setCursorShape(win_.surface.activeSlot, platform::CursorShape::Arrow);
     win_.uiDirty = true;
     win_.needsRender = true;
 }
@@ -209,7 +209,7 @@ ProgressModalHost ModalController::makeProgressModalHost(
         onComplete_ = nullptr;
         active_ = true;
         win_.resetCursorIdle(true);
-        win_.windowHost.setCursorShape(win_.activeSlot, platform::CursorShape::Arrow);
+        win_.windowHost.setCursorShape(win_.surface.activeSlot, platform::CursorShape::Arrow);
         win_.uiDirty = true;
         win_.needsRender = true;
     };
@@ -224,8 +224,8 @@ ProgressModalHost ModalController::makeProgressModalHost(
     };
     host.checkCancel = [this]() -> bool {
         const bool closing = win_.closeRequested ||
-                (win_.slots[0].window != nullptr && glfwWindowShouldClose(win_.slots[0].window)) ||
-                (win_.slots[1].window != nullptr && glfwWindowShouldClose(win_.slots[1].window));
+                (win_.surface.slots[0].window != nullptr && glfwWindowShouldClose(win_.surface.slots[0].window)) ||
+                (win_.surface.slots[1].window != nullptr && glfwWindowShouldClose(win_.surface.slots[1].window));
         if (closing && active_ && state_.config.isProgress && !state_.progressCanceling) {
             state_.progressCanceling = true;
             win_.uiDirty = true;
@@ -238,10 +238,10 @@ ProgressModalHost ModalController::makeProgressModalHost(
         active_ = false;
         validator_ = nullptr;
         onComplete_ = nullptr;
-        win_.windowHost.setCursorShape(win_.activeSlot, platform::CursorShape::Arrow);
+        win_.windowHost.setCursorShape(win_.surface.activeSlot, platform::CursorShape::Arrow);
         win_.resetCursorIdle(true);
         if (!win_.thumbnailMode) {
-            win_.uiMesh.hide(win_.scene);
+            win_.surface.hideUiMesh();
         }
         win_.uiDirty = true;
         win_.needsRender = true;
@@ -288,8 +288,8 @@ void ModalController::tick() {
 
     if (active_ && !state_.config.isProgress) {
         const bool closing = win_.closeRequested ||
-                (win_.slots[0].window != nullptr && glfwWindowShouldClose(win_.slots[0].window)) ||
-                (win_.slots[1].window != nullptr && glfwWindowShouldClose(win_.slots[1].window));
+                (win_.surface.slots[0].window != nullptr && glfwWindowShouldClose(win_.surface.slots[0].window)) ||
+                (win_.surface.slots[1].window != nullptr && glfwWindowShouldClose(win_.surface.slots[1].window));
         if (state_.finished || closing) {
             const bool accepted = state_.accepted && !closing;
             std::string inputText = state_.inputText;
@@ -298,10 +298,10 @@ void ModalController::tick() {
             active_ = false;
             validator_ = nullptr;
             onComplete_ = nullptr;
-            win_.windowHost.setCursorShape(win_.activeSlot, platform::CursorShape::Arrow);
+            win_.windowHost.setCursorShape(win_.surface.activeSlot, platform::CursorShape::Arrow);
             win_.resetCursorIdle(true);
             if (!win_.thumbnailMode) {
-                win_.uiMesh.hide(win_.scene);
+                win_.surface.hideUiMesh();
             }
             win_.uiDirty = true;
             win_.needsRender = true;
@@ -327,7 +327,7 @@ void ModalController::closeDropdown() {
     const bool closedOverlay = win_.overlays.dropdown.close();
     if (openDropdown_ == ExplorerDropdownKind::None && !closedOverlay) return;
     openDropdown_ = ExplorerDropdownKind::None;
-    win_.windowHost.setCursorShape(win_.activeSlot, platform::CursorShape::Arrow);
+    win_.windowHost.setCursorShape(win_.surface.activeSlot, platform::CursorShape::Arrow);
     win_.uiDirty = true;
     win_.needsRender = true;
 }
@@ -413,9 +413,9 @@ void ModalController::setOpenDropdown(const ExplorerDropdownKind kind) {
 
 void ModalController::closeContextMenu() {
     if (!win_.overlays.contextMenu.close()) return;
-    win_.windowHost.setCursorShape(win_.activeSlot, platform::CursorShape::Arrow);
-    if (!win_.thumbnailMode && !win_.overlays.anyVisible(win_) && win_.scene != nullptr) {
-        win_.uiMesh.hide(win_.scene);
+    win_.windowHost.setCursorShape(win_.surface.activeSlot, platform::CursorShape::Arrow);
+    if (!win_.thumbnailMode && !win_.overlays.anyVisible(win_)) {
+        win_.surface.hideUiMesh();
     }
     win_.uiDirty = true;
     win_.needsRender = true;
@@ -425,7 +425,7 @@ void ModalController::contextMenuUiBounds(int& outOffX, int& outOffY, int& outW,
     int fbW = win_.active().viewportWidth;
     int fbH = win_.active().viewportHeight;
     if (fbW <= 0 || fbH <= 0) {
-        win_.windowHost.getClientSize(win_.activeSlot, fbW, fbH);
+        win_.windowHost.getClientSize(win_.surface.activeSlot, fbW, fbH);
     }
     outOffX = 0;
     outOffY = 0;

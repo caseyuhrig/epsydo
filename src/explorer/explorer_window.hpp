@@ -8,13 +8,13 @@
 #include "explorer/explorer_context_menu.hpp"
 #include "ui/theme.hpp"
 #include "explorer/favorites_controller.hpp"
-#include "ui/filament_helpers.hpp"
+#include "gfx/filament_helpers.hpp"
+#include "gfx/filament_window_surface.hpp"
 #include "explorer/file_ops_controller.hpp"
 #include "explorer/filter_controller.hpp"
 #include "core/folder_index.hpp"
 #include "core/folder_watcher.hpp"
 #include "explorer/hover_preview_player.hpp"
-#include "ui/hud_overlay.hpp"
 #include "media/image_io.hpp"
 #include "media/image_prefetcher.hpp"
 #include "explorer/image_view_controller.hpp"
@@ -76,13 +76,9 @@ struct ExplorerWindow : public UiWindow {
     std::string currentTitle = "epsydo";
     std::filesystem::path currentFilePath;
     file_utils::FileStamp currentFileStamp;
-    WindowSlot slots[2];
-    int activeSlot = 0;
 
-    filament::Engine* engine = nullptr;  // Non-owning pointer to runtime->ui.engine
-    filament::Scene* scene = nullptr;
-    filament::Camera* camera = nullptr;
-    utils::Entity cameraEntity;
+    // Reusable Filament/Vulkan window surface (Scene, Camera, SwapChain slots, UI mesh/material).
+    FilamentWindowSurface surface;
 
     // Single-image rendering resources.
     filament::MaterialInstance* materialInstance = nullptr;
@@ -103,9 +99,6 @@ struct ExplorerWindow : public UiWindow {
     filament::MaterialInstance* starMaterialInstance = nullptr;
     DynamicRenderableMesh<QuadVertex, uint32_t> starMesh;
     bool starDirty = true;
-
-    // HUD pinned status overlay controller.
-    HudOverlay hudOverlay;
 
     // Subsystem controllers (overlays, inputRouter, theme, uiDirty, and layoutManager live on UiWindow).
     ModalController modals{*this};
@@ -133,13 +126,6 @@ struct ExplorerWindow : public UiWindow {
     // Animated GIF / WebP playback & slideshow controllers.
     AnimationPlayer animPlayer;
     SlideshowController slideshow;
-
-    // Explorer UI overlay rendering resources (Theme & uiDirty inherited from UiWindow).
-    filament::MaterialInstance* uiMaterialInstance = nullptr;
-    int boundUiFontDpiKey = 0;
-    filament::Texture* boundUiFontTexture = nullptr;
-    uint64_t boundUiFontGen = 0;
-    DynamicRenderableMesh<UiVertex, uint32_t> uiMesh;
 
     // Explorer View state (tabs, shell namespace tree, filters, search, modals).
     bool launchedIntoExplorer = false;
@@ -287,10 +273,10 @@ struct ExplorerWindow : public UiWindow {
                 pendingThumbScrollDelta != 0.0;
     }
 
-    WindowSlot& active() { return slots[activeSlot]; }
-    const WindowSlot& active() const { return slots[activeSlot]; }
-    WindowSlot& standby() { return slots[1 - activeSlot]; }
-    GLFWwindow* activeWindow() const { return slots[activeSlot].window; }
+    WindowSlot& active() { return surface.active(); }
+    const WindowSlot& active() const { return surface.active(); }
+    WindowSlot& standby() { return surface.standby(); }
+    GLFWwindow* activeWindow() const { return surface.activeWindow(); }
 
     bool isThumbDirectory(const size_t idx) const {
         return idx < thumbDirCount && idx < thumbFiles.size();
@@ -304,12 +290,12 @@ struct ExplorerWindow : public UiWindow {
     }
 
     void resetCursorIdle(const bool unhide = true) {
-        windowHost.resetCursorIdle(activeSlot, unhide);
+        windowHost.resetCursorIdle(surface.activeSlot, unhide);
     }
 
     void updateCursorAutoHide() {
         windowHost.updateCursorAutoHide(
-                activeSlot, !thumbnailMode && !overlays.blocksCursorAutoHide(*this));
+                surface.activeSlot, !thumbnailMode && !overlays.blocksCursorAutoHide(*this));
     }
 
     bool useMonitorBackdropWindow() const {
@@ -340,15 +326,15 @@ struct ExplorerWindow : public UiWindow {
     }
 
     float currentDpiScale() const {
-        return windowHost.windowDpiScale(activeSlot);
+        return windowHost.windowDpiScale(surface.activeSlot);
     }
 
     UiFontAtlas& uiFontForWindow() {
-        return runtime->ui.getOrCreateFont(currentDpiScale()).atlas;
+        return runtime->gfx.getOrCreateFont(currentDpiScale()).atlas;
     }
 
     int getOrLoadNavIconLayer(const platform::NavNode& node) {
-        return runtime != nullptr ? runtime->navStore.getOrLoadNavIconLayer(runtime->ui, node) : -1;
+        return runtime != nullptr ? runtime->navStore.getOrLoadNavIconLayer(runtime->gfx, node) : -1;
     }
 
     const UiRect& gridRect() const {
@@ -360,7 +346,7 @@ struct ExplorerWindow : public UiWindow {
         WindowRect r{};
         if (activeWindow() == nullptr) return r;
         glfwGetWindowPos(activeWindow(), &r.x, &r.y);
-        windowHost.getClientSize(activeSlot, r.width, r.height);
+        windowHost.getClientSize(surface.activeSlot, r.width, r.height);
         return r;
     }
 
@@ -372,7 +358,7 @@ struct ExplorerWindow : public UiWindow {
     GLFWwindow* uiNativeWindow() const override { return activeWindow(); }
     void onUiDirty() override { needsRender = true; }
     void setUiCursorShape(const platform::CursorShape shape) override {
-        windowHost.setCursorShape(activeSlot, shape);
+        windowHost.setCursorShape(surface.activeSlot, shape);
     }
     bool isModalActive() const override { return modals.isActive(); }
     ModalDialogState& modalState() override { return modals.state(); }

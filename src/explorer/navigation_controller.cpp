@@ -35,7 +35,7 @@ void NavigationController::applyFolderSettings(const std::filesystem::path& dirP
     }
     win_.slideshow.setIntervalMs(s.slideshowIntervalMs);
     win_.slideshow.setShuffle(s.slideshowShuffle);
-    win_.hudOverlay.setPinned(s.hudPinned);
+    win_.overlays.hud.setPinned(s.hudPinned);
     win_.explorerChromeVisible = s.explorerChromeVisible;
     win_.thumbCaptionsVisible = s.thumbCaptionsVisible;
     win_.thumbGalleryMode = s.thumbGalleryMode;
@@ -70,7 +70,7 @@ WindowRect NavigationController::defaultExplorerWindowRect(const MonitorBounds& 
 
 void NavigationController::ensureNavTreeLoaded() {
     if (win_.navInitialized || win_.runtime == nullptr) return;
-    win_.runtime->navStore.ensureLoaded(win_.runtime->ui);
+    win_.runtime->navStore.ensureLoaded(win_.runtime->gfx);
     win_.navRoots = win_.runtime->navStore.templateRoots;
     win_.navInitialized = true;
     win_.navRowsCacheDirty = true;
@@ -98,7 +98,7 @@ void NavigationController::flattenNavTree(
         row.isPinned = item.node.isPinned;
         row.selected = !activeDir.empty() && !item.node.fsPath.empty() && pathsEqual(item.node.fsPath, activeDir);
         if (win_.runtime != nullptr) {
-            if (const int layer = win_.runtime->navStore.findNavIconLayer(win_.runtime->ui, item.node); layer >= 0) {
+            if (const int layer = win_.runtime->navStore.findNavIconLayer(win_.runtime->gfx, item.node); layer >= 0) {
                 row.iconLayer = layer;
             }
         }
@@ -176,7 +176,7 @@ void NavigationController::prepareExplorerStateAndRegions(const int fbWidth, con
     if (!tabsNeedRebuild) {
         for (size_t i = 0; i < win_.explorerTabs.size(); i++) {
             const int tabIconLayer = (win_.runtime != nullptr)
-                    ? win_.runtime->navStore.getOrLoadFolderIconLayer(win_.runtime->ui, win_.explorerTabs[i].directory)
+                    ? win_.runtime->navStore.getOrLoadFolderIconLayer(win_.runtime->gfx, win_.explorerTabs[i].directory)
                     : -1;
             if (tabViews[i].active != (i == win_.activeTabIndex) ||
                 tabViews[i].iconLayer != tabIconLayer ||
@@ -195,7 +195,7 @@ void NavigationController::prepareExplorerStateAndRegions(const int fbWidth, con
             tv.directory = win_.explorerTabs[i].directory;
             tv.active = (i == win_.activeTabIndex);
             tv.iconLayer = (win_.runtime != nullptr)
-                    ? win_.runtime->navStore.getOrLoadFolderIconLayer(win_.runtime->ui, win_.explorerTabs[i].directory)
+                    ? win_.runtime->navStore.getOrLoadFolderIconLayer(win_.runtime->gfx, win_.explorerTabs[i].directory)
                     : -1;
             tabViews.push_back(std::move(tv));
         }
@@ -400,7 +400,7 @@ void NavigationController::navigateDirectory(
         win_.thumbGrid.scheduleVisible(targetRect.width, targetRect.height);
     }
     win_.renderer.setSceneMode(true);
-    if (win_.shown && win_.windowHost.matchesWindowRect(win_.activeSlot, targetRect) && !win_.windowHost.hasClipRegion(win_.activeSlot)) {
+    if (win_.shown && win_.windowHost.matchesWindowRect(win_.surface.activeSlot, targetRect) && !win_.windowHost.hasClipRegion(win_.surface.activeSlot)) {
         // Same window rect: render in-place on the active Vulkan swapchain (zero HWND hide/show DWM flash!).
         win_.renderer.updateSlotLayout(win_.active(), targetRect.width, targetRect.height);
         win_.renderer.renderSlot(win_.active(), /*waitForPresent=*/true, /*revealIfFirst=*/false);
@@ -512,7 +512,7 @@ void NavigationController::cancelTabDrag() {
     if (!win_.tabDragging) return;
     win_.tabDragging = false;
     win_.tabDragOffsetX = 0.0f;
-    win_.windowHost.setMouseCapture(win_.activeSlot, false);
+    win_.windowHost.setMouseCapture(win_.surface.activeSlot, false);
     win_.uiDirty = true;
     win_.needsRender = true;
 }
@@ -526,7 +526,7 @@ void NavigationController::detachTabToNewWindow(const size_t idx, const float cl
     int screenX = 0;
     int screenY = 0;
     if (!platform::cursorScreenPos(screenX, screenY)) {
-        if (!win_.windowHost.clientToScreen(win_.activeSlot,
+        if (!win_.windowHost.clientToScreen(win_.surface.activeSlot,
                 static_cast<int>(std::lround(clientDropX)),
                 static_cast<int>(std::lround(clientDropY)),
                 screenX, screenY)) {
@@ -793,7 +793,7 @@ void NavigationController::toggleMaximize() {
         win_.explorerRestoreRect = win_.currentWindowRect();
         win_.explorerMaximized = true;
         win_.renderer.applyExplorerRoundedCorners();
-        const platform::Rect work = win_.windowHost.monitorWorkAreaForSlot(win_.activeSlot);
+        const platform::Rect work = win_.windowHost.monitorWorkAreaForSlot(win_.surface.activeSlot);
         const WindowRect target{work.x, work.y, work.width, work.height};
         win_.renderer.swapToStandby(target, std::nullopt);
     }

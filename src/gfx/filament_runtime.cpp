@@ -1,7 +1,7 @@
-#include "ui/ui_runtime.hpp"
+#include "gfx/filament_runtime.hpp"
 
 #include "core/logging.hpp"
-#include "ui/filament_helpers.hpp"
+#include "gfx/filament_helpers.hpp"
 
 #include <filament/Engine.h>
 #include <filament/Material.h>
@@ -14,15 +14,11 @@
 
 namespace {
 
-constexpr uint8_t HUD_MATERIAL[] = {
-#include "hud_material.inc"
-};
-
 constexpr uint8_t UI_MATERIAL[] = {
 #include "ui_material.inc"
 };
 
-// Lightweight bilinear RGBA resampler for small UI icon bitmaps (keeps src/ui/ independent of src/media/).
+// Lightweight bilinear RGBA resampler for small UI icon bitmaps (keeps src/gfx/ independent of src/media/).
 std::vector<uint8_t> resizeIconRgba(
         const uint8_t* src, const int srcW, const int srcH,
         const int dstW, const int dstH) {
@@ -63,11 +59,11 @@ std::vector<uint8_t> resizeIconRgba(
 
 }  // namespace
 
-UiRuntime::~UiRuntime() {
+FilamentRuntime::~FilamentRuntime() {
     destroy();
 }
 
-void UiRuntime::init() {
+void FilamentRuntime::init() {
     if (engine != nullptr) return;
     engine = filament::Engine::Builder()
             .backend(filament::Engine::Backend::VULKAN)
@@ -77,15 +73,12 @@ void UiRuntime::init() {
     }
     app_log::logInfo("Filament Vulkan engine initialized");
 
-    hudMaterial = filament::Material::Builder()
-            .package(HUD_MATERIAL, sizeof(HUD_MATERIAL))
-            .build(*engine);
     uiMaterial = filament::Material::Builder()
             .package(UI_MATERIAL, sizeof(UI_MATERIAL))
             .build(*engine);
 }
 
-void UiRuntime::ensureUiInitialized(const float dpi) {
+void FilamentRuntime::ensureUiInitialized(const float dpi) {
     if (engine == nullptr) return;
     if (iconArrayTexture == nullptr) {
         iconArrayTexture = filament::Texture::Builder()
@@ -105,7 +98,7 @@ void UiRuntime::ensureUiInitialized(const float dpi) {
     engine->flush();
 }
 
-UiRuntime::DpiFontEntry& UiRuntime::getOrCreateFont(const float dpi) {
+FilamentRuntime::DpiFontEntry& FilamentRuntime::getOrCreateFont(const float dpi) {
     const int dpiKey = quantizeDpi(dpi);
     auto [it, inserted] = fontsByDpi_.try_emplace(dpiKey);
     DpiFontEntry& entry = it->second;
@@ -123,12 +116,12 @@ UiRuntime::DpiFontEntry& UiRuntime::getOrCreateFont(const float dpi) {
     return entry;
 }
 
-const UiRuntime::DpiFontEntry* UiRuntime::findFont(const int dpiKey) const {
+const FilamentRuntime::DpiFontEntry* FilamentRuntime::findFont(const int dpiKey) const {
     const auto it = fontsByDpi_.find(dpiKey);
     return (it != fontsByDpi_.end()) ? &it->second : nullptr;
 }
 
-void UiRuntime::syncFontTexture(DpiFontEntry& entry) {
+void FilamentRuntime::syncFontTexture(DpiFontEntry& entry) {
     if (engine == nullptr || !entry.atlas.isValid()) return;
     const uint64_t gen = entry.atlas.atlasGeneration();
     const uint32_t w = static_cast<uint32_t>(entry.atlas.atlasWidth());
@@ -141,7 +134,7 @@ void UiRuntime::syncFontTexture(DpiFontEntry& entry) {
 
     if (entry.texture == nullptr || entry.textureWidth != w || entry.textureHeight != h) {
         if (entry.texture != nullptr) {
-            // Retire without stalling the GPU; destroyed in UiRuntime::destroy().
+            // Retire without stalling the GPU; destroyed in FilamentRuntime::destroy().
             retiredFontTextures_.push_back(entry.texture);
         }
         entry.texture = filament::Texture::Builder()
@@ -161,17 +154,17 @@ void UiRuntime::syncFontTexture(DpiFontEntry& entry) {
     entry.uploadedGen = gen;
 }
 
-int UiRuntime::findIconLayer(const std::string& key) const {
+int FilamentRuntime::findIconLayer(const std::string& key) const {
     const auto it = iconKeyToLayer_.find(key);
     return (it != iconKeyToLayer_.end()) ? it->second : -1;
 }
 
-void UiRuntime::aliasIconKey(const std::string& key, const int layer) {
+void FilamentRuntime::aliasIconKey(const std::string& key, const int layer) {
     if (key.empty()) return;
     iconKeyToLayer_[key] = layer;
 }
 
-int UiRuntime::uploadIconRgba(const std::string& key, const platform::RgbaBitmap& bmp) {
+int FilamentRuntime::uploadIconRgba(const std::string& key, const platform::RgbaBitmap& bmp) {
     if (iconArrayTexture == nullptr || engine == nullptr) return -1;
     if (bmp.width <= 0 || bmp.height <= 0 || bmp.rgba.empty()) return -1;
     if (const auto it = iconKeyToLayer_.find(key); it != iconKeyToLayer_.end()) {
@@ -202,7 +195,7 @@ int UiRuntime::uploadIconRgba(const std::string& key, const platform::RgbaBitmap
     return layer;
 }
 
-void UiRuntime::destroy() {
+void FilamentRuntime::destroy() {
     if (engine == nullptr) return;
     engine->flushAndWait();
     for (auto& [dpiKey, entry] : fontsByDpi_) {
@@ -227,10 +220,6 @@ void UiRuntime::destroy() {
     if (uiMaterial != nullptr) {
         engine->destroy(uiMaterial);
         uiMaterial = nullptr;
-    }
-    if (hudMaterial != nullptr) {
-        engine->destroy(hudMaterial);
-        hudMaterial = nullptr;
     }
     filament::Engine::destroy(&engine);
     engine = nullptr;

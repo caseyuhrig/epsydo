@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ui/ui_primitives.hpp"
+
 #include <backend/BufferDescriptor.h>
 #include <backend/PixelBufferDescriptor.h>
 #include <filament/Box.h>
@@ -41,6 +43,19 @@ inline void configureQuadVertex(filament::VertexBuffer::Builder& b) {
             offsetof(QuadVertex, x), sizeof(QuadVertex))
      .attribute(filament::VertexAttribute::UV0, 0, filament::VertexBuffer::AttributeType::FLOAT2,
             offsetof(QuadVertex, u), sizeof(QuadVertex));
+}
+
+inline void configureUiVertex(filament::VertexBuffer::Builder& b) {
+    b.attribute(filament::VertexAttribute::POSITION, 0, filament::VertexBuffer::AttributeType::FLOAT3,
+            offsetof(UiVertex, x), sizeof(UiVertex))
+     .attribute(filament::VertexAttribute::COLOR, 0, filament::VertexBuffer::AttributeType::FLOAT4,
+            offsetof(UiVertex, r), sizeof(UiVertex))
+     .attribute(filament::VertexAttribute::UV0, 0, filament::VertexBuffer::AttributeType::FLOAT2,
+            offsetof(UiVertex, u), sizeof(UiVertex))
+     .attribute(filament::VertexAttribute::UV1, 0, filament::VertexBuffer::AttributeType::FLOAT2,
+            offsetof(UiVertex, mode), sizeof(UiVertex))
+     .attribute(filament::VertexAttribute::CUSTOM0, 0, filament::VertexBuffer::AttributeType::FLOAT4,
+            offsetof(UiVertex, halfW), sizeof(UiVertex));
 }
 
 inline filament::Texture::PixelBufferDescriptor pixelBufferFromVector(

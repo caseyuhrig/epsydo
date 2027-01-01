@@ -1,7 +1,7 @@
 #include "explorer/explorer_app.hpp"
 
 #include "explorer/explorer_window.hpp"
-#include "ui/filament_helpers.hpp"
+#include "gfx/filament_helpers.hpp"
 
 #include <filament/Camera.h>
 #include <filament/Engine.h>
@@ -96,24 +96,24 @@ void ExplorerApp::init() {
     mediaArt.setTmdbApiKey(SettingsStore::loadTmdbApiKey());
     mediaArt.start();
 
-    ui.init();
+    gfx.init();
 
     imageMaterial = filament::Material::Builder()
             .package(IMAGE_MATERIAL, sizeof(IMAGE_MATERIAL))
-            .build(*ui.engine);
+            .build(*gfx.engine);
     thumbMaterial = filament::Material::Builder()
             .package(THUMB_GRID_MATERIAL, sizeof(THUMB_GRID_MATERIAL))
-            .build(*ui.engine);
+            .build(*gfx.engine);
     starMaterial = filament::Material::Builder()
             .package(STAR_MATERIAL, sizeof(STAR_MATERIAL))
-            .build(*ui.engine);
+            .build(*gfx.engine);
 }
 
 void ExplorerApp::ensureUiSharedInitialized(const float dpi) {
-    ui.ensureUiInitialized(dpi);
-    navStore.ensureLoaded(ui);
-    if (ui.engine != nullptr) {
-        ui.engine->flush();
+    gfx.ensureUiInitialized(dpi);
+    navStore.ensureLoaded(gfx);
+    if (gfx.engine != nullptr) {
+        gfx.engine->flush();
     }
 }
 
@@ -156,22 +156,22 @@ void ExplorerApp::destroy() {
     windows.clear();
     mediaArt.stop();
 
-    if (ui.engine != nullptr) {
-        ui.engine->flushAndWait();
+    if (gfx.engine != nullptr) {
+        gfx.engine->flushAndWait();
         if (starMaterial != nullptr) {
-            ui.engine->destroy(starMaterial);
+            gfx.engine->destroy(starMaterial);
             starMaterial = nullptr;
         }
         if (thumbMaterial != nullptr) {
-            ui.engine->destroy(thumbMaterial);
+            gfx.engine->destroy(thumbMaterial);
             thumbMaterial = nullptr;
         }
         if (imageMaterial != nullptr) {
-            ui.engine->destroy(imageMaterial);
+            gfx.engine->destroy(imageMaterial);
             imageMaterial = nullptr;
         }
     }
-    ui.destroy();
+    gfx.destroy();
 }
 
 bool ExplorerApp::tryFindDockTarget(
@@ -193,7 +193,7 @@ bool ExplorerApp::tryFindDockTarget(
             dragging.tearOffLeftSourceTabBar = true;
         } else {
             int sx = 0, sy = 0;
-            if (!src->windowHost.screenToClient(src->activeSlot, screenX, screenY, sx, sy)) {
+            if (!src->windowHost.screenToClient(src->surface.activeSlot, screenX, screenY, sx, sy)) {
                 dragging.tearOffLeftSourceTabBar = true;
             } else {
                 const float dpi = std::clamp(src->currentDpiScale(), 1.0f, 3.0f);
@@ -233,7 +233,7 @@ bool ExplorerApp::tryFindDockTarget(
     }
 
     int tx = 0, ty = 0;
-    if (!target->windowHost.screenToClient(target->activeSlot, screenX, screenY, tx, ty)) {
+    if (!target->windowHost.screenToClient(target->surface.activeSlot, screenX, screenY, tx, ty)) {
         return false;
     }
     const float dpi = std::clamp(target->currentDpiScale(), 1.0f, 3.0f);
@@ -291,7 +291,7 @@ void ExplorerApp::dockWindowIntoTarget(PendingDock&& req) {
         if (src->thumbArrayTexture != nullptr) {
             src->thumbMaterialInstance->setParameter("thumbs", src->thumbArrayTexture, sampler);
         } else {
-            src->thumbGridMesh.hide(src->scene);
+            src->thumbGridMesh.hide(src->surface.scene);
         }
 
         target->thumbFolderGen++;
@@ -361,12 +361,12 @@ void ExplorerApp::dockWindowIntoTarget(PendingDock&& req) {
     // Hide the merged source window immediately and mark it to close cleanly this tick.
     src->tearOffDragActive = false;
     src->tabDragging = false;
-    src->windowHost.setMouseCapture(src->activeSlot, false);
+    src->windowHost.setMouseCapture(src->surface.activeSlot, false);
     src->windowHost.hideAllSlots();
     src->closeRequested = true;
 
     // Bring target window to front and present the newly snapped-in tab atomically.
-    target->windowHost.focusSlot(target->activeSlot);
+    target->windowHost.focusSlot(target->surface.activeSlot);
     target->explorerFocused = true;
     const int fbW = target->active().viewportWidth;
     const int fbH = target->active().viewportHeight;
@@ -382,7 +382,7 @@ void ExplorerApp::dockWindowIntoTarget(PendingDock&& req) {
         int anchorY = req.targetClientY;
         int screenX = 0, screenY = 0;
         if (platform::cursorScreenPos(screenX, screenY)) {
-            target->windowHost.screenToClient(target->activeSlot, screenX, screenY, anchorX, anchorY);
+            target->windowHost.screenToClient(target->surface.activeSlot, screenX, screenY, anchorX, anchorY);
         }
         target->tabDragging = true;
         target->tabDragIndex = insertIdx;
@@ -392,7 +392,7 @@ void ExplorerApp::dockWindowIntoTarget(PendingDock&& req) {
                 static_cast<float>(anchorX) - tabR.x0, 16.0f, 180.0f);
         target->tabDragOffsetX = 0.0f;
         target->tabDragDetachThresholdDip = 28.0f;
-        target->windowHost.setMouseCapture(target->activeSlot, true);
+        target->windowHost.setMouseCapture(target->surface.activeSlot, true);
     }
     log("Docked window into target tab bar at index " + std::to_string(insertIdx));
 }
@@ -405,9 +405,8 @@ std::unique_ptr<ExplorerWindow> ExplorerApp::createWindow(
     ExplorerWindow& app = *appPtr;
     app.windowId = allocateWindowId();
     app.runtime = this;
-    app.engine = ui.engine;
-    app.slots[0].index = 0;
-    app.slots[1].index = 1;
+    app.surface.slots[0].index = 0;
+    app.surface.slots[1].index = 1;
 
     app.thumbLayout.cellSize = std::clamp(savedSettings.thumbCellSize, 96, 512);
     app.folderIndex.setSortOrder(
@@ -419,7 +418,7 @@ std::unique_ptr<ExplorerWindow> ExplorerApp::createWindow(
     app.blackBackground = savedSettings.blackBackground;
     app.slideshow.setIntervalMs(savedSettings.slideshowIntervalMs);
     app.slideshow.setShuffle(savedSettings.slideshowShuffle);
-    app.hudOverlay.setPinned(savedSettings.hudPinned);
+    app.overlays.hud.setPinned(savedSettings.hudPinned);
     app.explorerChromeVisible = savedSettings.explorerChromeVisible;
     app.thumbCaptionsVisible = savedSettings.thumbCaptionsVisible;
     app.thumbGalleryMode = savedSettings.thumbGalleryMode;
@@ -476,7 +475,7 @@ std::unique_ptr<ExplorerWindow> ExplorerApp::createWindow(
     hostCallbacks.onLiveResizeTick = [this, &app](const bool isFinal) {
         if (app.suppressResizeRender || !app.shown) return;
         int curW = 0, curH = 0;
-        app.windowHost.getClientSize(app.activeSlot, curW, curH);
+        app.windowHost.getClientSize(app.surface.activeSlot, curW, curH);
         if (curW <= 0 || curH <= 0) return;
         const bool sizeChanged = (curW != app.lastPresentedWidth || curH != app.lastPresentedHeight);
         if (app.resizePendingPresent || sizeChanged || (isFinal && app.needsRender)) {
@@ -502,7 +501,7 @@ std::unique_ptr<ExplorerWindow> ExplorerApp::createWindow(
     glfwWindowHint(GLFW_RESIZABLE, GLFW_TRUE);
     glfwWindowHint(GLFW_SCALE_TO_MONITOR, GLFW_FALSE);
 
-    for (WindowSlot& slot : app.slots) {
+    for (WindowSlot& slot : app.surface.slots) {
         slot.window = glfwCreateWindow(initialRect.width, initialRect.height, "epsydo", nullptr, nullptr);
         if (slot.window == nullptr) {
             app.destroy();
@@ -515,34 +514,7 @@ std::unique_ptr<ExplorerWindow> ExplorerApp::createWindow(
         app.windowHost.attachSlot(slot.index, slot.window);
     }
 
-    app.scene = app.engine->createScene();
-    app.cameraEntity = utils::EntityManager::get().create();
-    app.camera = app.engine->createCamera(app.cameraEntity);
-    app.camera->setProjection(filament::Camera::Projection::ORTHO, -1.0, 1.0, -1.0, 1.0, -1.0, 1.0);
-
-    filament::Renderer::ClearOptions clear;
-    clear.clearColor = {CLEAR_SRGB, CLEAR_SRGB, CLEAR_SRGB, 1.0f};
-    clear.clear = true;
-
-    filament::Renderer::DisplayInfo displayInfo;
-    displayInfo.refreshRate = 0.0f;  // Let Vulkan FIFO handle VSync; don't drop live resize frames.
-
-    for (WindowSlot& slot : app.slots) {
-        // Only create the active slot's SwapChain up front; the hidden standby slot creates its
-        // SwapChain lazily in renderer.renderSlot() at its exact target dimensions without an extra destroy/flush.
-        if (slot.index == app.activeSlot) {
-            slot.swapChain = app.engine->createSwapChain(app.windowHost.nativeSwapChainHandle(slot.window));
-            app.windowHost.getClientSize(slot.index, slot.swapChainWidth, slot.swapChainHeight);
-        }
-        slot.renderer = app.engine->createRenderer();
-        slot.renderer->setDisplayInfo(displayInfo);
-        slot.renderer->setClearOptions(clear);
-        slot.view = app.engine->createView();
-        slot.view->setScene(app.scene);
-        slot.view->setCamera(app.camera);
-        slot.view->setPostProcessingEnabled(false);
-        slot.view->setShadowingEnabled(false);
-    }
+    app.surface.initSceneAndSlots(gfx.engine, app.windowHost, CLEAR_SRGB);
 
     app.materialInstance = imageMaterial->createInstance();
     app.materialInstance->setParameter("background", float3{CLEAR_LINEAR, CLEAR_LINEAR, CLEAR_LINEAR});
@@ -559,14 +531,14 @@ std::unique_ptr<ExplorerWindow> ExplorerApp::createWindow(
     filament::VertexBuffer::Builder quadVbBuilder;
     quadVbBuilder.vertexCount(static_cast<uint32_t>(vertices.size())).bufferCount(1);
     configureQuadVertex(quadVbBuilder);
-    app.vertexBuffer = quadVbBuilder.build(*app.engine);
-    app.vertexBuffer->setBufferAt(*app.engine, 0, bufferDescriptorFromVector(std::move(vertices)));
+    app.vertexBuffer = quadVbBuilder.build(*app.surface.engine);
+    app.vertexBuffer->setBufferAt(*app.surface.engine, 0, bufferDescriptorFromVector(std::move(vertices)));
 
     app.indexBuffer = filament::IndexBuffer::Builder()
             .indexCount(static_cast<uint32_t>(indices.size()))
             .bufferType(filament::IndexBuffer::IndexType::USHORT)
-            .build(*app.engine);
-    app.indexBuffer->setBuffer(*app.engine, bufferDescriptorFromVector(std::move(indices)));
+            .build(*app.surface.engine);
+    app.indexBuffer->setBuffer(*app.surface.engine, bufferDescriptorFromVector(std::move(indices)));
 
     app.quadEntity = utils::EntityManager::get().create();
     filament::RenderableManager::Builder(1)
@@ -576,12 +548,11 @@ std::unique_ptr<ExplorerWindow> ExplorerApp::createWindow(
             .culling(false)
             .receiveShadows(false)
             .castShadows(false)
-            .build(*app.engine, app.quadEntity);
-    app.engine->getTransformManager().create(app.quadEntity);
+            .build(*app.surface.engine, app.quadEntity);
+    app.surface.engine->getTransformManager().create(app.quadEntity);
 
     app.starMaterialInstance = starMaterial->createInstance();
 
-    app.hudOverlay.init(ui.hudMaterial->createInstance());
     app.favorites.load();
     app.favorites.invalidateCache();
     app.prefetcher.start(app.folderIndex);
@@ -628,11 +599,11 @@ void ExplorerApp::spawnTornOffWindow(PendingTearOff&& req) {
             w.theme = src->theme;
         }
         int curW = 0, curH = 0;
-        w.windowHost.getClientSize(w.activeSlot, curW, curH);
+        w.windowHost.getClientSize(w.surface.activeSlot, curW, curH);
         if (curW != initialRect.width || curH != initialRect.height) {
-            w.windowHost.moveAndResizeSlot(w.activeSlot, initialRect, /*isHidden=*/true, w.suppressResizeRender);
+            w.windowHost.moveAndResizeSlot(w.surface.activeSlot, initialRect, /*isHidden=*/true, w.suppressResizeRender);
         } else {
-            w.windowHost.setSlotPosition(w.activeSlot, initialRect.x, initialRect.y);
+            w.windowHost.setSlotPosition(w.surface.activeSlot, initialRect.x, initialRect.y);
         }
     } else {
         winPtr = createWindow(initialRect, s, /*launchedIntoExplorer=*/true);
@@ -668,7 +639,7 @@ void ExplorerApp::spawnTornOffWindow(PendingTearOff&& req) {
         } else {
             // Source handed its GPU thumb texture to the torn-off window; hide its stale grid
             // until pendingAsyncTabReload lazily allocates a fresh texture on demand.
-            src->thumbGridMesh.hide(src->scene);
+            src->thumbGridMesh.hide(src->surface.scene);
         }
 
         win.thumbFiles = src->thumbFiles;
@@ -741,7 +712,7 @@ void ExplorerApp::spawnTornOffWindow(PendingTearOff&& req) {
     if (platform::cursorScreenPos(curX, curY)) {
         const int nx = curX - req.grabX;
         const int ny = curY - req.grabY;
-        win.windowHost.setSlotPosition(win.activeSlot, nx, ny);
+        win.windowHost.setSlotPosition(win.surface.activeSlot, nx, ny);
         win.tearOffLastWinX = nx;
         win.tearOffLastWinY = ny;
     }
@@ -754,7 +725,7 @@ void ExplorerApp::spawnTornOffWindow(PendingTearOff&& req) {
     }
     // Reveal + UpdateWindow FIRST, then present directly into the visible HWND so Windows DWM
     // latches the full rendered frame immediately (never a hollow border until mouse release).
-    win.windowHost.revealFirstWindow(win.activeSlot);
+    win.windowHost.revealFirstWindow(win.surface.activeSlot);
     win.shown = true;
     win.renderer.renderSlot(win.active(), /*waitForPresent=*/true, /*revealIfFirst=*/false);
     win.needsRender = true;
@@ -859,7 +830,7 @@ void ExplorerApp::spawnImageViewerWindow(PendingOpenImage&& req) {
     app.currentFileStamp = initialStamp;
     app.imageView.uploadDecodedImage(img, utf8FromPath(req.imagePath), false);
     if (app.fullscreen && !app.blackBackground) {
-        app.windowHost.applyClipRegion(app.activeSlot, app.imageView.fittedRectInMonitor(), false);
+        app.windowHost.applyClipRegion(app.surface.activeSlot, app.imageView.fittedRectInMonitor(), false);
     }
     app.updateWindowTitle(app.currentFilePath);
     app.folderIndex.setCurrentFile(app.currentFilePath);
@@ -870,10 +841,10 @@ void ExplorerApp::spawnImageViewerWindow(PendingOpenImage&& req) {
     // raise to top, then present once more directly into the visible HWND so Windows DWM
     // unconditionally latches the live Vulkan frame immediately on top of Explorer.
     app.renderer.renderSlot(app.active(), /*waitForPresent=*/true, /*revealIfFirst=*/false);
-    app.windowHost.revealFirstWindow(app.activeSlot);
+    app.windowHost.revealFirstWindow(app.surface.activeSlot);
     app.shown = true;
     app.renderer.renderSlot(app.active(), /*waitForPresent=*/true, /*revealIfFirst=*/false);
-    app.windowHost.focusSlot(app.activeSlot);
+    app.windowHost.focusSlot(app.surface.activeSlot);
     app.resetCursorIdle(false);
     if (req.startSlideshow) {
         app.imageView.toggleSlideshow();
@@ -923,11 +894,11 @@ void ExplorerApp::spawnExplorerWindow(PendingNewExplorerWindow&& req) {
             w.theme = src->theme;
         }
         int curW = 0, curH = 0;
-        w.windowHost.getClientSize(w.activeSlot, curW, curH);
+        w.windowHost.getClientSize(w.surface.activeSlot, curW, curH);
         if (curW != initialRect.width || curH != initialRect.height) {
-            w.windowHost.moveAndResizeSlot(w.activeSlot, initialRect, /*isHidden=*/true, w.suppressResizeRender);
+            w.windowHost.moveAndResizeSlot(w.surface.activeSlot, initialRect, /*isHidden=*/true, w.suppressResizeRender);
         } else {
-            w.windowHost.setSlotPosition(w.activeSlot, initialRect.x, initialRect.y);
+            w.windowHost.setSlotPosition(w.surface.activeSlot, initialRect.x, initialRect.y);
         }
     } else {
         winPtr = createWindow(initialRect, saved, /*launchedIntoExplorer=*/true);
@@ -1022,7 +993,7 @@ void ExplorerApp::tickWindow(ExplorerWindow& app) {
                     const int nx = cx - app.tearOffDragGrabX;
                     const int ny = cy - app.tearOffDragGrabY;
                     if (nx != app.tearOffLastWinX || ny != app.tearOffLastWinY) {
-                        app.windowHost.setSlotPosition(app.activeSlot, nx, ny);
+                        app.windowHost.setSlotPosition(app.surface.activeSlot, nx, ny);
                         app.tearOffLastWinX = nx;
                         app.tearOffLastWinY = ny;
                     }
@@ -1125,7 +1096,7 @@ void ExplorerApp::run(ExplorerStartupTarget target) {
             app.currentFileStamp = file_utils::readFileStamp(app.currentFilePath);
             app.imageView.uploadDecodedImage(target.image, utf8FromPath(target.path), false);
             if (app.fullscreen && !app.blackBackground) {
-                app.windowHost.applyClipRegion(app.activeSlot, app.imageView.fittedRectInMonitor(), false);
+                app.windowHost.applyClipRegion(app.surface.activeSlot, app.imageView.fittedRectInMonitor(), false);
             }
             app.updateWindowTitle(app.currentFilePath);
             app.folderIndex.setCurrentFile(app.currentFilePath);
@@ -1184,8 +1155,8 @@ void ExplorerApp::run(ExplorerStartupTarget target) {
             for (size_t i = 0; i < windows.size(); ) {
                 ExplorerWindow& w = *windows[i];
                 if (w.closeRequested ||
-                    glfwWindowShouldClose(w.slots[0].window) ||
-                    glfwWindowShouldClose(w.slots[1].window)) {
+                    glfwWindowShouldClose(w.surface.slots[0].window) ||
+                    glfwWindowShouldClose(w.surface.slots[1].window)) {
                     const WindowId dyingId = w.windowId;
                     ExplorerWindow* focusAfter = findWindow(w.parentWindowId);
                     if (focusAfter == nullptr || focusAfter->windowId == dyingId) {
@@ -1203,7 +1174,7 @@ void ExplorerApp::run(ExplorerStartupTarget target) {
                         focusAfter->favorites.syncFrom(w.favorites);
                         focusAfter->favorites.invalidateCache();
                         focusAfter->favorites.pollExternalChange(/*force=*/true);
-                        focusAfter->windowHost.focusSlot(focusAfter->activeSlot);
+                        focusAfter->windowHost.focusSlot(focusAfter->surface.activeSlot);
                         focusAfter->explorerFocused = true;
                         focusAfter->starDirty = true;
                         focusAfter->uiDirty = true;
@@ -1212,7 +1183,7 @@ void ExplorerApp::run(ExplorerStartupTarget target) {
                     w.destroy();
                     windows.erase(windows.begin() + static_cast<std::ptrdiff_t>(i));
                     if (focusAfter != nullptr) {
-                        focusAfter->windowHost.focusSlot(focusAfter->activeSlot);
+                        focusAfter->windowHost.focusSlot(focusAfter->surface.activeSlot);
                     }
                     continue;
                 }

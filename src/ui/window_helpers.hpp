@@ -1,24 +1,15 @@
 #pragma once
 
 #include "platform/platform.hpp"
-#include "ui/ui_primitives.hpp"
 
-#include <filament/VertexBuffer.h>
 #include <GLFW/glfw3.h>
 
 #include <algorithm>
 #include <cmath>
-#include <cstddef>
 #include <cstdint>
 #include <string>
 
-namespace filament {
-class Renderer;
-class SwapChain;
-class View;
-}  // namespace filament
-
-// Window sizing & backdrop constants shared across borderless Vulkan windows.
+// Window sizing & backdrop constants shared across borderless application windows.
 constexpr int DEFAULT_WINDOW_WIDTH = 800;
 constexpr int DEFAULT_WINDOW_HEIGHT = 600;
 constexpr int MIN_WINDOW_SIZE = 64;
@@ -37,18 +28,6 @@ constexpr WindowId INVALID_WINDOW_ID = 0;
 using WindowRect = platform::Rect;
 using PixelRect = platform::PixelRect;
 
-struct WindowSlot {
-    int index = 0;
-    GLFWwindow* window = nullptr;
-    filament::SwapChain* swapChain = nullptr;
-    filament::Renderer* renderer = nullptr;
-    filament::View* view = nullptr;
-    int viewportWidth = 0;
-    int viewportHeight = 0;
-    int swapChainWidth = 0;
-    int swapChainHeight = 0;
-};
-
 struct MonitorBounds {
     int x = 0;
     int y = 0;
@@ -58,19 +37,6 @@ struct MonitorBounds {
 
 inline platform::Rect toPlatformRect(const MonitorBounds& m) {
     return {m.x, m.y, m.width, m.height};
-}
-
-inline void configureUiVertex(filament::VertexBuffer::Builder& b) {
-    b.attribute(filament::VertexAttribute::POSITION, 0, filament::VertexBuffer::AttributeType::FLOAT3,
-            offsetof(UiVertex, x), sizeof(UiVertex))
-     .attribute(filament::VertexAttribute::COLOR, 0, filament::VertexBuffer::AttributeType::FLOAT4,
-            offsetof(UiVertex, r), sizeof(UiVertex))
-     .attribute(filament::VertexAttribute::UV0, 0, filament::VertexBuffer::AttributeType::FLOAT2,
-            offsetof(UiVertex, u), sizeof(UiVertex))
-     .attribute(filament::VertexAttribute::UV1, 0, filament::VertexBuffer::AttributeType::FLOAT2,
-            offsetof(UiVertex, mode), sizeof(UiVertex))
-     .attribute(filament::VertexAttribute::CUSTOM0, 0, filament::VertexBuffer::AttributeType::FLOAT4,
-            offsetof(UiVertex, halfW), sizeof(UiVertex));
 }
 
 inline MonitorBounds boundsOfMonitor(GLFWmonitor* monitor) {

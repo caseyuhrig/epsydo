@@ -124,7 +124,7 @@ platform::ChromeHit ExplorerWindow::hitTestChrome(const float px, const float py
     int fbW = active().viewportWidth;
     int fbH = active().viewportHeight;
     if (fbW <= 0 || fbH <= 0) {
-        windowHost.getClientSize(activeSlot, fbW, fbH);
+        windowHost.getClientSize(surface.activeSlot, fbW, fbH);
     }
     const float dpi = std::clamp(currentDpiScale(), 1.0f, 3.0f);
     const bool isCaption = explorerChromeVisible &&
@@ -330,7 +330,7 @@ void ExplorerWindow::openMetadataWindow() {
 }
 
 void ExplorerWindow::closeMetadataWindow() {
-    windowHost.closeMetadataWindow(activeSlot);
+    windowHost.closeMetadataWindow(surface.activeSlot);
 }
 
 void ExplorerWindow::toggleMetadataWindow() {
@@ -365,88 +365,51 @@ void ExplorerWindow::destroy() {
     folderIndex.stop();
     prefetcher.stop();
     thumbCache.stop();
-    if (engine != nullptr) {
-        engine->flushAndWait();
-        uiMesh.destroy(engine, scene);
-        if (uiMaterialInstance != nullptr) {
-            engine->destroy(uiMaterialInstance);
-            uiMaterialInstance = nullptr;
-        }
-        boundUiFontDpiKey = 0;
-        boundUiFontTexture = nullptr;
-        boundUiFontGen = 0;
-        hudOverlay.destroy(engine, scene);
-        starMesh.destroy(engine, scene);
+    if (surface.engine != nullptr) {
+        filament::Engine* eng = surface.engine;
+        filament::Scene* sc = surface.scene;
+        eng->flushAndWait();
+        starMesh.destroy(eng, sc);
         if (starMaterialInstance != nullptr) {
-            engine->destroy(starMaterialInstance);
+            eng->destroy(starMaterialInstance);
             starMaterialInstance = nullptr;
         }
-        thumbGridMesh.destroy(engine, scene);
+        thumbGridMesh.destroy(eng, sc);
         if (thumbArrayTexture != nullptr) {
-            engine->destroy(thumbArrayTexture);
+            eng->destroy(thumbArrayTexture);
             thumbArrayTexture = nullptr;
         }
         if (thumbMaterialInstance != nullptr) {
-            engine->destroy(thumbMaterialInstance);
+            eng->destroy(thumbMaterialInstance);
             thumbMaterialInstance = nullptr;
         }
-        if (quadInScene && scene != nullptr) {
-            scene->remove(quadEntity);
+        if (quadInScene && sc != nullptr) {
+            sc->remove(quadEntity);
             quadInScene = false;
         }
         if (quadEntity) {
-            engine->destroy(quadEntity);
+            eng->destroy(quadEntity);
             utils::EntityManager::get().destroy(quadEntity);
             quadEntity = {};
         }
         if (imageTexture != nullptr) {
-            engine->destroy(imageTexture);
+            eng->destroy(imageTexture);
             imageTexture = nullptr;
         }
         if (materialInstance != nullptr) {
-            engine->destroy(materialInstance);
+            eng->destroy(materialInstance);
             materialInstance = nullptr;
         }
         if (vertexBuffer != nullptr) {
-            engine->destroy(vertexBuffer);
+            eng->destroy(vertexBuffer);
             vertexBuffer = nullptr;
         }
         if (indexBuffer != nullptr) {
-            engine->destroy(indexBuffer);
+            eng->destroy(indexBuffer);
             indexBuffer = nullptr;
         }
-        for (WindowSlot& slot : slots) {
-            if (slot.view != nullptr) {
-                engine->destroy(slot.view);
-                slot.view = nullptr;
-            }
-            if (slot.renderer != nullptr) {
-                engine->destroy(slot.renderer);
-                slot.renderer = nullptr;
-            }
-            if (slot.swapChain != nullptr) {
-                engine->destroy(slot.swapChain);
-                slot.swapChain = nullptr;
-            }
-        }
-        if (cameraEntity) {
-            engine->destroyCameraComponent(cameraEntity);
-            utils::EntityManager::get().destroy(cameraEntity);
-            cameraEntity = {};
-            camera = nullptr;
-        }
-        if (scene != nullptr) {
-            engine->destroy(scene);
-            scene = nullptr;
-        }
-        engine = nullptr;
     }
-    for (WindowSlot& slot : slots) {
-        if (slot.window != nullptr) {
-            glfwDestroyWindow(slot.window);
-            slot.window = nullptr;
-        }
-    }
+    surface.destroy();
     windowHost.detachAndDestroy();
     log("Window closed cleanly");
 }

@@ -118,7 +118,7 @@ void ExplorerViewMode::onDisplayChanged(ExplorerWindow& app) {
             + "x" + std::to_string(monitor.height)
             + " at (" + std::to_string(monitor.x) + "," + std::to_string(monitor.y) + ")");
 
-    const platform::Rect work = app.windowHost.monitorWorkAreaForSlot(app.activeSlot);
+    const platform::Rect work = app.windowHost.monitorWorkAreaForSlot(app.surface.activeSlot);
     const int workX = (work.width > 0 && work.height > 0) ? work.x : monitor.x;
     const int workY = (work.width > 0 && work.height > 0) ? work.y : monitor.y;
     const int workW = std::max(MIN_WINDOW_SIZE, (work.width > 0 && work.height > 0) ? work.width : monitor.width);

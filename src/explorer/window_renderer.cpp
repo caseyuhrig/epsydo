@@ -61,43 +61,35 @@ void WindowRenderer::applyBackgroundClearColors() {
     }
     win_.thumbCache.setBackdropRgb(win_.theme.contentBg.r, win_.theme.contentBg.g, win_.theme.contentBg.b);
 
-    filament::Renderer::ClearOptions clear;
     if (win_.thumbnailMode) {
-        clear.clearColor = {
-            win_.theme.contentBg.rf(),
-            win_.theme.contentBg.gf(),
-            win_.theme.contentBg.bf(),
-            1.0f
-        };
+        win_.surface.setClearColor(
+                win_.theme.contentBg.rf(),
+                win_.theme.contentBg.gf(),
+                win_.theme.contentBg.bf(),
+                1.0f);
+    } else if (pureBlack) {
+        win_.surface.setClearColor(0.0f, 0.0f, 0.0f, 1.0f);
     } else {
-        clear.clearColor = pureBlack
-                ? filament::math::float4{0.0f, 0.0f, 0.0f, 1.0f}
-                : filament::math::float4{CLEAR_SRGB, CLEAR_SRGB, CLEAR_SRGB, 1.0f};
-    }
-    clear.clear = true;
-    for (WindowSlot& slot : win_.slots) {
-        if (slot.renderer != nullptr) {
-            slot.renderer->setClearOptions(clear);
-        }
+        win_.surface.setClearColor(CLEAR_SRGB, CLEAR_SRGB, CLEAR_SRGB, 1.0f);
     }
 }
 
 void WindowRenderer::setSceneMode(const bool showThumbnails) {
     if (showThumbnails) {
-        if (win_.quadInScene && win_.scene != nullptr) {
-            win_.scene->remove(win_.quadEntity);
+        if (win_.quadInScene && win_.surface.scene != nullptr) {
+            win_.surface.scene->remove(win_.quadEntity);
             win_.quadInScene = false;
         }
-        win_.thumbGridMesh.show(win_.scene);
-        win_.uiMesh.show(win_.scene);
+        win_.thumbGridMesh.show(win_.surface.scene);
+        win_.surface.showUiMesh();
     } else {
-        win_.thumbGridMesh.hide(win_.scene);
-        win_.uiMesh.hide(win_.scene);
+        win_.thumbGridMesh.hide(win_.surface.scene);
+        win_.surface.hideUiMesh();
         if (win_.overlays.anyVisible(win_)) {
             win_.uiDirty = true;
         }
         if ((win_.hasLoadedImage || win_.showingEmptyMessage) && !win_.quadInScene) {
-            win_.scene->addEntity(win_.quadEntity);
+            win_.surface.scene->addEntity(win_.quadEntity);
             win_.quadInScene = true;
         }
     }
@@ -105,7 +97,7 @@ void WindowRenderer::setSceneMode(const bool showThumbnails) {
 }
 
 void WindowRenderer::rebuildStarOverlayMesh(const int fbWidth, const int fbHeight) {
-    if (win_.starMaterialInstance == nullptr || win_.engine == nullptr || win_.scene == nullptr) {
+    if (win_.starMaterialInstance == nullptr || win_.surface.engine == nullptr || win_.surface.scene == nullptr) {
         win_.starDirty = false;
         return;
     }
@@ -207,7 +199,7 @@ void WindowRenderer::rebuildStarOverlayMesh(const int fbWidth, const int fbHeigh
         appendStar(x0, y0, x1, y1, vpW, vpH);
     }
 
-    win_.starMesh.upload(win_.engine, win_.scene, win_.starMaterialInstance,
+    win_.starMesh.upload(win_.surface.engine, win_.surface.scene, win_.starMaterialInstance,
             std::move(vertices), std::move(indices),
             configureQuadVertex,
             /*priority=*/5, /*cull=*/false,
@@ -258,7 +250,7 @@ void WindowRenderer::updateSlotLayout(WindowSlot& slot, const int explicitWidth,
 }
 
 bool WindowRenderer::renderSlot(WindowSlot& slot, const bool waitForPresent, const bool revealIfFirst) {
-    if (slot.window == nullptr || win_.engine == nullptr || slot.renderer == nullptr) {
+    if (slot.window == nullptr || win_.surface.engine == nullptr || slot.renderer == nullptr) {
         return false;
     }
     if (glfwGetWindowAttrib(slot.window, GLFW_ICONIFIED) == GLFW_TRUE) return false;
@@ -269,37 +261,21 @@ bool WindowRenderer::renderSlot(WindowSlot& slot, const bool waitForPresent, con
     if (fbWidth <= 0 || fbHeight <= 0) return false;
 
     // Proactively recreate the Vulkan SwapChain BEFORE rendering whenever the HWND size changed.
-    // Without this, Filament renders the first frame at the new viewport into the old swapchain size
-    // (shifting vertically by oldH - newH and stretching), then rebuilds on VK_SUBOPTIMAL_KHR
-    // and visibly jumps on the following frame.
-    const bool swapChainResized =
-            (slot.swapChain == nullptr || fbWidth != slot.swapChainWidth || fbHeight != slot.swapChainHeight);
-    if (swapChainResized) {
-        if (slot.swapChain != nullptr) {
-            win_.engine->flushAndWait();
-            win_.engine->destroy(slot.swapChain);
-            slot.swapChain = nullptr;
-        }
-        slot.swapChain = win_.engine->createSwapChain(win_.windowHost.nativeSwapChainHandle(slot.window));
-        if (slot.swapChain == nullptr) return false;
-        slot.swapChainWidth = fbWidth;
-        slot.swapChainHeight = fbHeight;
+    bool swapChainResized = false;
+    if (!win_.surface.ensureSwapChainSized(slot, fbWidth, fbHeight, win_.windowHost, swapChainResized)) {
+        return false;
     }
 
-    if (win_.uiMesh.visibleInScene && win_.runtime != nullptr) {
-        const int curDpiKey = UiRuntime::quantizeDpi(win_.currentDpiScale());
-        if (curDpiKey != win_.boundUiFontDpiKey) {
-            win_.uiDirty = true;
-        } else if (const UiRuntime::DpiFontEntry* fontEntry = win_.runtime->ui.findFont(curDpiKey); fontEntry != nullptr) {
-            if (fontEntry->texture != win_.boundUiFontTexture || fontEntry->uploadedGen != win_.boundUiFontGen) {
-                win_.uiDirty = true;
-            }
-        }
+    if (win_.runtime != nullptr && win_.surface.isUiFontBindingStale(win_.runtime->gfx, win_.currentDpiScale())) {
+        win_.uiDirty = true;
     }
+
+    // Refresh HUD content before UI mesh emission so HUD changes show up on this exact frame.
+    win_.imageView.updateHudOverlay();
 
     if (fbWidth != slot.viewportWidth || fbHeight != slot.viewportHeight) {
         updateSlotLayout(slot, fbWidth, fbHeight);
-        if (!win_.thumbnailMode && (win_.overlays.anyVisible(win_) || win_.uiMesh.visibleInScene)) {
+        if (!win_.thumbnailMode && (win_.overlays.anyVisible(win_) || win_.surface.uiMesh.visibleInScene)) {
             rebuildExplorerUiMesh(fbWidth, fbHeight);
         }
     } else {
@@ -308,7 +284,7 @@ bool WindowRenderer::renderSlot(WindowSlot& slot, const bool waitForPresent, con
             if (win_.thumbQueueDirty) win_.thumbGrid.scheduleVisible(fbWidth, fbHeight);
             if (win_.thumbGridDirty) win_.thumbGrid.rebuildMesh(fbWidth, fbHeight);
             if (win_.uiDirty) rebuildExplorerUiMesh(fbWidth, fbHeight, /*alreadyPrepared=*/true);
-        } else if (!win_.thumbnailMode && (win_.overlays.anyVisible(win_) || win_.uiMesh.visibleInScene) && win_.uiDirty) {
+        } else if (!win_.thumbnailMode && (win_.overlays.anyVisible(win_) || win_.surface.uiMesh.visibleInScene) && win_.uiDirty) {
             rebuildExplorerUiMesh(fbWidth, fbHeight);
         }
         if (win_.starDirty) {
@@ -316,29 +292,8 @@ bool WindowRenderer::renderSlot(WindowSlot& slot, const bool waitForPresent, con
         }
     }
 
-    int hudVpW = fbWidth;
-    int hudVpH = fbHeight;
-    if (!win_.thumbnailMode && win_.useMonitorBackdropWindow()) {
-        int vl = 0, vt = 0;
-        win_.imageView.activeViewportSize(fbWidth, fbHeight, vl, vt, hudVpW, hudVpH);
-    }
-    win_.imageView.updateHudOverlay(hudVpW, hudVpH);
-
-    bool presented = false;
     const bool mustPresent = waitForPresent || swapChainResized;
-    const int maxAttempts = mustPresent ? 2 : 1;
-    for (int attempt = 0; attempt < maxAttempts; attempt++) {
-        if (slot.renderer->beginFrame(slot.swapChain)) {
-            slot.renderer->render(slot.view);
-            slot.renderer->endFrame();
-            presented = true;
-            break;
-        }
-        if (mustPresent) {
-            win_.engine->flushAndWait();
-        }
-    }
-    if (!presented) {
+    if (!win_.surface.presentSlot(slot, mustPresent)) {
         win_.needsRender = true;
         return false;
     }
@@ -349,7 +304,7 @@ bool WindowRenderer::renderSlot(WindowSlot& slot, const bool waitForPresent, con
 
     bool flushed = false;
     if (mustPresent || (revealIfFirst && !win_.shown)) {
-        win_.engine->flushAndWait();
+        win_.surface.engine->flushAndWait();
         flushed = true;
     }
     if (revealIfFirst && !win_.shown) {
@@ -376,7 +331,7 @@ bool WindowRenderer::swapToStandby(const WindowRect& targetRect, const std::opti
     bool flushed = renderSlot(back, /*waitForPresent=*/true, /*revealIfFirst=*/false);
 
     win_.windowHost.swapVisibleSlots(front.index, back.index);
-    win_.activeSlot = 1 - win_.activeSlot;
+    win_.surface.activeSlot = 1 - win_.surface.activeSlot;
     // Present once more directly into the now-visible HWND so Windows DWM unconditionally
     // latches the Vulkan swapchain surface (presents while WS_VISIBLE==0 can be ignored by DWM).
     if (renderSlot(back, /*waitForPresent=*/true, /*revealIfFirst=*/false)) {
@@ -387,46 +342,24 @@ bool WindowRenderer::swapToStandby(const WindowRect& targetRect, const std::opti
 
 void WindowRenderer::syncUiFontTextureIfNeeded() {
     if (win_.runtime == nullptr) return;
-    const float dpi = win_.currentDpiScale();
-    const int dpiKey = UiRuntime::quantizeDpi(dpi);
-    UiRuntime::DpiFontEntry& entry = win_.runtime->ui.getOrCreateFont(dpi);
-    if (win_.uiMaterialInstance != nullptr && entry.texture != nullptr &&
-        (win_.boundUiFontDpiKey != dpiKey || win_.boundUiFontTexture != entry.texture)) {
-        filament::TextureSampler sampler(
-                filament::TextureSampler::MinFilter::LINEAR,
-                filament::TextureSampler::MagFilter::LINEAR,
-                filament::TextureSampler::WrapMode::CLAMP_TO_EDGE);
-        win_.uiMaterialInstance->setParameter("fontAtlas", entry.texture, sampler);
-        win_.boundUiFontDpiKey = dpiKey;
-        win_.boundUiFontTexture = entry.texture;
-    }
-    win_.boundUiFontGen = entry.uploadedGen;
+    win_.surface.syncUiFontTexture(win_.runtime->gfx, win_.currentDpiScale());
 }
 
 void WindowRenderer::ensureUiResourcesInitialized() {
-    if (win_.engine == nullptr || win_.runtime == nullptr) return;
+    if (win_.surface.engine == nullptr || win_.runtime == nullptr) return;
     const float dpi = win_.currentDpiScale();
     win_.runtime->ensureUiSharedInitialized(dpi);
-    if (win_.uiMaterialInstance == nullptr) {
+    if (win_.surface.uiMaterialInstance == nullptr) {
         win_.theme = Theme::fromSystem();
-        win_.uiMaterialInstance = win_.runtime->ui.uiMaterial->createInstance();
-        filament::TextureSampler sampler(
-                filament::TextureSampler::MinFilter::LINEAR,
-                filament::TextureSampler::MagFilter::LINEAR,
-                filament::TextureSampler::WrapMode::CLAMP_TO_EDGE);
-        win_.uiMaterialInstance->setParameter("iconAtlas", win_.runtime->ui.iconArrayTexture, sampler);
-        win_.boundUiFontDpiKey = 0;
-        win_.boundUiFontTexture = nullptr;
-        win_.boundUiFontGen = 0;
     }
-    syncUiFontTextureIfNeeded();
+    win_.surface.ensureUiMaterialInitialized(win_.runtime->gfx, dpi);
     win_.nav.ensureNavTreeLoaded();
 }
 
 void WindowRenderer::rebuildExplorerUiMesh(const int fbWidth, const int fbHeight, const bool alreadyPrepared) {
-    if (win_.engine == nullptr || win_.scene == nullptr) return;
+    if (win_.surface.engine == nullptr || win_.surface.scene == nullptr) return;
     if (!win_.thumbnailMode && !win_.overlays.anyVisible(win_)) {
-        win_.uiMesh.hide(win_.scene);
+        win_.surface.hideUiMesh();
         win_.overlays.clearLayouts();
         win_.modals.clearLayout();
         win_.uiDirty = false;
@@ -464,10 +397,6 @@ void WindowRenderer::rebuildExplorerUiMesh(const int fbWidth, const int fbHeight
     }
     syncUiFontTextureIfNeeded();
 
-    win_.uiMesh.upload(win_.engine, win_.scene, win_.uiMaterialInstance,
-            std::move(vertices), std::move(indices),
-            configureUiVertex,
-            /*priority=*/6, /*cull=*/false,
-            /*minVertexCapacity=*/16384, /*minIndexCapacity=*/24576);
+    win_.surface.uploadUiMesh(std::move(vertices), std::move(indices));
     win_.uiDirty = false;
 }

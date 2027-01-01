@@ -1,6 +1,7 @@
 #pragma once
 
 #include "explorer/explorer_types.hpp"
+#include "gfx/filament_window_surface.hpp"
 
 #include <optional>
 

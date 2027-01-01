@@ -2,9 +2,6 @@
 
 #include "core/file_utils.hpp"
 #include "platform/platform.hpp"
-
-#ifdef _WIN32
-
 #include "platform/win32_raii.hpp"
 
 #include <windows.h>
@@ -604,19 +601,3 @@ InstallResult runUninstall() {
     result.summary = out.str();
     return result;
 }
-
-#else
-
-InstallResult runInstall() {
-    InstallResult result;
-    result.summary = "install is currently implemented for Windows.";
-    return result;
-}
-
-InstallResult runUninstall() {
-    InstallResult result;
-    result.summary = "uninstall is currently implemented for Windows.";
-    return result;
-}
-
-#endif

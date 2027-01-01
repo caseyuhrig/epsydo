@@ -266,7 +266,7 @@ void BatchOpsController::moveFavorites() {
                     win_.needsRender = true;
                 }
 
-                win_.windowHost.focusSlot(win_.activeSlot);
+                win_.windowHost.focusSlot(win_.surface.activeSlot);
 
                 log("Moved " + std::to_string(st->movedCount) + " favorite(s) to " + utf8FromPath(st->destDir)
                         + (st->cancelled ? " (canceled)" : "")
@@ -419,7 +419,7 @@ void BatchOpsController::checkForDuplicates() {
                         },
                         [this, st](const bool cancelled) {
                             if (cancelled) {
-                                win_.windowHost.focusSlot(win_.activeSlot);
+                                win_.windowHost.focusSlot(win_.surface.activeSlot);
                                 return;
                             }
 
@@ -621,7 +621,7 @@ void BatchOpsController::checkForSimilarImages() {
                             return upd;
                         },
                         [this, st](const bool cancelled) {
-                            win_.windowHost.focusSlot(win_.activeSlot);
+                            win_.windowHost.focusSlot(win_.surface.activeSlot);
                             if (cancelled) return;
 
                             const std::vector<SimilarGroup> groups = groupSimilarImages(st->metas);
@@ -793,7 +793,7 @@ void BatchOpsController::extractArchives(const std::vector<std::filesystem::path
                 return upd;
             },
             [this, st](const bool cancelled) {
-                win_.windowHost.focusSlot(win_.activeSlot);
+                win_.windowHost.focusSlot(win_.surface.activeSlot);
                 if (win_.thumbnailMode) {
                     win_.nav.refreshCurrentFolder();
                 } else {
@@ -911,7 +911,7 @@ void BatchOpsController::compressPathsToZip(const std::vector<std::filesystem::p
                 return upd;
             },
             [this, st](const bool cancelled) {
-                win_.windowHost.focusSlot(win_.activeSlot);
+                win_.windowHost.focusSlot(win_.surface.activeSlot);
                 const bool ok = st->ok.load(std::memory_order_relaxed);
                 if (ok && win_.thumbnailMode) {
                     win_.folderIndex.refresh(std::nullopt);

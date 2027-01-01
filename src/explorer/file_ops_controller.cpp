@@ -126,7 +126,7 @@ void FileOpsController::deletePaths(
     auto finishAll = [this, op, refreshGrid]() {
         win_.folderWatcher.clearPending();
         if (win_.thumbnailMode) refreshGrid();
-        win_.windowHost.focusSlot(win_.activeSlot);
+        win_.windowHost.focusSlot(win_.surface.activeSlot);
         log("Deleted " + std::to_string(op->result.recycled) + " to the Recycle Bin and " +
                 std::to_string(op->result.permanent) + " permanently (" +
                 std::to_string(op->result.failed) + " failed, " +

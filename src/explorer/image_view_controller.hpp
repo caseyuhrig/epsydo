@@ -80,7 +80,7 @@ public:
     void rotate(int deltaQuad);
     void flip(bool horizontal);
     void toggleHudPinned();
-    void updateHudOverlay(int vpW, int vpH);
+    void updateHudOverlay();
     void toggleBlackBackground();
     PixelRect fittedRectInMonitor() const;
     void uploadDecodedImage(LoadedImage& decoded, const std::string& label, bool resizeWindow);
