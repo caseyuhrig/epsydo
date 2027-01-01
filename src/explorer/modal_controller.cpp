@@ -347,11 +347,11 @@ void ModalController::setOpenDropdown(const ExplorerDropdownKind kind) {
         if (btnIdx < 0 || static_cast<size_t>(btnIdx) >= win_.controls.commandToolbar->buttons.size()) {
             return ExplorerDropdownKind::None;
         }
-        switch (static_cast<ExplorerActionId>(win_.controls.commandToolbar->buttons[static_cast<size_t>(btnIdx)].actionId)) {
-            case ExplorerActionId::CmdSortMenu: return ExplorerDropdownKind::Sort;
-            case ExplorerActionId::CmdViewMenu: return ExplorerDropdownKind::View;
-            case ExplorerActionId::CmdFilterMenu: return ExplorerDropdownKind::Filter;
-            case ExplorerActionId::CmdToolsMenu: return ExplorerDropdownKind::Tools;
+        switch (static_cast<ExplorerToolbarAction>(win_.controls.commandToolbar->buttons[static_cast<size_t>(btnIdx)].actionId)) {
+            case ExplorerToolbarAction::SortMenu: return ExplorerDropdownKind::Sort;
+            case ExplorerToolbarAction::ViewMenu: return ExplorerDropdownKind::View;
+            case ExplorerToolbarAction::FilterMenu: return ExplorerDropdownKind::Filter;
+            case ExplorerToolbarAction::ToolsMenu: return ExplorerDropdownKind::Tools;
             default: return ExplorerDropdownKind::None;
         }
     };
@@ -359,11 +359,11 @@ void ModalController::setOpenDropdown(const ExplorerDropdownKind kind) {
     DropdownOverlay::Callbacks cb;
     cb.buildLayout = [this](const int uiW, const int uiH, const float dpi, UiFontAtlas& font) -> UiDropdownLayout {
         if (!win_.explorerChromeVisible || openDropdown_ == ExplorerDropdownKind::None) return {};
-        ExplorerActionId anchorAct = ExplorerActionId::None;
-        if (openDropdown_ == ExplorerDropdownKind::Sort) anchorAct = ExplorerActionId::CmdSortMenu;
-        else if (openDropdown_ == ExplorerDropdownKind::View) anchorAct = ExplorerActionId::CmdViewMenu;
-        else if (openDropdown_ == ExplorerDropdownKind::Filter) anchorAct = ExplorerActionId::CmdFilterMenu;
-        else if (openDropdown_ == ExplorerDropdownKind::Tools) anchorAct = ExplorerActionId::CmdToolsMenu;
+        ExplorerToolbarAction anchorAct = ExplorerToolbarAction::None;
+        if (openDropdown_ == ExplorerDropdownKind::Sort) anchorAct = ExplorerToolbarAction::SortMenu;
+        else if (openDropdown_ == ExplorerDropdownKind::View) anchorAct = ExplorerToolbarAction::ViewMenu;
+        else if (openDropdown_ == ExplorerDropdownKind::Filter) anchorAct = ExplorerToolbarAction::FilterMenu;
+        else if (openDropdown_ == ExplorerDropdownKind::Tools) anchorAct = ExplorerToolbarAction::ToolsMenu;
         const UiRect anchorRect = win_.controls.commandToolbar->buttonRectForAction(static_cast<int>(anchorAct));
         if (!anchorRect.valid()) return {};
         const float minW = (openDropdown_ == ExplorerDropdownKind::Filter) ? 256.0f : 196.0f;

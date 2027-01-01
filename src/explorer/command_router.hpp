@@ -21,7 +21,8 @@ public:
     std::vector<UiToolbarButtonSpec> buildToolbarSpecs() const;
     std::vector<UiDropdownItem> buildDropdownItems() const;
     void handleExplorerDropdownAction(ExplorerMenuAction act);
-    void handleExplorerAction(const ExplorerHitResult& hit, bool middleClick);
+    void handleToolbarAction(ExplorerToolbarAction act);
+    void handleNavTreeAction(uint64_t nodeId, bool toggleOnly, bool middleClick);
     void handleDroppedPath(const std::filesystem::path& droppedPath);
     void showContextMenu(int screenX, int screenY);
     void executeContextMenuAction(ExplorerContextAction act);

@@ -7,6 +7,7 @@
 #include "ui/ui_icons.hpp"
 #include "ui/ui_primitives.hpp"
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -56,11 +57,24 @@ public:
     std::vector<float> separatorsX;
     int hoveredIndex = -1;
 
+    // Dropdown buttons (hasChevron == true) fire onButtonPressed immediately on mouse-down;
+    // regular buttons arm on press and fire onButtonClicked on release.
+    std::function<void(int actionId)> onButtonPressed;
+    std::function<void(int actionId)> onButtonClicked;
+
     int hitTestButton(float px, float py) const;
     UiRect buttonRectForAction(int actionId) const;
+    platform::CursorShape cursorShape() const override;
+    bool onMouseMove(float x, float y) override;
+    bool onMouseDown(float x, float y, int button, int mods) override;
+    bool onMouseUp(float x, float y, int button, int mods) override;
+    void onMouseLeave() override;
 
 protected:
     void renderSelf(UiMeshBuilder& mb, const UiRenderContext& ctx) override;
+
+private:
+    int pressedActionId_ = 0;
 };
 
 void drawUiIconButton(

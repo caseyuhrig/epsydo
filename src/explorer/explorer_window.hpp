@@ -2,6 +2,7 @@
 
 #include "media/animation_player.hpp"
 #include "explorer/explorer_types.hpp"
+#include "explorer/text_viewer_window.hpp"
 #include "explorer/thumb_grid_types.hpp"
 #include "explorer/batch_ops_controller.hpp"
 #include "explorer/command_router.hpp"
@@ -81,6 +82,7 @@ struct ExplorerWindow : public UiWindow {
     FilamentThumbArray thumbArray;
 
     // Subsystem controllers (overlays, inputRouter, theme, uiDirty, and layoutManager live on UiWindow).
+    TextViewerWindow metadataWindow;
     ModalController modals{*this};
     FileOpsController fileOps{*this};
     BatchOpsController batchOps{*this};
@@ -136,13 +138,6 @@ struct ExplorerWindow : public UiWindow {
     WindowRect explorerRestoreRect{};
     int navPaneWidthDip = 232;
     float navScrollY = 0.0f;
-    bool navSplitterDragging = false;
-    bool navScrollbarDragging = false;
-    float navScrollbarDragOffsetY = 0.0f;
-    bool gridScrollbarDragging = false;
-    float gridScrollbarDragOffsetY = 0.0f;
-    ExplorerHitResult explorerPressedHit{};
-    bool explorerPressedMiddle = false;
     bool tabDragging = false;
     size_t tabDragIndex = 0;
     float tabDragStartX = 0.0f;
@@ -165,7 +160,7 @@ struct ExplorerWindow : public UiWindow {
     ExplorerTabModel tabModel;
     UiFilePathBreadcrumbModel breadcrumbs;
     std::vector<ExplorerNavRow> navRows;
-    ExplorerHitResult explorerHoveredHit{};
+    int hoveredThumbIdx = -1;
     std::string activeFolderName;
     double gridMaxScrollY = 0.0;
     double gridViewportH = 1.0;
@@ -366,10 +361,9 @@ struct ExplorerWindow : public UiWindow {
     }
 
     // -------------------------------------------------------------------------
-    // Explorer UI control tree, hit-testing & rendering (src/explorer/explorer_window.cpp)
+    // Explorer UI control tree, chrome hit-testing & rendering (src/explorer/explorer_window.cpp)
     // -------------------------------------------------------------------------
     void setupUiTree();
-    ExplorerHitResult hitTestUi(float px, float py) const;
     platform::ChromeHit hitTestChrome(float px, float py) const;
     void renderExplorerUi(
             int fbWidth, int fbHeight,
@@ -397,8 +391,9 @@ struct ExplorerWindow : public UiWindow {
     }
 
     // -------------------------------------------------------------------------
-    // Metadata window (src/explorer_window.cpp)
+    // Metadata window (src/explorer/explorer_window.cpp)
     // -------------------------------------------------------------------------
+    bool isMetadataWindowOpen() const { return metadataWindow.isOpen(); }
     void buildMetadataTitleAndText(std::string& outTitle, std::string& outText) const;
     void refreshMetadataWindow();
     void openMetadataWindow();

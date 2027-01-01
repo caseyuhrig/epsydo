@@ -35,6 +35,52 @@ UiStatusBarPart UiStatusBar::hitTestPart(const float px, const float py) const {
     return UiStatusBarPart::None;
 }
 
+platform::CursorShape UiStatusBar::cursorShape() const {
+    return (minusHovered || plusHovered) ? platform::CursorShape::Hand : platform::CursorShape::Arrow;
+}
+
+bool UiStatusBar::onMouseMove(const float x, const float y) {
+    const UiStatusBarPart part = hitTestPart(x, y);
+    const bool nextMinus = (part == UiStatusBarPart::Minus);
+    const bool nextPlus = (part == UiStatusBarPart::Plus);
+    if (nextMinus != minusHovered || nextPlus != plusHovered) {
+        minusHovered = nextMinus;
+        plusHovered = nextPlus;
+        markDirty();
+    }
+    return part != UiStatusBarPart::None;
+}
+
+bool UiStatusBar::onMouseDown(const float x, const float y, const int button, const int) {
+    if (button != 0) return false;
+    const UiStatusBarPart part = hitTestPart(x, y);
+    if (part == UiStatusBarPart::None) return false;
+    pressedPart_ = part;
+    markDirty();
+    return true;
+}
+
+bool UiStatusBar::onMouseUp(const float x, const float y, const int button, const int) {
+    if (button != 0 || pressedPart_ == UiStatusBarPart::None) return false;
+    const UiStatusBarPart pressed = pressedPart_;
+    pressedPart_ = UiStatusBarPart::None;
+    markDirty();
+    if (hitTestPart(x, y) == pressed) {
+        if (pressed == UiStatusBarPart::Minus && onZoomOut) onZoomOut();
+        else if (pressed == UiStatusBarPart::Plus && onZoomIn) onZoomIn();
+    }
+    return true;
+}
+
+void UiStatusBar::onMouseLeave() {
+    if (minusHovered || plusHovered || pressedPart_ != UiStatusBarPart::None) {
+        minusHovered = false;
+        plusHovered = false;
+        pressedPart_ = UiStatusBarPart::None;
+        markDirty();
+    }
+}
+
 void UiStatusBar::renderSelf(UiMeshBuilder& mb, const UiRenderContext& ctx) {
     const UiRect& statusBar = bounds();
     if (!statusBar.valid()) return;

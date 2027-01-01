@@ -7,9 +7,13 @@
 #include "ui/ui_primitives.hpp"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <utility>
 #include <vector>
+
+class UiInputRouter;
+class IUiWindowHost;
 
 struct UiRenderContext {
     UiFontAtlas& font;
@@ -83,9 +87,21 @@ public:
     virtual bool onMouseMove(float /*x*/, float /*y*/) { return false; }
     virtual bool onMouseUp(float /*x*/, float /*y*/, int /*button*/, int /*mods*/) { return false; }
     virtual void onMouseLeave() {}
+    virtual void onFocusLost() {}
     virtual bool onScroll(float /*dx*/, float /*dy*/) { return false; }
     virtual bool onKey(int /*key*/, int /*scancode*/, int /*action*/, int /*mods*/) { return false; }
     virtual bool onChar(uint32_t /*codepoint*/) { return false; }
+
+    // Event-router & window-host binding (propagated automatically down the UiControl tree).
+    void bindEventContext(UiInputRouter* router, IUiWindowHost* host);
+    UiInputRouter* inputRouter() const { return inputRouter_; }
+    IUiWindowHost* windowHost() const { return windowHost_; }
+
+    void capturePointer();
+    void releasePointer();
+    void requestFocus();
+    void clearFocus();
+    void markDirty();
 
 protected:
     virtual void renderSelf(UiMeshBuilder& /*mb*/, const UiRenderContext& /*ctx*/) {}
@@ -96,8 +112,41 @@ private:
     bool visible_ = true;
     bool enabled_ = true;
     UiControl* parent_ = nullptr;
+    UiInputRouter* inputRouter_ = nullptr;
+    IUiWindowHost* windowHost_ = nullptr;
     std::vector<std::unique_ptr<UiControl>> children_;
     std::unique_ptr<LayoutManager> layoutManager_;
+};
+
+// Generic callback-driven interactive control for custom viewport/canvas regions
+// (e.g. thumbnail grid canvas) participating in UiInputRouter without custom subclasses.
+class UiInteractiveControl : public UiControl {
+public:
+    std::function<platform::CursorShape()> onCursorShape;
+    std::function<bool(float x, float y, int button, int mods)> onMouseDownCb;
+    std::function<bool(float x, float y)> onMouseMoveCb;
+    std::function<bool(float x, float y, int button, int mods)> onMouseUpCb;
+    std::function<void()> onMouseLeaveCb;
+    std::function<bool(float dx, float dy)> onScrollCb;
+
+    platform::CursorShape cursorShape() const override {
+        return onCursorShape ? onCursorShape() : platform::CursorShape::Arrow;
+    }
+    bool onMouseDown(const float x, const float y, const int button, const int mods) override {
+        return onMouseDownCb ? onMouseDownCb(x, y, button, mods) : false;
+    }
+    bool onMouseMove(const float x, const float y) override {
+        return onMouseMoveCb ? onMouseMoveCb(x, y) : false;
+    }
+    bool onMouseUp(const float x, const float y, const int button, const int mods) override {
+        return onMouseUpCb ? onMouseUpCb(x, y, button, mods) : false;
+    }
+    void onMouseLeave() override {
+        if (onMouseLeaveCb) onMouseLeaveCb();
+    }
+    bool onScroll(const float dx, const float dy) override {
+        return onScrollCb ? onScrollCb(dx, dy) : false;
+    }
 };
 
 // Lightweight styled container control (optional background fill, border, and corner radius).

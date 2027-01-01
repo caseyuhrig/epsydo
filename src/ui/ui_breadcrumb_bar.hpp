@@ -8,6 +8,7 @@
 
 #include <cstddef>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -73,9 +74,19 @@ public:
     const IUiBreadcrumbModel* model = nullptr;
     int hoveredSegmentIndex = -1;
     std::vector<UiRect> segmentRects;
+    std::function<void(int segmentIndex, bool middleClick)> onSegmentClicked;
 
     int hitTestSegment(float px, float py) const;
+    platform::CursorShape cursorShape() const override;
+    bool onMouseMove(float x, float y) override;
+    bool onMouseDown(float x, float y, int button, int mods) override;
+    bool onMouseUp(float x, float y, int button, int mods) override;
+    void onMouseLeave() override;
 
 protected:
     void renderSelf(UiMeshBuilder& mb, const UiRenderContext& ctx) override;
+
+private:
+    int pressedSegment_ = -1;
+    bool pressedMiddle_ = false;
 };

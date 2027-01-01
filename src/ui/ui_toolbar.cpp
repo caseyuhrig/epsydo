@@ -92,6 +92,54 @@ UiRect UiToolbar::buttonRectForAction(const int actionId) const {
     return {};
 }
 
+platform::CursorShape UiToolbar::cursorShape() const {
+    return (hoveredIndex >= 0) ? platform::CursorShape::Hand : platform::CursorShape::Arrow;
+}
+
+bool UiToolbar::onMouseMove(const float x, const float y) {
+    const int idx = hitTestButton(x, y);
+    if (idx != hoveredIndex) {
+        hoveredIndex = idx;
+        markDirty();
+    }
+    return idx >= 0;
+}
+
+bool UiToolbar::onMouseDown(const float x, const float y, const int button, const int) {
+    if (button != 0) return false;
+    const int idx = hitTestButton(x, y);
+    if (idx < 0 || static_cast<size_t>(idx) >= buttons.size()) return false;
+    const UiToolbarButton& btn = buttons[static_cast<size_t>(idx)];
+    if (btn.hasChevron) {
+        if (onButtonPressed) onButtonPressed(btn.actionId);
+        return true;
+    }
+    pressedActionId_ = btn.actionId;
+    markDirty();
+    return true;
+}
+
+bool UiToolbar::onMouseUp(const float x, const float y, const int button, const int) {
+    if (button != 0 || pressedActionId_ == 0) return false;
+    const int armed = pressedActionId_;
+    pressedActionId_ = 0;
+    markDirty();
+    const int idx = hitTestButton(x, y);
+    if (idx >= 0 && static_cast<size_t>(idx) < buttons.size() &&
+        buttons[static_cast<size_t>(idx)].actionId == armed) {
+        if (onButtonClicked) onButtonClicked(armed);
+    }
+    return true;
+}
+
+void UiToolbar::onMouseLeave() {
+    if (hoveredIndex != -1 || pressedActionId_ != 0) {
+        hoveredIndex = -1;
+        pressedActionId_ = 0;
+        markDirty();
+    }
+}
+
 void UiToolbar::renderSelf(UiMeshBuilder& mb, const UiRenderContext& ctx) {
     const UiRect& barRect = bounds();
     if (!barRect.valid()) return;

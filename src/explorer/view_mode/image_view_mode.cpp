@@ -151,7 +151,7 @@ void ImageViewMode::onKey(ExplorerWindow& app, const int key, int, const int act
                 app.modals.closeDropdown();
             } else if (app.tabDragging) {
                 app.nav.cancelTabDrag();
-            } else if (app.windowHost.isMetadataWindowOpen()) {
+            } else if (app.isMetadataWindowOpen()) {
                 app.closeMetadataWindow();
             } else if (app.slideshow.isActive()) {
                 app.imageView.stopSlideshow(true);

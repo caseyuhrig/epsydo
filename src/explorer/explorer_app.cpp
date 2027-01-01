@@ -90,11 +90,8 @@ void ExplorerApp::removePinnedNavNode(const platform::NavNode& target) {
     auto updateWindow = [&](ExplorerWindow* w) {
         if (w == nullptr) return;
         if (ShellNavStore::erasePinnedNode(w->navRoots, target)) {
-            if (w->explorerHoveredHit.nodeId == target.id) {
-                w->explorerHoveredHit = {};
-            }
-            if (w->explorerPressedHit.nodeId == target.id) {
-                w->explorerPressedHit = {};
+            if (w->controls.navTree != nullptr) {
+                w->controls.navTree->clearInteractionForNode(target.id);
             }
             w->navRowsCacheDirty = true;
             w->uiDirty = true;
@@ -340,6 +337,9 @@ void ExplorerApp::dockWindowIntoTarget(PendingDock&& req) {
                 static_cast<float>(anchorX) - tabR.x0, 16.0f, 180.0f);
         target->tabDragOffsetX = 0.0f;
         target->tabDragDetachThresholdDip = 28.0f;
+        if (target->controls.tabBar != nullptr) {
+            target->controls.tabBar->setTabDragActive(true);
+        }
         target->windowHost.setMouseCapture(target->surface.activeSlot, true);
     }
     log("Docked window into target tab bar at index " + std::to_string(insertIdx));
@@ -904,6 +904,9 @@ void ExplorerApp::tickWindow(ExplorerWindow& app) {
     if (app.needsRender) {
         app.renderer.renderSlot(app.active());
     }
+    if (app.metadataWindow.isOpen()) {
+        app.metadataWindow.tick();
+    }
 }
 
 void ExplorerApp::run(ExplorerStartupTarget target) {
@@ -1127,7 +1130,7 @@ void ExplorerApp::run(ExplorerStartupTarget target) {
                 if (w.modals.isActive() && !w.modals.state().config.isProgress && w.modals.state().config.hasInput) {
                     waitSeconds = std::min(waitSeconds, 0.08);
                 }
-                if (w.needsRender) {
+                if (w.needsRender || w.metadataWindow.needsFrequentTick()) {
                     waitSeconds = std::min(waitSeconds, 0.008);
                 }
                 if (w.tearOffDragActive) {
@@ -1150,8 +1153,10 @@ void ExplorerApp::run(ExplorerStartupTarget target) {
                 bool anyBusy = false;
                 for (auto& wp : windows) {
                     if (!wp) continue;
-                    if (wp->tabDragging || wp->tearOffDragActive || wp->navSplitterDragging ||
-                        wp->navScrollbarDragging || wp->gridScrollbarDragging ||
+                    if (wp->tabDragging || wp->tearOffDragActive ||
+                        (wp->controls.bodySplit != nullptr && wp->controls.bodySplit->isDragging()) ||
+                        (wp->controls.navTree != nullptr && wp->controls.navTree->scrollbar != nullptr && wp->controls.navTree->scrollbar->dragging) ||
+                        (wp->controls.gridScrollbar != nullptr && wp->controls.gridScrollbar->dragging) ||
                         wp->needsRender || wp->pendingAsyncTabReload || wp->modals.isActive() ||
                         wp->hasPendingCommands()) {
                         anyBusy = true;

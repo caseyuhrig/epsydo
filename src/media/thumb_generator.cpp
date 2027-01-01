@@ -1,4 +1,5 @@
 #include "media/thumb_generator.hpp"
+#include "media/text_rasterizer.hpp"
 
 #include "media/audio_waveform.hpp"
 #include "core/file_utils.hpp"
@@ -179,7 +180,7 @@ std::vector<uint8_t> renderFolderTileRgba(const std::filesystem::path& folderPat
 
     std::string label = file_utils::utf8FromPath(folderPath.filename());
     if (label.empty()) label = file_utils::utf8FromPath(folderPath);
-    platform::drawCenteredTextOnRgba(
+    media::drawCenteredTextOnRgba(
             rgba.data(), dim, dim,
             static_cast<int>(std::lround(14.0f * scale)),
             static_cast<int>(std::lround(172.0f * scale)),

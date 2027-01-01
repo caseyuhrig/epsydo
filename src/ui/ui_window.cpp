@@ -1,4 +1,5 @@
 #include "ui/ui_window.hpp"
+#include "ui/modal_dialog.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -7,6 +8,7 @@
 UiWindow::UiWindow() {
     inputRouter.setRoot(&rootControl);
     inputRouter.setOverlays(&overlays);
+    rootControl.bindEventContext(&inputRouter, this);
 }
 
 void UiWindow::setLayoutManager(std::unique_ptr<LayoutManager> lm) {
@@ -42,4 +44,19 @@ platform::ChromeHit UiWindow::hitTestWindowChrome(
         return edgeHit;
     }
     return isCaptionDrag ? platform::ChromeHit::Caption : platform::ChromeHit::Client;
+}
+
+ModalDialogState& UiWindow::modalState() {
+    static ModalDialogState sEmpty;
+    return sEmpty;
+}
+
+const ModalDialogState& UiWindow::modalState() const {
+    static const ModalDialogState sEmpty;
+    return sEmpty;
+}
+
+ModalDialogLayout& UiWindow::modalLayout() {
+    static ModalDialogLayout sEmpty;
+    return sEmpty;
 }

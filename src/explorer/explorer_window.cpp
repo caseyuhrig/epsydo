@@ -6,13 +6,15 @@
 
 #include <GLFW/glfw3.h>
 
+#include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <optional>
 #include <string>
 #include <utility>
 
 // =============================================================================
-// Explorer UI control tree, hit-testing & rendering
+// Explorer UI control tree, chrome hit-testing & rendering
 // =============================================================================
 
 void ExplorerWindow::setupUiTree() {
@@ -39,81 +41,372 @@ void ExplorerWindow::setupUiTree() {
     controls.bodySplit->splitLayout().collapseBelowDip = 420.0f;
 
     controls.navTree = controls.bodySplit->emplaceChild<UiTreeView>();
-    controls.gridArea = controls.bodySplit->emplaceChild<UiControl>();
+    controls.gridArea = controls.bodySplit->emplaceChild<UiInteractiveControl>();
     auto gridDock = std::make_unique<DockLayout>(*controls.gridArea);
     DockLayout* gDock = gridDock.get();
     controls.gridArea->setLayoutManager(std::move(gridDock));
     controls.gridScrollbar = controls.gridArea->emplaceChild<UiScrollbar>();
     gDock->setDock(controls.gridScrollbar, UiDock::Fill);
-}
 
-ExplorerHitResult ExplorerWindow::hitTestUi(const float px, const float py) const {
-    if (!explorerChromeVisible) {
-        if (const UiScrollbarPart part = controls.gridScrollbar->hitTestPart(px, py); part != UiScrollbarPart::None) {
-            return {ExplorerActionId::GridScrollbar, -1, 0, part};
+    // ---- Wire Tab Bar events ----
+    controls.tabBar->onMinimizeClicked = [this]() { windowHost.minimizeWindow(); };
+    controls.tabBar->onMaximizeClicked = [this]() { nav.toggleMaximize(); };
+    controls.tabBar->onCloseClicked = [this]() { closeRequested = true; };
+    controls.tabBar->onNewTabClicked = [this]() { nav.openNewTab(platform::userHomeDir()); };
+    controls.tabBar->onTabCloseClicked = [this](const int idx) {
+        if (idx >= 0) nav.closeTab(static_cast<size_t>(idx));
+    };
+    controls.tabBar->onTabMiddleClicked = [this](const int idx) {
+        if (idx >= 0) nav.closeTab(static_cast<size_t>(idx));
+    };
+    controls.tabBar->onTabPressed = [this](const int idx, const float mx, const float my) {
+        if (idx < 0 || static_cast<size_t>(idx) >= explorerTabs.size()) return;
+        nav.switchTab(static_cast<size_t>(idx));
+        tabDragging = true;
+        tabDragIndex = static_cast<size_t>(idx);
+        tabDragStartX = mx;
+        tabDragStartY = my;
+        tabDragOffsetX = 0.0f;
+        tabDragDetachThresholdDip = 10.0f;
+        if (tabDragIndex < controls.tabBar->tabRects.size()) {
+            tabDragGrabOffsetX = std::clamp(
+                    mx - controls.tabBar->tabRects[tabDragIndex].x0, 16.0f, 180.0f);
+        } else {
+            tabDragGrabOffsetX = 60.0f;
         }
-        if (gridRect().contains(px, py)) {
-            return {ExplorerActionId::GridArea, -1, 0};
+        controls.tabBar->setTabDragActive(true);
+        windowHost.setMouseCapture(surface.activeSlot, true);
+    };
+    controls.tabBar->onTabDragMove = [this](const float mx, const float my) {
+        if (!tabDragging) return;
+        if (!platform::isPrimaryMouseButtonDown()) {
+            nav.cancelTabDrag();
+            return;
         }
-        return {};
-    }
-
-    if (const UiTabBarHit tabHit = controls.tabBar->hitTestPart(px, py); tabHit.kind != UiTabBarHit::Kind::None) {
-        switch (tabHit.kind) {
-            case UiTabBarHit::Kind::Close: return {ExplorerActionId::CaptionClose, -1, 0};
-            case UiTabBarHit::Kind::Maximize: return {ExplorerActionId::CaptionMaximize, -1, 0};
-            case UiTabBarHit::Kind::Minimize: return {ExplorerActionId::CaptionMinimize, -1, 0};
-            case UiTabBarHit::Kind::TabClose: return {ExplorerActionId::TabClose, tabHit.tabIndex, 0};
-            case UiTabBarHit::Kind::Tab: return {ExplorerActionId::TabSelect, tabHit.tabIndex, 0};
-            case UiTabBarHit::Kind::NewTab: return {ExplorerActionId::TabNew, -1, 0};
-            case UiTabBarHit::Kind::DragArea: return {ExplorerActionId::CaptionDrag, -1, 0};
-            case UiTabBarHit::Kind::None: break;
+        if (explorerTabs.size() <= 1) {
+            if (std::hypot(mx - tabDragStartX, my - tabDragStartY) > 6.0f) {
+                const int grabX = std::clamp(static_cast<int>(std::lround(tabDragStartX)), 12,
+                        std::max(12, active().viewportWidth - 12));
+                const int grabY = std::clamp(static_cast<int>(std::lround(tabDragStartY)), 8, 44);
+                nav.cancelTabDrag();
+                if (runtime != nullptr && runtime->windows.size() > 1) {
+                    tearOffDragActive = true;
+                    tearOffDragGrabX = grabX;
+                    tearOffDragGrabY = grabY;
+                    tearOffSourceWindowId = INVALID_WINDOW_ID;
+                    tearOffLeftSourceTabBar = true;
+                    tearOffLastWinX = INT32_MIN;
+                    tearOffLastWinY = INT32_MIN;
+                } else {
+                    windowHost.beginWindowDrag(surface.activeSlot);
+                }
+            }
+            return;
         }
-    }
 
-    if (const UiAddressBarHit addrHit = controls.addressBar->hitTestPart(px, py); addrHit.part != UiAddressBarPart::None) {
-        switch (addrHit.part) {
-            case UiAddressBarPart::Back: return {ExplorerActionId::NavBack, -1, 0};
-            case UiAddressBarPart::Forward: return {ExplorerActionId::NavForward, -1, 0};
-            case UiAddressBarPart::Up: return {ExplorerActionId::NavUp, -1, 0};
-            case UiAddressBarPart::Refresh: return {ExplorerActionId::NavRefresh, -1, 0};
-            case UiAddressBarPart::Breadcrumb: return {ExplorerActionId::BreadcrumbClick, addrHit.breadcrumbIndex, 0};
-            case UiAddressBarPart::SearchClear: return {ExplorerActionId::SearchClear, -1, 0};
-            case UiAddressBarPart::SearchBox: return {ExplorerActionId::SearchBoxClick, -1, 0};
-            case UiAddressBarPart::None: break;
+        const float dpi = std::clamp(currentDpiScale(), 1.0f, 3.0f);
+        const UiRect& tb = controls.tabBar->bounds();
+        if ((tabDragStartY < tb.y0 || tabDragStartY > tb.y1) && my >= tb.y0 && my <= tb.y1) {
+            tabDragStartY = my;
         }
-    }
-
-    if (const int btnIdx = controls.commandToolbar->hitTestButton(px, py); btnIdx >= 0) {
-        return {static_cast<ExplorerActionId>(controls.commandToolbar->buttons[static_cast<size_t>(btnIdx)].actionId),
-                btnIdx, 0};
-    }
-
-    if (controls.bodySplit->hitTestSplitter(px, py)) {
-        return {ExplorerActionId::NavSplitter, -1, 0};
-    }
-
-    if (const UiScrollbarPart part = controls.gridScrollbar->hitTestPart(px, py); part != UiScrollbarPart::None) {
-        return {ExplorerActionId::GridScrollbar, -1, 0, part};
-    }
-
-    if (const UiTreeHit treeHit = controls.navTree->hitTestPart(px, py); treeHit.kind != UiTreeHit::Kind::None) {
-        if (treeHit.kind == UiTreeHit::Kind::Scrollbar) {
-            return {ExplorerActionId::NavScrollbar, -1, 0, treeHit.scrollbarPart};
+        const float detachPx = std::round(tabDragDetachThresholdDip * dpi);
+        const float dy = my - tabDragStartY;
+        const bool movingIntoBar =
+                (tabDragStartY > tb.y1 && dy < 0.0f) ||
+                (tabDragStartY < tb.y0 && dy > 0.0f);
+        const bool pulledOffTabBar =
+                (!movingIntoBar && std::abs(dy) >= detachPx) ||
+                (mx < -detachPx) ||
+                (mx > static_cast<float>(active().viewportWidth) + detachPx);
+        if (pulledOffTabBar) {
+            const size_t draggedIdx = tabDragIndex;
+            nav.cancelTabDrag();
+            nav.detachTabToNewWindow(draggedIdx, mx, my);
+            return;
         }
-        if (treeHit.kind == UiTreeHit::Kind::ToggleExpand) {
-            return {ExplorerActionId::NavTreeToggleExpand, treeHit.rowIndex, treeHit.nodeId};
-        }
-        if (treeHit.kind == UiTreeHit::Kind::Activate) {
-            return {ExplorerActionId::NavTreeActivate, treeHit.rowIndex, treeHit.nodeId};
-        }
-    }
 
-    if (const UiStatusBarPart sbPart = controls.statusBar->hitTestPart(px, py); sbPart != UiStatusBarPart::None) {
-        return {sbPart == UiStatusBarPart::Minus ? ExplorerActionId::CmdThumbSmaller : ExplorerActionId::CmdThumbLarger, -1, 0};
-    }
-    if (gridRect().contains(px, py)) return {ExplorerActionId::GridArea, -1, 0};
-    return {};
+        const auto& tabRects = controls.tabBar->tabRects;
+        if (tabDragIndex < tabRects.size()) {
+            tabDragOffsetX = mx - tabDragStartX;
+            const UiRect& curTabR = tabRects[tabDragIndex];
+            const float draggedCenter = (curTabR.x0 + curTabR.x1) * 0.5f + tabDragOffsetX;
+            if (tabDragIndex > 0) {
+                const UiRect& leftR = tabRects[tabDragIndex - 1];
+                if (draggedCenter < (leftR.x0 + leftR.x1) * 0.5f) {
+                    const float pitch = curTabR.x0 - leftR.x0;
+                    std::swap(explorerTabs[tabDragIndex], explorerTabs[tabDragIndex - 1]);
+                    tabDragIndex--;
+                    activeTabIndex = tabDragIndex;
+                    tabDragStartX -= pitch;
+                    tabDragOffsetX = mx - tabDragStartX;
+                }
+            }
+            if (tabDragIndex + 1 < explorerTabs.size() && tabDragIndex + 1 < tabRects.size()) {
+                const UiRect& rightR = tabRects[tabDragIndex + 1];
+                if (draggedCenter > (rightR.x0 + rightR.x1) * 0.5f) {
+                    const float pitch = rightR.x0 - curTabR.x0;
+                    std::swap(explorerTabs[tabDragIndex], explorerTabs[tabDragIndex + 1]);
+                    tabDragIndex++;
+                    activeTabIndex = tabDragIndex;
+                    tabDragStartX += pitch;
+                    tabDragOffsetX = mx - tabDragStartX;
+                }
+            }
+        }
+        uiDirty = true;
+        needsRender = true;
+    };
+    controls.tabBar->onTabDragEnd = [this]() { nav.cancelTabDrag(); };
+
+    // ---- Wire Address Bar, Breadcrumbs & Search Box events ----
+    controls.addressBar->onNavButtonClicked = [this](const UiAddressBarPart part) {
+        switch (part) {
+            case UiAddressBarPart::Back: nav.navigateBackInTab(); break;
+            case UiAddressBarPart::Forward: nav.navigateForwardInTab(); break;
+            case UiAddressBarPart::Up: nav.navigateToParentFolder(); break;
+            case UiAddressBarPart::Refresh: commands.enqueue(WindowCommandKind::RefreshFolder); break;
+            default: break;
+        }
+    };
+    controls.addressBar->breadcrumbBar->onSegmentClicked = [this](const int idx, const bool middleClick) {
+        if (idx >= 0 && static_cast<size_t>(idx) < breadcrumbs.segmentCount()) {
+            const std::filesystem::path& target = breadcrumbs.targetPath(static_cast<size_t>(idx));
+            if (middleClick) nav.openNewTab(target);
+            else nav.navigateDirectory(target, std::nullopt, true);
+        }
+    };
+
+    auto searchByteForX = [this](const float clientX) -> size_t {
+        const float s = std::clamp(currentDpiScale(), 1.0f, 3.0f);
+        const UiRect& pill = controls.addressBar->searchBox->bounds();
+        if (!pill.valid()) return filters.searchInput.text.size();
+        const float textX = pill.x0 + dip(UI_SEARCH_PAD_LEFT_DIP, s);
+        const float textRight = pill.x1 - dip(UI_SEARCH_PAD_RIGHT_DIP, s);
+        const float availW = std::max(0.0f, textRight - textX);
+        return filters.searchInput.byteIndexForX(
+                uiFontForWindow(), UiFontSize::Regular,
+                textX, availW, dip(UI_SEARCH_CARET_MARGIN_DIP, s), clientX);
+    };
+    controls.addressBar->searchBox->onClearClicked = [this]() {
+        filters.searchInput.text.clear();
+        filters.searchInput.caretByte = 0;
+        filters.searchInput.selAnchorByte = 0;
+        filters.searchDragSelecting = false;
+        filters.searchCaretEpoch = std::chrono::steady_clock::now();
+        filters.applyAndRefresh(true);
+    };
+    controls.addressBar->searchBox->onPointerDown = [this, searchByteForX](const float x, const bool shift) {
+        modals.closeDropdown();
+        const bool wasFocused = filters.searchFocused;
+        const size_t pos = searchByteForX(x);
+        filters.searchFocused = true;
+        if (wasFocused && shift) {
+            filters.searchInput.caretByte = pos;
+        } else {
+            filters.searchInput.clearSelectionTo(pos);
+        }
+        filters.searchDragSelecting = true;
+        filters.searchCaretEpoch = std::chrono::steady_clock::now();
+        uiDirty = true;
+        needsRender = true;
+    };
+    controls.addressBar->searchBox->onPointerDrag = [this, searchByteForX](const float x) {
+        if (!filters.searchFocused) return;
+        const size_t pos = searchByteForX(x);
+        if (pos != filters.searchInput.caretByte) {
+            filters.searchInput.caretByte = pos;
+            filters.searchCaretEpoch = std::chrono::steady_clock::now();
+            uiDirty = true;
+            needsRender = true;
+        }
+    };
+    controls.addressBar->searchBox->onPointerUp = [this]() {
+        filters.searchDragSelecting = false;
+        uiDirty = true;
+        needsRender = true;
+    };
+    controls.addressBar->searchBox->onFocusLostCb = [this]() {
+        if (filters.searchFocused || filters.searchDragSelecting) {
+            filters.searchFocused = false;
+            filters.searchDragSelecting = false;
+            uiDirty = true;
+            needsRender = true;
+        }
+    };
+    controls.addressBar->searchBox->onCharCb = [this](const uint32_t codepoint) -> bool {
+        if (!thumbnailMode || !filters.searchFocused) return false;
+        if (codepoint < 32u || codepoint == 127u) return true;
+        std::string utf8;
+        if (codepoint < 0x80u) {
+            utf8.push_back(static_cast<char>(codepoint));
+        } else if (codepoint < 0x800u) {
+            utf8.push_back(static_cast<char>(0xC0u | (codepoint >> 6)));
+            utf8.push_back(static_cast<char>(0x80u | (codepoint & 0x3Fu)));
+        } else if (codepoint < 0x10000u) {
+            utf8.push_back(static_cast<char>(0xE0u | (codepoint >> 12)));
+            utf8.push_back(static_cast<char>(0x80u | ((codepoint >> 6) & 0x3Fu)));
+            utf8.push_back(static_cast<char>(0x80u | (codepoint & 0x3Fu)));
+        } else if (codepoint <= 0x10FFFFu) {
+            utf8.push_back(static_cast<char>(0xF0u | (codepoint >> 18)));
+            utf8.push_back(static_cast<char>(0x80u | ((codepoint >> 12) & 0x3Fu)));
+            utf8.push_back(static_cast<char>(0x80u | ((codepoint >> 6) & 0x3Fu)));
+            utf8.push_back(static_cast<char>(0x80u | (codepoint & 0x3Fu)));
+        }
+        if (!utf8.empty()) {
+            if (codepoint == '/' && std::exchange(filters.ignoreNextSearchSlash, false)) {
+                return true;
+            }
+            if (filters.searchInput.insertUtf8(utf8)) {
+                filters.searchCaretEpoch = std::chrono::steady_clock::now();
+                filters.applyAndRefresh(true);
+            }
+        }
+        return true;
+    };
+
+    // ---- Wire Command Toolbar events ----
+    auto invokeToolbar = [this](const int actionId) {
+        commands.handleToolbarAction(static_cast<ExplorerToolbarAction>(actionId));
+    };
+    controls.commandToolbar->onButtonPressed = invokeToolbar;
+    controls.commandToolbar->onButtonClicked = invokeToolbar;
+
+    // ---- Wire Split Pane events ----
+    controls.bodySplit->onSplitChanging = [this](const float newDip) {
+        const int nextDip = std::clamp(static_cast<int>(std::lround(newDip)), 140, 520);
+        if (nextDip != navPaneWidthDip) {
+            navPaneWidthDip = nextDip;
+            nav.prepareExplorerStateAndRegions(active().viewportWidth, active().viewportHeight);
+            thumbQueueDirty = true;
+            thumbGridDirty = true;
+            uiDirty = true;
+            needsRender = true;
+        }
+    };
+    controls.bodySplit->onSplitChanged = [this](const float) {
+        const int savedNavW = navPaneWidthDip;
+        nav.updateFolderSettings([savedNavW](AppSettings& s) { s.navPaneWidthDip = savedNavW; });
+    };
+
+    // ---- Wire Navigation Tree & its Scrollbar events ----
+    controls.navTree->onToggleExpand = [this](const uint64_t nodeId) {
+        commands.handleNavTreeAction(nodeId, /*toggleOnly=*/true, /*middleClick=*/false);
+    };
+    controls.navTree->onActivate = [this](const uint64_t nodeId, const bool middleClick) {
+        commands.handleNavTreeAction(nodeId, /*toggleOnly=*/false, middleClick);
+    };
+    controls.navTree->onScrollWheel = [this](const float dy) {
+        const float step = std::max(28.0f, controls.navTree->rowHeight * 2.5f);
+        const float next = std::clamp(navScrollY - dy * step, 0.0f, controls.navTree->maxScrollY);
+        if (std::abs(next - navScrollY) > 0.25f) {
+            navScrollY = next;
+            uiDirty = true;
+            needsRender = true;
+        }
+    };
+    controls.navTree->scrollbar->arrowStepProvider = [this]() {
+        return static_cast<double>(std::max(28.0f, controls.navTree->rowHeight * 3.0f));
+    };
+    controls.navTree->scrollbar->onScrollChanged = [this](const double nextScrollY) {
+        const float next = static_cast<float>(std::clamp(nextScrollY, 0.0, static_cast<double>(controls.navTree->maxScrollY)));
+        if (std::abs(next - navScrollY) > 0.1f) {
+            navScrollY = next;
+            uiDirty = true;
+            needsRender = true;
+        }
+    };
+
+    // ---- Wire Thumbnail Grid Area & its Scrollbar events ----
+    controls.gridScrollbar->arrowStepProvider = [this]() {
+        return static_cast<double>(std::max(1, thumbLayout.cellSize + thumbLayout.thumbGap)) * 0.6;
+    };
+    controls.gridScrollbar->onScrollChanged = [this](const double nextScrollY) {
+        const double next = std::clamp(nextScrollY, 0.0, gridMaxScrollY);
+        if (std::abs(next - thumbScrollY) > 0.25) {
+            thumbScrollY = next;
+            thumbQueueDirty = true;
+            thumbGridDirty = true;
+            uiDirty = true;
+            needsRender = true;
+        }
+    };
+    controls.gridArea->onCursorShape = [this]() {
+        return (hoveredThumbIdx >= 0) ? platform::CursorShape::Hand : platform::CursorShape::Arrow;
+    };
+    controls.gridArea->onMouseMoveCb = [this](const float x, const float y) -> bool {
+        hoveredThumbIdx = thumbGrid.hitTest(static_cast<int>(x), static_cast<int>(y));
+        thumbGrid.updateVideoHoverTarget(hoveredThumbIdx);
+        return true;
+    };
+    controls.gridArea->onMouseLeaveCb = [this]() {
+        hoveredThumbIdx = -1;
+        thumbGrid.updateVideoHoverTarget(-1);
+    };
+    controls.gridArea->onMouseDownCb = [this](const float x, const float y, const int button, const int mods) -> bool {
+        if (button != GLFW_MOUSE_BUTTON_LEFT && button != GLFW_MOUSE_BUTTON_MIDDLE) return false;
+        const bool middleClick = (button == GLFW_MOUSE_BUTTON_MIDDLE);
+        const int hit = thumbGrid.hitTest(static_cast<int>(x), static_cast<int>(y));
+        const bool ctrl = (mods & GLFW_MOD_CONTROL) != 0;
+        const bool shift = (mods & GLFW_MOD_SHIFT) != 0;
+        if (hit < 0) {
+            if (!middleClick && !ctrl && !shift) thumbGrid.clearSelection();
+            return true;
+        }
+        const size_t hitIdx = static_cast<size_t>(hit);
+        if (middleClick) {
+            if (hitIdx < thumbFiles.size()) {
+                if (isThumbDirectory(hitIdx)) {
+                    nav.openNewTab(thumbFiles[hitIdx]);
+                } else {
+                    const platform::ShellShortcutInfo lnk = platform::resolveShellShortcut(thumbFiles[hitIdx]);
+                    if (lnk.isShortcut && !lnk.hasArguments && lnk.targetExists && lnk.targetIsDirectory) {
+                        nav.openNewTab(lnk.targetPath);
+                    }
+                }
+            }
+            return true;
+        }
+        if (ctrl || shift) {
+            thumbGrid.selectIndex(hitIdx, false,
+                    !shift ? SelectMode::Toggle : (ctrl ? SelectMode::AddRange : SelectMode::Range));
+            lastClickedThumb = static_cast<size_t>(-1);
+            pendingDoubleClickOpen = false;
+            return true;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - lastClickTime).count();
+        const bool isDoubleClick = (hitIdx == lastClickedThumb &&
+                elapsedMs >= 0 && elapsedMs <= static_cast<long long>(windowHost.doubleClickTimeMs()));
+        lastClickedThumb = hitIdx;
+        lastClickTime = now;
+        thumbGrid.selectIndex(hitIdx, false);
+        uiDirty = true;
+        pendingDoubleClickOpen = isDoubleClick;
+        return true;
+    };
+    controls.gridArea->onMouseUpCb = [this](const float x, const float y, const int button, const int) -> bool {
+        if (button == GLFW_MOUSE_BUTTON_LEFT && std::exchange(pendingDoubleClickOpen, false)) {
+            const int releaseHit = thumbGrid.hitTest(static_cast<int>(x), static_cast<int>(y));
+            if (releaseHit >= 0 && static_cast<size_t>(releaseHit) == lastClickedThumb) {
+                commands.enqueue(WindowCommandKind::OpenSelectedThumb);
+            }
+            return true;
+        }
+        return false;
+    };
+    controls.gridArea->onScrollCb = [this](const float, const float dy) -> bool {
+        const int step = std::max(1, thumbLayout.cellSize + thumbLayout.thumbGap);
+        pendingThumbScrollDelta -= static_cast<double>(dy) * static_cast<double>(step) * 0.5;
+        return true;
+    };
+
+    // ---- Wire Status Bar events ----
+    controls.statusBar->onZoomOut = [this]() {
+        commands.enqueue(WindowCommand::withDelta(WindowCommandKind::AdjustThumbSize, -24));
+    };
+    controls.statusBar->onZoomIn = [this]() {
+        commands.enqueue(WindowCommand::withDelta(WindowCommandKind::AdjustThumbSize, 24));
+    };
 }
 
 platform::ChromeHit ExplorerWindow::hitTestChrome(const float px, const float py) const {
@@ -124,7 +417,7 @@ platform::ChromeHit ExplorerWindow::hitTestChrome(const float px, const float py
     }
     const float dpi = std::clamp(currentDpiScale(), 1.0f, 3.0f);
     const bool isCaption = explorerChromeVisible &&
-            (hitTestUi(px, py).action == ExplorerActionId::CaptionDrag);
+            (controls.tabBar->hitTestPart(px, py).kind == UiTabBarHit::Kind::DragArea);
     return hitTestWindowChrome(fbW, fbH, dpi, explorerMaximized, px, py, isCaption);
 }
 
@@ -146,54 +439,10 @@ void ExplorerWindow::renderExplorerUi(
 
     if (explorerChromeVisible) {
         auto& tv = controls.tabBar->visual;
-        tv = {};
         tv.maximized = explorerMaximized;
-        tv.hoveredTabIndex = (explorerHoveredHit.action == ExplorerActionId::TabSelect) ? explorerHoveredHit.index : -1;
-        tv.hoveredCloseTabIndex = (explorerHoveredHit.action == ExplorerActionId::TabClose) ? explorerHoveredHit.index : -1;
-        tv.newTabHovered = (explorerHoveredHit.action == ExplorerActionId::TabNew);
-        tv.minHovered = (explorerHoveredHit.action == ExplorerActionId::CaptionMinimize);
-        tv.minPressed = (explorerPressedHit.action == ExplorerActionId::CaptionMinimize);
-        tv.maxHovered = (explorerHoveredHit.action == ExplorerActionId::CaptionMaximize);
-        tv.maxPressed = (explorerPressedHit.action == ExplorerActionId::CaptionMaximize);
-        tv.closeHovered = (explorerHoveredHit.action == ExplorerActionId::CaptionClose);
-        tv.closePressed = (explorerPressedHit.action == ExplorerActionId::CaptionClose);
         tv.draggingTabIndex = tabDragging ? static_cast<int>(tabDragIndex) : -1;
         tv.draggingTabOffsetX = tabDragging ? tabDragOffsetX : 0.0f;
-
-        controls.addressBar->hoveredButton = UiAddressBarPart::None;
-        if (explorerHoveredHit.action == ExplorerActionId::NavBack) controls.addressBar->hoveredButton = UiAddressBarPart::Back;
-        else if (explorerHoveredHit.action == ExplorerActionId::NavForward) controls.addressBar->hoveredButton = UiAddressBarPart::Forward;
-        else if (explorerHoveredHit.action == ExplorerActionId::NavUp) controls.addressBar->hoveredButton = UiAddressBarPart::Up;
-        else if (explorerHoveredHit.action == ExplorerActionId::NavRefresh) controls.addressBar->hoveredButton = UiAddressBarPart::Refresh;
-
-        controls.addressBar->breadcrumbBar->hoveredSegmentIndex =
-                (explorerHoveredHit.action == ExplorerActionId::BreadcrumbClick) ? explorerHoveredHit.index : -1;
-        controls.addressBar->searchBox->view.clearHovered =
-                (explorerHoveredHit.action == ExplorerActionId::SearchClear);
-
-        controls.commandToolbar->hoveredIndex = -1;
-        if (explorerHoveredHit.index >= 0 &&
-            static_cast<size_t>(explorerHoveredHit.index) < controls.commandToolbar->buttons.size() &&
-            controls.commandToolbar->buttons[static_cast<size_t>(explorerHoveredHit.index)].actionId ==
-                    static_cast<int>(explorerHoveredHit.action)) {
-            controls.commandToolbar->hoveredIndex = explorerHoveredHit.index;
-        }
-
-        controls.navTree->hoveredRowIndex =
-                (explorerHoveredHit.action == ExplorerActionId::NavTreeActivate ||
-                 explorerHoveredHit.action == ExplorerActionId::NavTreeToggleExpand)
-                ? explorerHoveredHit.index : -1;
-        controls.navTree->scrollbar.dragging = navScrollbarDragging;
-        controls.navTree->scrollbar.hoveredPart = (explorerHoveredHit.action == ExplorerActionId::NavScrollbar)
-                ? explorerHoveredHit.scrollbarPart : UiScrollbarPart::None;
-
-        controls.statusBar->minusHovered = (explorerHoveredHit.action == ExplorerActionId::CmdThumbSmaller);
-        controls.statusBar->plusHovered = (explorerHoveredHit.action == ExplorerActionId::CmdThumbLarger);
     }
-
-    controls.gridScrollbar->dragging = gridScrollbarDragging;
-    controls.gridScrollbar->hoveredPart = (explorerHoveredHit.action == ExplorerActionId::GridScrollbar)
-            ? explorerHoveredHit.scrollbarPart : UiScrollbarPart::None;
 
     rootControl.render(mb, rctx);
 
@@ -314,7 +563,7 @@ void ExplorerWindow::updateWindowTitle(const std::filesystem::path& filePath) {
     } else {
         windowHost.setWindowIconForPath(filePath, /*isDirectory=*/false);
     }
-    if (windowHost.isMetadataWindowOpen()) {
+    if (metadataWindow.isOpen()) {
         refreshMetadataWindow();
     }
 }
@@ -340,25 +589,35 @@ void ExplorerWindow::buildMetadataTitleAndText(std::string& outTitle, std::strin
 }
 
 void ExplorerWindow::refreshMetadataWindow() {
-    if (!windowHost.isMetadataWindowOpen()) return;
+    if (!metadataWindow.isOpen()) return;
     std::string title, text;
     buildMetadataTitleAndText(title, text);
-    windowHost.updateMetadataWindow(title, text);
+    metadataWindow.update(title, text);
 }
 
 void ExplorerWindow::openMetadataWindow() {
+    if (runtime == nullptr) return;
     std::string title, text;
     buildMetadataTitleAndText(title, text);
     const MonitorBounds mon = monitorForWindow(activeWindow());
-    windowHost.openMetadataWindow(toPlatformRect(mon), title, text);
+    metadataWindow.open(runtime->gfx, mon, title, text, [this]() {
+        if (!destroyed && shown) {
+            windowHost.focusSlot(surface.activeSlot);
+        }
+    });
+    resetCursorIdle(true);
 }
 
 void ExplorerWindow::closeMetadataWindow() {
-    windowHost.closeMetadataWindow(surface.activeSlot);
+    if (!metadataWindow.isOpen()) return;
+    metadataWindow.close(/*invokeOnClosed=*/false);
+    if (!destroyed && shown) {
+        windowHost.focusSlot(surface.activeSlot);
+    }
 }
 
 void ExplorerWindow::toggleMetadataWindow() {
-    if (windowHost.isMetadataWindowOpen()) {
+    if (metadataWindow.isOpen()) {
         closeMetadataWindow();
         log("Metadata window: closed");
     } else {
@@ -375,7 +634,7 @@ void ExplorerWindow::destroy() {
     modals.shutdown();
     overlays.contextMenu.close();
     filters.cancelAsyncJob();
-    windowHost.closeMetadataWindow(-1);
+    metadataWindow.close(/*invokeOnClosed=*/false);
     // Hide the viewer immediately so quitting feels instant and never triggers "Not Responding"
     // while background thumbnail/prefetch workers finish any in-flight decode.
     windowHost.hideAllSlots();

@@ -309,8 +309,8 @@ void NavigationController::prepareExplorerStateAndRegions(const int fbWidth, con
     if (clampedNavScroll != win_.navScrollY) {
         win_.navScrollY = clampedNavScroll;
         win_.controls.navTree->scrollY = win_.navScrollY;
-        if (showChrome && win_.controls.navTree->bounds().valid()) {
-            win_.controls.navTree->scrollbar.compute(
+        if (showChrome && win_.controls.navTree->bounds().valid() && win_.controls.navTree->scrollbar != nullptr) {
+            win_.controls.navTree->scrollbar->compute(
                     win_.controls.navTree->bounds(), dpi,
                     win_.navScrollY, win_.controls.navTree->maxScrollY,
                     win_.controls.navTree->bounds().height());
@@ -319,9 +319,11 @@ void NavigationController::prepareExplorerStateAndRegions(const int fbWidth, con
 }
 
 void NavigationController::scrollNavToThumbTop(const float desiredThumbY0) {
-    if (!win_.controls.navTree->scrollbar.valid() || win_.controls.navTree->maxScrollY <= 0.0f) return;
+    if (win_.controls.navTree->scrollbar == nullptr ||
+        !win_.controls.navTree->scrollbar->valid() ||
+        win_.controls.navTree->maxScrollY <= 0.0f) return;
     const float next = static_cast<float>(
-            win_.controls.navTree->scrollbar.scrollForThumbTop(desiredThumbY0, win_.controls.navTree->maxScrollY));
+            win_.controls.navTree->scrollbar->scrollForThumbTop(desiredThumbY0, win_.controls.navTree->maxScrollY));
     if (std::abs(next - win_.navScrollY) > 0.1f) {
         win_.navScrollY = next;
         win_.uiDirty = true;
@@ -511,6 +513,9 @@ void NavigationController::cancelTabDrag() {
     if (!win_.tabDragging) return;
     win_.tabDragging = false;
     win_.tabDragOffsetX = 0.0f;
+    if (win_.controls.tabBar != nullptr) {
+        win_.controls.tabBar->setTabDragActive(false);
+    }
     win_.windowHost.setMouseCapture(win_.surface.activeSlot, false);
     win_.uiDirty = true;
     win_.needsRender = true;

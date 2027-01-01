@@ -301,13 +301,6 @@ std::optional<std::array<uint8_t, 32>> computeFileSha256(
         const std::atomic<bool>* cancelFlag = nullptr,
         std::atomic<int>* subProgress0To1000 = nullptr);
 
-// --- 2D Text Rendering onto RGBA Buffers ---
-void drawCenteredTextOnRgba(
-        uint8_t* rgba, int imgWidth, int imgHeight,
-        int rectLeft, int rectTop, int rectRight, int rectBottom,
-        const std::string& utf8Text, int pixelHeight, bool bold,
-        uint8_t r, uint8_t g, uint8_t b, bool wordWrap);
-
 // --- Lightweight HTTPS/HTTP Client (for opt-in background media artwork lookups) ---
 struct HttpResponse {
     int statusCode = 0;
@@ -375,11 +368,6 @@ public:
             const std::vector<const WindowHost*>& candidates,
             const WindowHost* excludeHost,
             int screenX, int screenY);
-
-    bool isMetadataWindowOpen() const;
-    void openMetadataWindow(const Rect& monitorRect, const std::string& title, const std::string& text);
-    void updateMetadataWindow(const std::string& title, const std::string& text);
-    void closeMetadataWindow(int activeSlotToFocus);
 
 private:
     struct Impl;

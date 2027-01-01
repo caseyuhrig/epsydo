@@ -30,6 +30,79 @@ UiSearchBoxPart UiSearchBox::hitTestPart(const float px, const float py) const {
     return UiSearchBoxPart::None;
 }
 
+platform::CursorShape UiSearchBox::cursorShape() const {
+    return dragSelecting_ ? platform::CursorShape::Arrow : platform::CursorShape::Hand;
+}
+
+bool UiSearchBox::onMouseMove(const float x, const float y) {
+    if (dragSelecting_) {
+        if (!platform::isPrimaryMouseButtonDown()) {
+            dragSelecting_ = false;
+            releasePointer();
+            if (onPointerUp) onPointerUp();
+            return true;
+        }
+        if (onPointerDrag) onPointerDrag(x);
+        return true;
+    }
+    const bool nextClr = (hitTestPart(x, y) == UiSearchBoxPart::Clear);
+    if (nextClr != view.clearHovered) {
+        view.clearHovered = nextClr;
+        markDirty();
+    }
+    return bounds().contains(x, y);
+}
+
+bool UiSearchBox::onMouseDown(const float x, const float y, const int button, const int mods) {
+    if (button != 0) return false;
+    const UiSearchBoxPart part = hitTestPart(x, y);
+    if (part == UiSearchBoxPart::Clear) {
+        if (onClearClicked) onClearClicked();
+        return true;
+    }
+    if (part == UiSearchBoxPart::Box) {
+        requestFocus();
+        dragSelecting_ = true;
+        capturePointer();
+        if (onPointerDown) onPointerDown(x, (mods & 1 /*GLFW_MOD_SHIFT*/) != 0);
+        return true;
+    }
+    return false;
+}
+
+bool UiSearchBox::onMouseUp(const float, const float, const int button, const int) {
+    if (button == 0 && dragSelecting_) {
+        dragSelecting_ = false;
+        releasePointer();
+        if (onPointerUp) onPointerUp();
+        return true;
+    }
+    return false;
+}
+
+void UiSearchBox::onMouseLeave() {
+    if (view.clearHovered) {
+        view.clearHovered = false;
+        markDirty();
+    }
+}
+
+void UiSearchBox::onFocusLost() {
+    if (dragSelecting_) {
+        dragSelecting_ = false;
+        releasePointer();
+    }
+    if (onFocusLostCb) onFocusLostCb();
+}
+
+bool UiSearchBox::onKey(const int key, const int scancode, const int action, const int mods) {
+    return onKeyCb ? onKeyCb(key, scancode, action, mods) : false;
+}
+
+bool UiSearchBox::onChar(const uint32_t codepoint) {
+    return onCharCb ? onCharCb(codepoint) : false;
+}
+
 void UiSearchBox::renderSelf(UiMeshBuilder& mb, const UiRenderContext& ctx) {
     const UiRect& pillRect = bounds();
     if (!pillRect.valid()) return;

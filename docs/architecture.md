@@ -70,7 +70,7 @@ The codebase is organized into clear, decoupled layers so reusable UI controls, 
   - `compressed_file.{hpp,cpp}`, `zip_file.{hpp,cpp}`, `libarchive_file.{hpp,cpp}`
 - `src/media/` — decoding, thumbnails, art compositing, and playback:
   - `image_io.{hpp,cpp}`, `image_prefetcher.{hpp,cpp}`, `animation_player.{hpp,cpp}`, `media_decode.{hpp,cpp}`, `audio_waveform.{hpp,cpp}`
-  - `thumb_cache.{hpp,cpp}`, `thumb_generator.{hpp,cpp}`, `metadata.{hpp,cpp}`, `similar_images.{hpp,cpp}`, `slideshow_controller.{hpp,cpp}`
+  - `thumb_cache.{hpp,cpp}`, `thumb_generator.{hpp,cpp}`, `text_rasterizer.{hpp,cpp}`, `metadata.{hpp,cpp}`, `similar_images.{hpp,cpp}`, `slideshow_controller.{hpp,cpp}`
   - `media_art.{hpp,cpp}`, `media_art_compositor.{hpp,cpp}`, `media_art/*`, `media_metadata_cache.hpp`
 - `src/ui/` — generic, graphics-backend-independent UI toolkit & controls (communicates with windows through `IUiWindowHost`; zero Filament/Vulkan includes):
   - Core & theming: `theme.{hpp,cpp}`, `layout_manager.hpp`, `container_layouts.{hpp,cpp}`, `ui_control.{hpp,cpp}`, `ui_window.{hpp,cpp}`, `window_helpers.hpp`, `ui_input_router.{hpp,cpp}`, `ui_icons.{hpp,cpp}`, `ui_primitives.hpp`, `ui_font.{hpp,cpp}`, `ui_text_input.{hpp,cpp}`, `ui_window_host.hpp`
@@ -79,7 +79,7 @@ The codebase is organized into clear, decoupled layers so reusable UI controls, 
 - `src/gfx/` — Filament/Vulkan rendering backend (isolates all Filament engine, swapchain, material, and GPU buffer code from `src/ui/` and `src/explorer/`):
   - `filament_runtime.{hpp,cpp}`, `filament_window_surface.{hpp,cpp}`, `filament_image_quad.{hpp,cpp}`, `filament_thumb_array.{hpp,cpp}`, `filament_helpers.hpp`
 - `src/explorer/` — File Explorer & Image Viewer application composition:
-  - Runtime & windowing: `explorer_types.hpp`, `thumb_grid_types.hpp`, `explorer_app.{hpp,cpp}`, `shell_nav_store.{hpp,cpp}`, `explorer_window.{hpp,cpp}`, `window_renderer.{hpp,cpp}`, `tile_overlays.{hpp,cpp}`, `explorer_input.cpp`, `explorer_context_menu.{hpp,cpp}`
+  - Runtime & windowing: `explorer_types.hpp`, `thumb_grid_types.hpp`, `explorer_app.{hpp,cpp}`, `shell_nav_store.{hpp,cpp}`, `explorer_window.{hpp,cpp}`, `text_viewer_window.{hpp,cpp}`, `window_renderer.{hpp,cpp}`, `tile_overlays.{hpp,cpp}`, `explorer_input.cpp`, `explorer_context_menu.{hpp,cpp}`
   - Controllers: `navigation_controller.{hpp,cpp}`, `thumb_grid_controller.{hpp,cpp}`, `image_view_controller.{hpp,cpp}`, `filter_controller.{hpp,cpp}`, `favorites_controller.{hpp,cpp}`, `file_ops_controller.{hpp,cpp}`, `batch_ops_controller.{hpp,cpp}`, `command_router.{hpp,cpp}`, `modal_controller.{hpp,cpp}`, `hover_preview_player.{hpp,cpp}`
   - View modes: `view_mode/{view_mode.hpp,explorer_view_mode,image_view_mode,empty_folder_view_mode}.{hpp,cpp}`
 - `src/platform/` — OS abstraction boundary (`platform.hpp`) and platform implementations (`win32_*.{hpp,cpp}`)

@@ -6,6 +6,7 @@
 #include "ui/ui_font.hpp"
 #include "ui/ui_primitives.hpp"
 
+#include <functional>
 #include <string>
 
 enum class UiStatusBarPart {
@@ -43,8 +44,19 @@ public:
     UiRect minusBtn;
     UiRect plusBtn;
 
+    std::function<void()> onZoomOut;
+    std::function<void()> onZoomIn;
+
     UiStatusBarPart hitTestPart(float px, float py) const;
+    platform::CursorShape cursorShape() const override;
+    bool onMouseMove(float x, float y) override;
+    bool onMouseDown(float x, float y, int button, int mods) override;
+    bool onMouseUp(float x, float y, int button, int mods) override;
+    void onMouseLeave() override;
 
 protected:
     void renderSelf(UiMeshBuilder& mb, const UiRenderContext& ctx) override;
+
+private:
+    UiStatusBarPart pressedPart_ = UiStatusBarPart::None;
 };

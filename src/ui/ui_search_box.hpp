@@ -7,6 +7,8 @@
 #include "ui/ui_primitives.hpp"
 
 #include <cstddef>
+#include <cstdint>
+#include <functional>
 #include <string>
 
 // Generic single-line search/filter box pill control (placeholder, selection highlight,
@@ -53,8 +55,28 @@ public:
     UiSearchBoxView view;
     UiRect clearRect;
 
+    std::function<void()> onClearClicked;
+    std::function<void(float x, bool shiftHeld)> onPointerDown;
+    std::function<void(float x)> onPointerDrag;
+    std::function<void()> onPointerUp;
+    std::function<void()> onFocusLostCb;
+    std::function<bool(int key, int scancode, int action, int mods)> onKeyCb;
+    std::function<bool(uint32_t codepoint)> onCharCb;
+
+    bool isDragSelecting() const { return dragSelecting_; }
     UiSearchBoxPart hitTestPart(float px, float py) const;
+    platform::CursorShape cursorShape() const override;
+    bool onMouseMove(float x, float y) override;
+    bool onMouseDown(float x, float y, int button, int mods) override;
+    bool onMouseUp(float x, float y, int button, int mods) override;
+    void onMouseLeave() override;
+    void onFocusLost() override;
+    bool onKey(int key, int scancode, int action, int mods) override;
+    bool onChar(uint32_t codepoint) override;
 
 protected:
     void renderSelf(UiMeshBuilder& mb, const UiRenderContext& ctx) override;
+
+private:
+    bool dragSelecting_ = false;
 };

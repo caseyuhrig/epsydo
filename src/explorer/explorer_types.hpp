@@ -204,47 +204,16 @@ enum class ExplorerMenuAction {
     ToolMoveFavorites,
 };
 
-enum class ExplorerActionId {
-    None,
-    TabSelect,
-    TabClose,
-    TabNew,
-    CaptionMinimize,
-    CaptionMaximize,
-    CaptionClose,
-    NavBack,
-    NavForward,
-    NavUp,
-    NavRefresh,
-    BreadcrumbClick,
-    SearchBoxClick,
-    SearchClear,
-    CmdNewFolder,
-    CmdRename,
-    CmdDelete,
-    CmdSortMenu,
-    CmdViewMenu,
-    CmdFilterMenu,
-    CmdToolsMenu,
-    CmdThumbSmaller,
-    CmdThumbLarger,
-    CmdToggleChrome,
-    NavTreeToggleExpand,
-    NavTreeActivate,
-    NavScrollbar,
-    GridScrollbar,
-    NavSplitter,
-    CaptionDrag,
-    GridArea,
-};
-
-struct ExplorerHitResult {
-    ExplorerActionId action = ExplorerActionId::None;
-    int index = -1;       // Tab index, breadcrumb index, or nav row index
-    uint64_t nodeId = 0;  // For nav tree rows
-    UiScrollbarPart scrollbarPart = UiScrollbarPart::None;
-
-    bool operator==(const ExplorerHitResult&) const = default;
+enum class ExplorerToolbarAction : int {
+    None = 0,
+    NewFolder,
+    Rename,
+    Delete,
+    SortMenu,
+    ViewMenu,
+    FilterMenu,
+    ToolsMenu,
+    ToggleChrome,
 };
 
 // Non-owning handles to the reusable UiControl tree owned by UiWindow::rootControl.
@@ -254,7 +223,7 @@ struct ExplorerControls {
     UiToolbar* commandToolbar = nullptr;
     UiSplitPane* bodySplit = nullptr;
     UiTreeView* navTree = nullptr;
-    UiControl* gridArea = nullptr;
+    UiInteractiveControl* gridArea = nullptr;
     UiScrollbar* gridScrollbar = nullptr;
     UiStatusBar* statusBar = nullptr;
 };

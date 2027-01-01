@@ -8,16 +8,19 @@
 void TreeViewLayout::computeExplicit(const LayoutContext& ctx) {
     tree_.rowHeight = dip(28.0f, ctx.dpiScale);
     tree_.maxScrollY = 0.0f;
-    tree_.scrollbar.clear();
+    if (tree_.scrollbar != nullptr) tree_.scrollbar->clear();
     if (!ctx.bounds.valid()) return;
 
     const size_t count = (tree_.rows != nullptr) ? tree_.rows->size() : 0;
     const float contentH = static_cast<float>(count) * tree_.rowHeight + dip(12.0f, ctx.dpiScale);
     tree_.maxScrollY = std::max(0.0f, contentH - ctx.bounds.height());
-    tree_.scrollbar.compute(ctx.bounds, ctx.dpiScale, tree_.scrollY, tree_.maxScrollY, ctx.bounds.height());
+    if (tree_.scrollbar != nullptr) {
+        tree_.scrollbar->compute(ctx.bounds, ctx.dpiScale, tree_.scrollY, tree_.maxScrollY, ctx.bounds.height());
+    }
 }
 
 UiTreeView::UiTreeView() {
+    scrollbar = emplaceChild<UiScrollbar>();
     setLayoutManager(std::make_unique<TreeViewLayout>(*this));
 }
 
@@ -25,8 +28,10 @@ UiTreeHit UiTreeView::hitTestPart(const float px, const float py) const {
     const UiRect& paneRect = bounds();
     if (!visible() || !paneRect.valid() || !paneRect.contains(px, py)) return {};
 
-    if (const UiScrollbarPart sbPart = scrollbar.hitTestPart(px, py); sbPart != UiScrollbarPart::None) {
-        return {UiTreeHit::Kind::Scrollbar, -1, 0, sbPart};
+    if (scrollbar != nullptr) {
+        if (const UiScrollbarPart sbPart = scrollbar->hitTestPart(px, py); sbPart != UiScrollbarPart::None) {
+            return {UiTreeHit::Kind::Scrollbar, -1, 0, sbPart};
+        }
     }
 
     if (rows == nullptr || rowHeight <= 1.0f) return {};
@@ -45,6 +50,83 @@ UiTreeHit UiTreeView::hitTestPart(const float px, const float py) const {
     return {UiTreeHit::Kind::Activate, rowIdx, row.nodeId, UiScrollbarPart::None};
 }
 
+platform::CursorShape UiTreeView::cursorShape() const {
+    return (hoveredRowIndex >= 0) ? platform::CursorShape::Hand : platform::CursorShape::Arrow;
+}
+
+bool UiTreeView::onMouseMove(const float x, const float y) {
+    const UiTreeHit hit = hitTestPart(x, y);
+    const int nextRow = (hit.kind == UiTreeHit::Kind::Activate || hit.kind == UiTreeHit::Kind::ToggleExpand)
+            ? hit.rowIndex : -1;
+    if (nextRow != hoveredRowIndex) {
+        hoveredRowIndex = nextRow;
+        markDirty();
+    }
+    return nextRow >= 0;
+}
+
+bool UiTreeView::onMouseDown(const float x, const float y, const int button, const int) {
+    if (button != 0 && button != 2) return false;
+    const UiTreeHit hit = hitTestPart(x, y);
+    if (hit.kind != UiTreeHit::Kind::Activate && hit.kind != UiTreeHit::Kind::ToggleExpand) return false;
+    pressedKind_ = hit.kind;
+    pressedNodeId_ = hit.nodeId;
+    pressedMiddle_ = (button == 2);
+    markDirty();
+    return true;
+}
+
+bool UiTreeView::onMouseUp(const float x, const float y, const int button, const int) {
+    const bool middle = (button == 2);
+    if ((button != 0 && !middle) || pressedKind_ == UiTreeHit::Kind::None || middle != pressedMiddle_) return false;
+    const UiTreeHit::Kind armedKind = pressedKind_;
+    const uint64_t armedNode = pressedNodeId_;
+    pressedKind_ = UiTreeHit::Kind::None;
+    pressedNodeId_ = 0;
+    pressedMiddle_ = false;
+    markDirty();
+    const UiTreeHit hit = hitTestPart(x, y);
+    if (hit.kind == armedKind && hit.nodeId == armedNode) {
+        if (armedKind == UiTreeHit::Kind::ToggleExpand && !middle) {
+            if (onToggleExpand) onToggleExpand(armedNode);
+        } else {
+            if (onActivate) onActivate(armedNode, middle);
+        }
+    }
+    return true;
+}
+
+void UiTreeView::onMouseLeave() {
+    if (hoveredRowIndex != -1 || pressedKind_ != UiTreeHit::Kind::None) {
+        hoveredRowIndex = -1;
+        pressedKind_ = UiTreeHit::Kind::None;
+        pressedNodeId_ = 0;
+        pressedMiddle_ = false;
+        markDirty();
+    }
+}
+
+bool UiTreeView::onScroll(const float, const float dy) {
+    if (onScrollWheel && dy != 0.0f) {
+        onScrollWheel(dy);
+        return true;
+    }
+    return false;
+}
+
+void UiTreeView::clearInteractionForNode(const uint64_t nodeId) {
+    if (pressedNodeId_ == nodeId) {
+        pressedKind_ = UiTreeHit::Kind::None;
+        pressedNodeId_ = 0;
+        pressedMiddle_ = false;
+    }
+    if (rows != nullptr && hoveredRowIndex >= 0 &&
+        static_cast<size_t>(hoveredRowIndex) < rows->size() &&
+        (*rows)[static_cast<size_t>(hoveredRowIndex)].nodeId == nodeId) {
+        hoveredRowIndex = -1;
+    }
+}
+
 void UiTreeView::renderSelf(UiMeshBuilder& mb, const UiRenderContext& ctx) {
     const UiRect& paneRect = bounds();
     if (!paneRect.valid()) return;
@@ -52,8 +134,8 @@ void UiTreeView::renderSelf(UiMeshBuilder& mb, const UiRenderContext& ctx) {
     const float s = ctx.dpiScale;
     const float padTop = dip(6.0f, s);
     const float rowPadX = dip(6.0f, s);
-    const float rowRight = scrollbar.track.valid()
-            ? (scrollbar.track.x0 - dip(4.0f, s))
+    const float rowRight = (scrollbar != nullptr && scrollbar->track.valid())
+            ? (scrollbar->track.x0 - dip(4.0f, s))
             : (paneRect.x1 - dip(6.0f, s));
     const float navIconSz = dip(16.0f, s);
     const UiRect navClip{paneRect.x0, paneRect.y0, rowRight, paneRect.y1};
@@ -106,6 +188,4 @@ void UiTreeView::renderSelf(UiMeshBuilder& mb, const UiRenderContext& ctx) {
             }
         }
     }
-
-    scrollbar.render(mb, ctx);
 }

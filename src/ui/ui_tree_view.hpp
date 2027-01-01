@@ -8,6 +8,7 @@
 #include "ui/ui_scrollbar.hpp"
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -56,10 +57,26 @@ public:
     float maxScrollY = 0.0f;
     int hoveredRowIndex = -1;
 
-    UiScrollbar scrollbar;
+    UiScrollbar* scrollbar = nullptr;
+
+    std::function<void(uint64_t nodeId)> onToggleExpand;
+    std::function<void(uint64_t nodeId, bool middleClick)> onActivate;
+    std::function<void(float dy)> onScrollWheel;
 
     UiTreeHit hitTestPart(float px, float py) const;
+    platform::CursorShape cursorShape() const override;
+    bool onMouseMove(float x, float y) override;
+    bool onMouseDown(float x, float y, int button, int mods) override;
+    bool onMouseUp(float x, float y, int button, int mods) override;
+    void onMouseLeave() override;
+    bool onScroll(float dx, float dy) override;
+    void clearInteractionForNode(uint64_t nodeId);
 
 protected:
     void renderSelf(UiMeshBuilder& mb, const UiRenderContext& ctx) override;
+
+private:
+    UiTreeHit::Kind pressedKind_ = UiTreeHit::Kind::None;
+    uint64_t pressedNodeId_ = 0;
+    bool pressedMiddle_ = false;
 };

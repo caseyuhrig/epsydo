@@ -6,6 +6,8 @@
 #include "ui/ui_search_box.hpp"
 #include "ui/ui_toolbar.hpp"
 
+#include <functional>
+
 enum class UiAddressBarPart {
     None,
     Back,
@@ -57,8 +59,20 @@ public:
     UiBreadcrumbBar* breadcrumbBar = nullptr;
     UiSearchBox* searchBox = nullptr;
 
+    std::function<void(UiAddressBarPart button)> onNavButtonClicked;
+
     UiAddressBarHit hitTestPart(float px, float py) const;
+    platform::CursorShape cursorShape() const override;
+    bool onMouseMove(float x, float y) override;
+    bool onMouseDown(float x, float y, int button, int mods) override;
+    bool onMouseUp(float x, float y, int button, int mods) override;
+    void onMouseLeave() override;
 
 protected:
     void renderSelf(UiMeshBuilder& mb, const UiRenderContext& ctx) override;
+
+private:
+    UiAddressBarPart hitTestNavButton(float px, float py) const;
+    bool isNavButtonEnabled(UiAddressBarPart part) const;
+    UiAddressBarPart pressedButton_ = UiAddressBarPart::None;
 };

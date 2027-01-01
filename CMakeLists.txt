@@ -154,7 +154,6 @@ if(WIN32)
         src/platform/win32_file_ops.cpp
         src/platform/win32_folder_watcher.cpp
         src/platform/win32_audio_text.cpp
-        src/platform/win32_dialogs.cpp
         src/platform/win32_http.cpp
         src/platform/win32_install.cpp
         src/platform/win32_window_host.cpp
@@ -174,6 +173,7 @@ add_executable(epsydo
     src/explorer/explorer_context_menu.cpp
     src/explorer/explorer_input.cpp
     src/explorer/shell_nav_store.cpp
+    src/explorer/text_viewer_window.cpp
     src/gfx/filament_image_quad.cpp
     src/gfx/filament_runtime.cpp
     src/gfx/filament_thumb_array.cpp
@@ -219,6 +219,7 @@ add_executable(epsydo
     src/core/settings.cpp
     src/media/similar_images.cpp
     src/media/slideshow_controller.cpp
+    src/media/text_rasterizer.cpp
     src/media/thumb_cache.cpp
     src/media/thumb_generator.cpp
     src/explorer/thumb_grid_controller.cpp

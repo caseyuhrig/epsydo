@@ -1,6 +1,7 @@
 #include "explorer/thumb_grid_controller.hpp"
 #include "explorer/explorer_window.hpp"
 #include "core/settings.hpp"
+#include "media/text_rasterizer.hpp"
 
 #include <GLFW/glfw3.h>
 
@@ -361,7 +362,7 @@ std::vector<uint8_t> ThumbGridController::renderPlaceholderRgba(
             rgba[o + 3] = 255;
         }
     }
-    platform::drawCenteredTextOnRgba(
+    media::drawCenteredTextOnRgba(
             rgba.data(), dim, dim,
             16, 16, dim - 16, dim - 16,
             label, std::max(18, dim / 12), false, textR, textG, textB, true);
@@ -1302,7 +1303,7 @@ void ThumbGridController::selectIndex(const size_t newIndex, const bool scrollTo
         case SelectMode::AddRange: win_.thumbSelection.selectRange(win_.thumbFiles, win_.thumbSelected, true); break;
         case SelectMode::FocusOnly: break;
     }
-    if (win_.windowHost.isMetadataWindowOpen()) {
+    if (win_.isMetadataWindowOpen()) {
         win_.refreshMetadataWindow();
     }
     if (scrollToShow) {

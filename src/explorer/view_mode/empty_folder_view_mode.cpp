@@ -55,7 +55,7 @@ void EmptyFolderViewMode::onKey(ExplorerWindow& app, const int key, int, const i
     if (action == GLFW_PRESS && key == GLFW_KEY_ESCAPE) {
         if (app.modals.openDropdown() != ExplorerDropdownKind::None) {
             app.modals.closeDropdown();
-        } else if (app.windowHost.isMetadataWindowOpen()) {
+        } else if (app.isMetadataWindowOpen()) {
             app.closeMetadataWindow();
         } else if (app.launchedIntoExplorer) {
             app.commands.enqueue(WindowCommandKind::ToggleThumbnailMode);

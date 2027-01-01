@@ -78,6 +78,68 @@ UiControl* UiScrollbar::hitTest(const float px, const float py) {
     return (hitTestPart(px, py) != UiScrollbarPart::None) ? this : nullptr;
 }
 
+bool UiScrollbar::onMouseMove(const float x, const float y) {
+    if (dragging) {
+        if (!platform::isPrimaryMouseButtonDown()) {
+            dragging = false;
+            releasePointer();
+            markDirty();
+            return true;
+        }
+        const double next = scrollForThumbTop(y - dragOffsetY_, maxScrollY);
+        if (onScrollChanged) {
+            onScrollChanged(next);
+        }
+        return true;
+    }
+    const UiScrollbarPart nextHov = hitTestPart(x, y);
+    if (nextHov != hoveredPart) {
+        hoveredPart = nextHov;
+        markDirty();
+    }
+    return nextHov != UiScrollbarPart::None;
+}
+
+bool UiScrollbar::onMouseDown(const float x, const float y, const int button, const int) {
+    if (button != 0) return false;
+    const UiScrollbarPart part = hitTestPart(x, y);
+    if (part == UiScrollbarPart::None) return false;
+    if (part == UiScrollbarPart::Up || part == UiScrollbarPart::Down) {
+        const double step = arrowStepProvider ? arrowStepProvider() : 48.0;
+        const double delta = (part == UiScrollbarPart::Up) ? -step : step;
+        const double next = std::clamp(scrollY + delta, 0.0, maxScrollY);
+        if (onScrollChanged) {
+            onScrollChanged(next);
+        }
+    } else {
+        dragging = true;
+        capturePointer();
+        double jumpY = 0.0;
+        if (beginDrag(y, maxScrollY, dragOffsetY_, jumpY) && onScrollChanged) {
+            onScrollChanged(jumpY);
+        }
+    }
+    markDirty();
+    return true;
+}
+
+bool UiScrollbar::onMouseUp(const float, const float, const int button, const int) {
+    if (button == 0 && dragging) {
+        dragging = false;
+        releasePointer();
+        markDirty();
+        return true;
+    }
+    return false;
+}
+
+void UiScrollbar::onMouseLeave() {
+    if (!dragging && hoveredPart != UiScrollbarPart::None) {
+        hoveredPart = UiScrollbarPart::None;
+        markDirty();
+    }
+}
+
 double UiScrollbar::scrollForThumbTop(const float desiredThumbY0, const double curMaxScrollY) const {
     if (!valid() || curMaxScrollY <= 0.0) return 0.0;
     const float travel = std::max(1.0f, track.height() - thumb.height());

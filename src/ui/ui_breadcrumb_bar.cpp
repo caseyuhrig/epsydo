@@ -96,6 +96,51 @@ int UiBreadcrumbBar::hitTestSegment(const float px, const float py) const {
     return -1;
 }
 
+platform::CursorShape UiBreadcrumbBar::cursorShape() const {
+    return (hoveredSegmentIndex >= 0) ? platform::CursorShape::Hand : platform::CursorShape::Arrow;
+}
+
+bool UiBreadcrumbBar::onMouseMove(const float x, const float y) {
+    const int idx = hitTestSegment(x, y);
+    if (idx != hoveredSegmentIndex) {
+        hoveredSegmentIndex = idx;
+        markDirty();
+    }
+    return idx >= 0;
+}
+
+bool UiBreadcrumbBar::onMouseDown(const float x, const float y, const int button, const int) {
+    if (button != 0 && button != 2) return false;
+    const int idx = hitTestSegment(x, y);
+    if (idx < 0) return false;
+    pressedSegment_ = idx;
+    pressedMiddle_ = (button == 2);
+    markDirty();
+    return true;
+}
+
+bool UiBreadcrumbBar::onMouseUp(const float x, const float y, const int button, const int) {
+    const bool middle = (button == 2);
+    if ((button != 0 && !middle) || pressedSegment_ < 0 || middle != pressedMiddle_) return false;
+    const int seg = pressedSegment_;
+    pressedSegment_ = -1;
+    pressedMiddle_ = false;
+    markDirty();
+    if (hitTestSegment(x, y) == seg && onSegmentClicked) {
+        onSegmentClicked(seg, middle);
+    }
+    return true;
+}
+
+void UiBreadcrumbBar::onMouseLeave() {
+    if (hoveredSegmentIndex != -1 || pressedSegment_ != -1) {
+        hoveredSegmentIndex = -1;
+        pressedSegment_ = -1;
+        pressedMiddle_ = false;
+        markDirty();
+    }
+}
+
 void UiBreadcrumbBar::renderSelf(UiMeshBuilder& mb, const UiRenderContext& ctx) {
     const UiRect& pillRect = bounds();
     if (!pillRect.valid()) return;

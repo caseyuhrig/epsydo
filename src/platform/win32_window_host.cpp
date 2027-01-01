@@ -4,7 +4,6 @@
 #define GLFW_EXPOSE_NATIVE_WIN32
 #include <GLFW/glfw3native.h>
 
-#include "platform/win32_dialogs.hpp"
 #include "platform/win32_internal.hpp"
 #include "platform/win32_raii.hpp"
 
@@ -70,9 +69,6 @@ struct WindowHost::Impl {
     std::chrono::steady_clock::time_point lastCursorMoveTime{};
     bool cursorHidden = false;
     CursorShape cursorShape = CursorShape::Arrow;
-
-    // Auxiliary native windows.
-    win32_internal::NativeMetadataWindow metadataWindow;
 
     static HCURSOR cursorHandleForShape(const CursorShape shape) {
         switch (shape) {
@@ -591,7 +587,6 @@ void WindowHost::attachSlot(const int slotIndex, GLFWwindow* window) {
 
 void WindowHost::detachAndDestroy() {
     if (!impl_) return;
-    impl_->metadataWindow.close(/*invokeCloseCallback=*/false);
 
     for (auto& slot : impl_->slots) {
         if (slot.hwnd != nullptr) {
@@ -612,8 +607,6 @@ void WindowHost::detachAndDestroy() {
         impl_->ownerHwnd = nullptr;
         if (--Impl::gHostRefCount <= 0) {
             Impl::gHostRefCount = 0;
-            win32_internal::Win32WindowBase::unregisterWindowClass(
-                    win32_internal::NativeMetadataWindow::kWindowClass);
             UnregisterClassW(OWNER_WINDOW_CLASS, GetModuleHandleW(nullptr));
         }
     }
@@ -1066,8 +1059,7 @@ int WindowHost::findTopmostHostAtPoint(
         if (!IsWindowVisible(h) || IsIconic(h)) continue;
         if (excludeHost != nullptr && excludeHost->impl_) {
             const auto& ex = *excludeHost->impl_;
-            if (h == ex.ownerHwnd || h == ex.slots[0].hwnd || h == ex.slots[1].hwnd ||
-                h == ex.metadataWindow.hwnd()) {
+            if (h == ex.ownerHwnd || h == ex.slots[0].hwnd || h == ex.slots[1].hwnd) {
                 continue;
             }
         }
@@ -1108,38 +1100,6 @@ int WindowHost::findTopmostHostAtPoint(
         return -1;
     }
     return -1;
-}
-
-bool WindowHost::isMetadataWindowOpen() const {
-    return impl_->metadataWindow.isOpen();
-}
-
-void WindowHost::openMetadataWindow(
-        const Rect& monitorRect, const std::string& title, const std::string& text) {
-    const bool wasOpen = impl_->metadataWindow.isOpen();
-    impl_->metadataWindow.open(
-            impl_->ownerHwnd,
-            impl_->appIcons.big.get(),
-            impl_->appIcons.smallIcon.get(),
-            monitorRect,
-            title,
-            text,
-            [impl = impl_.get()]() {
-                impl->focusSlotIfShown(impl->currentActiveSlot);
-            });
-    if (!wasOpen) {
-        impl_->resetCursorIdle(impl_->currentActiveSlot, true);
-    }
-}
-
-void WindowHost::updateMetadataWindow(const std::string& title, const std::string& text) {
-    impl_->metadataWindow.update(title, text);
-}
-
-void WindowHost::closeMetadataWindow(const int activeSlotToFocus) {
-    if (!impl_->metadataWindow.isOpen()) return;
-    impl_->metadataWindow.close(/*invokeCloseCallback=*/false);
-    impl_->focusSlotIfShown(activeSlotToFocus);
 }
 
 }  // namespace platform

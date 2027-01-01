@@ -26,6 +26,7 @@ void FilamentWindowSurface::initSceneAndSlots(
     displayInfo.refreshRate = 0.0f;  // Let Vulkan FIFO handle VSync; don't drop live resize frames.
 
     for (WindowSlot& slot : slots) {
+        if (slot.window == nullptr) continue;
         // Only create the active slot's SwapChain up front; the hidden standby slot creates its
         // SwapChain lazily at its exact target dimensions without an extra destroy/flush.
         if (slot.index == activeSlot) {

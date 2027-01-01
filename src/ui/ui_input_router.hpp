@@ -23,14 +23,15 @@ public:
 
     void capturePointer(UiControl* control) { captured_ = control; }
     void releasePointer(UiControl* control = nullptr);
-    void setFocus(UiControl* control) { focused_ = control; }
-    void clearFocus() { focused_ = nullptr; }
+    void setFocus(UiControl* control);
+    void clearFocus();
     void clearAll();
     void detachControl(const UiControl* control);
 
     bool dispatchMouseMove(IUiWindowHost* host, float x, float y);
     bool dispatchMouseDown(IUiWindowHost* host, float x, float y, int button, int mods);
     bool dispatchMouseUp(IUiWindowHost* host, float x, float y, int button, int mods);
+    void dispatchMouseLeave(IUiWindowHost* host);
     bool dispatchScroll(IUiWindowHost* host, float dx, float dy);
     bool dispatchKey(IUiWindowHost* host, int key, int scancode, int action, int mods);
     bool dispatchChar(IUiWindowHost* host, uint32_t codepoint);

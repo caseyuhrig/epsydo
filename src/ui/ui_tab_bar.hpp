@@ -7,6 +7,7 @@
 #include "ui/ui_primitives.hpp"
 
 #include <cstddef>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -96,8 +97,31 @@ public:
     UiRect btnMaximize;
     UiRect btnClose;
 
+    std::function<void(int tabIndex, float x, float y)> onTabPressed;
+    std::function<void(int tabIndex)> onTabMiddleClicked;
+    std::function<void(int tabIndex)> onTabCloseClicked;
+    std::function<void()> onNewTabClicked;
+    std::function<void()> onMinimizeClicked;
+    std::function<void()> onMaximizeClicked;
+    std::function<void()> onCloseClicked;
+    std::function<void(float x, float y)> onTabDragMove;
+    std::function<void()> onTabDragEnd;
+
+    void setTabDragActive(bool active);
     UiTabBarHit hitTestPart(float px, float py) const;
+    platform::CursorShape cursorShape() const override;
+    bool onMouseMove(float x, float y) override;
+    bool onMouseDown(float x, float y, int button, int mods) override;
+    bool onMouseUp(float x, float y, int button, int mods) override;
+    void onMouseLeave() override;
 
 protected:
     void renderSelf(UiMeshBuilder& mb, const UiRenderContext& ctx) override;
+
+private:
+    void updateHoverFromHit(const UiTabBarHit& hit);
+
+    UiTabBarHit pressedHit_{};
+    bool pressedMiddle_ = false;
+    bool tabDragCaptured_ = false;
 };

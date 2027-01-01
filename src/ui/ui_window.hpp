@@ -42,12 +42,27 @@ public:
             int fbWidth, int fbHeight, float dpiScale, bool maximized,
             float px, float py, bool isCaptionDrag) const;
 
-    // Default IUiWindowHost implementations
+    // Default IUiWindowHost implementations (subclasses override only what they need)
     const Theme& uiTheme() const override { return theme; }
     void markUiDirty() override {
         uiDirty = true;
         onUiDirty();
     }
+    bool isModalActive() const override { return false; }
+    ModalDialogState& modalState() override;
+    const ModalDialogState& modalState() const override;
+    ModalDialogLayout& modalLayout() override;
+    void clearModalLayout() override {}
+    void tryConfirmActiveModal() override {}
+    void dismissToast() override {
+        overlays.toast.dismiss();
+        markUiDirty();
+    }
+    void contextMenuUiBounds(int& outOffX, int& outOffY, int& outW, int& outH) const override {
+        outOffX = 0; outOffY = 0; outW = 0; outH = 0;
+    }
+    void closeContextMenu() override { overlays.contextMenu.close(); }
+    void invokeContextMenuAction(int) override {}
 
 protected:
     virtual void onUiDirty() {}

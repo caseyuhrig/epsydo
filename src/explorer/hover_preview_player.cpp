@@ -34,7 +34,7 @@ void HoverPreviewPlayer::updateTarget(ExplorerWindow& app, const int hitIndex) {
     if (!app.thumbnailMode ||
         app.overlays.blocksHoverPreview(app) ||
         app.tabDragging || app.tearOffDragActive ||
-        app.navSplitterDragging || app.navScrollbarDragging || app.gridScrollbarDragging ||
+        app.inputRouter.captured() != nullptr ||
         hitIndex < 0) {
         if (isBusy()) app.thumbGrid.stopVideoPreview();
         return;
@@ -91,7 +91,7 @@ void HoverPreviewPlayer::tick(ExplorerWindow& app) {
     if (!app.thumbnailMode ||
         app.overlays.blocksHoverPreview(app) ||
         app.tabDragging || app.tearOffDragActive ||
-        app.navSplitterDragging || app.navScrollbarDragging || app.gridScrollbarDragging) {
+        app.inputRouter.captured() != nullptr) {
         if (isBusy()) app.thumbGrid.stopVideoPreview();
         return;
     }
@@ -103,8 +103,8 @@ void HoverPreviewPlayer::tick(ExplorerWindow& app) {
             app.thumbGrid.stopVideoPreview();
             return;
         }
-        const ExplorerHitResult uiHit = app.hitTestUi(static_cast<float>(curCX), static_cast<float>(curCY));
-        const int hit = (uiHit.action == ExplorerActionId::GridArea) ? app.thumbGrid.hitTest(curCX, curCY) : -1;
+        const bool overGrid = (app.rootControl.hitTest(static_cast<float>(curCX), static_cast<float>(curCY)) == app.controls.gridArea);
+        const int hit = overGrid ? app.thumbGrid.hitTest(curCX, curCY) : -1;
         updateTarget(app, hit);
         if (!isBusy()) {
             return;

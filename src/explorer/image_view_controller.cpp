@@ -1,5 +1,6 @@
 #include "explorer/image_view_controller.hpp"
 #include "explorer/explorer_window.hpp"
+#include "media/text_rasterizer.hpp"
 
 #include <GLFW/glfw3.h>
 
@@ -730,11 +731,11 @@ std::vector<uint8_t> renderEmptyFolderCardRgba(const int width, const int height
             rgba[o + 3] = 255;
         }
     }
-    platform::drawCenteredTextOnRgba(
+    media::drawCenteredTextOnRgba(
             rgba.data(), width, height,
             24, height / 2 - 36, width - 24, height / 2 + 2,
             "No images in this folder", 26, true, 236, 239, 244, false);
-    platform::drawCenteredTextOnRgba(
+    media::drawCenteredTextOnRgba(
             rgba.data(), width, height,
             24, height / 2 + 8, width - 24, height / 2 + 40,
             "Drop an image or folder, press Backspace to go up, or Q to close",
@@ -800,7 +801,7 @@ void ImageViewController::showEmptyFolderMessage() {
     win_.currentTitle = std::move(title);
     win_.windowHost.setTitle(win_.currentTitle);
     win_.windowHost.setWindowIconForPath(dir, /*isDirectory=*/true);
-    if (win_.windowHost.isMetadataWindowOpen()) {
+    if (win_.isMetadataWindowOpen()) {
         win_.refreshMetadataWindow();
     }
 }

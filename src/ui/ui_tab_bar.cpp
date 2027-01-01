@@ -81,6 +81,146 @@ UiTabBar::UiTabBar() {
     setLayoutManager(std::make_unique<TabBarLayout>(*this));
 }
 
+void UiTabBar::setTabDragActive(const bool active) {
+    if (tabDragCaptured_ == active) return;
+    tabDragCaptured_ = active;
+    if (active) {
+        capturePointer();
+    } else {
+        releasePointer();
+    }
+}
+
+void UiTabBar::updateHoverFromHit(const UiTabBarHit& hit) {
+    const int nextTab = (hit.kind == UiTabBarHit::Kind::Tab) ? hit.tabIndex : -1;
+    const int nextCloseTab = (hit.kind == UiTabBarHit::Kind::TabClose) ? hit.tabIndex : -1;
+    const bool nextNew = (hit.kind == UiTabBarHit::Kind::NewTab);
+    const bool nextMin = (hit.kind == UiTabBarHit::Kind::Minimize);
+    const bool nextMax = (hit.kind == UiTabBarHit::Kind::Maximize);
+    const bool nextClose = (hit.kind == UiTabBarHit::Kind::Close);
+    if (nextTab != visual.hoveredTabIndex ||
+        nextCloseTab != visual.hoveredCloseTabIndex ||
+        nextNew != visual.newTabHovered ||
+        nextMin != visual.minHovered ||
+        nextMax != visual.maxHovered ||
+        nextClose != visual.closeHovered) {
+        visual.hoveredTabIndex = nextTab;
+        visual.hoveredCloseTabIndex = nextCloseTab;
+        visual.newTabHovered = nextNew;
+        visual.minHovered = nextMin;
+        visual.maxHovered = nextMax;
+        visual.closeHovered = nextClose;
+        markDirty();
+    }
+}
+
+platform::CursorShape UiTabBar::cursorShape() const {
+    if (tabDragCaptured_) return platform::CursorShape::Hand;
+    if (visual.hoveredTabIndex >= 0 || visual.hoveredCloseTabIndex >= 0 ||
+        visual.newTabHovered || visual.minHovered || visual.maxHovered || visual.closeHovered) {
+        return platform::CursorShape::Hand;
+    }
+    return platform::CursorShape::Arrow;
+}
+
+bool UiTabBar::onMouseMove(const float x, const float y) {
+    if (tabDragCaptured_) {
+        if (onTabDragMove) onTabDragMove(x, y);
+        return true;
+    }
+    const UiTabBarHit hit = hitTestPart(x, y);
+    updateHoverFromHit(hit);
+    return hit.kind != UiTabBarHit::Kind::None;
+}
+
+bool UiTabBar::onMouseDown(const float x, const float y, const int button, const int) {
+    if (button != 0 && button != 2) return false;
+    const bool middle = (button == 2);
+    const UiTabBarHit hit = hitTestPart(x, y);
+    if (hit.kind == UiTabBarHit::Kind::None || hit.kind == UiTabBarHit::Kind::DragArea) {
+        return false;
+    }
+    if (hit.kind == UiTabBarHit::Kind::Tab && !middle) {
+        if (onTabPressed) onTabPressed(hit.tabIndex, x, y);
+        return true;
+    }
+    pressedHit_ = hit;
+    pressedMiddle_ = middle;
+    visual.minPressed = (!middle && hit.kind == UiTabBarHit::Kind::Minimize);
+    visual.maxPressed = (!middle && hit.kind == UiTabBarHit::Kind::Maximize);
+    visual.closePressed = (!middle && hit.kind == UiTabBarHit::Kind::Close);
+    markDirty();
+    return true;
+}
+
+bool UiTabBar::onMouseUp(const float x, const float y, const int button, const int) {
+    if (button == 0 && tabDragCaptured_) {
+        if (onTabDragEnd) onTabDragEnd();
+        return true;
+    }
+    const bool middle = (button == 2);
+    if ((button != 0 && !middle) || pressedHit_.kind == UiTabBarHit::Kind::None || middle != pressedMiddle_) {
+        return false;
+    }
+    const UiTabBarHit armed = pressedHit_;
+    pressedHit_ = {};
+    pressedMiddle_ = false;
+    visual.minPressed = false;
+    visual.maxPressed = false;
+    visual.closePressed = false;
+    markDirty();
+
+    const UiTabBarHit release = hitTestPart(x, y);
+    if (release.kind == armed.kind && release.tabIndex == armed.tabIndex) {
+        switch (armed.kind) {
+            case UiTabBarHit::Kind::Tab:
+                if (middle && onTabMiddleClicked) onTabMiddleClicked(armed.tabIndex);
+                break;
+            case UiTabBarHit::Kind::TabClose:
+                if (!middle && onTabCloseClicked) onTabCloseClicked(armed.tabIndex);
+                break;
+            case UiTabBarHit::Kind::NewTab:
+                if (!middle && onNewTabClicked) onNewTabClicked();
+                break;
+            case UiTabBarHit::Kind::Minimize:
+                if (!middle && onMinimizeClicked) onMinimizeClicked();
+                break;
+            case UiTabBarHit::Kind::Maximize:
+                if (!middle && onMaximizeClicked) onMaximizeClicked();
+                break;
+            case UiTabBarHit::Kind::Close:
+                if (!middle && onCloseClicked) onCloseClicked();
+                break;
+            default:
+                break;
+        }
+    }
+    return true;
+}
+
+void UiTabBar::onMouseLeave() {
+    if (tabDragCaptured_) return;
+    const bool hadState =
+            visual.hoveredTabIndex != -1 || visual.hoveredCloseTabIndex != -1 ||
+            visual.newTabHovered || visual.minHovered || visual.maxHovered || visual.closeHovered ||
+            visual.minPressed || visual.maxPressed || visual.closePressed ||
+            pressedHit_.kind != UiTabBarHit::Kind::None;
+    if (hadState) {
+        visual.hoveredTabIndex = -1;
+        visual.hoveredCloseTabIndex = -1;
+        visual.newTabHovered = false;
+        visual.minHovered = false;
+        visual.maxHovered = false;
+        visual.closeHovered = false;
+        visual.minPressed = false;
+        visual.maxPressed = false;
+        visual.closePressed = false;
+        pressedHit_ = {};
+        pressedMiddle_ = false;
+        markDirty();
+    }
+}
+
 UiTabBarHit UiTabBar::hitTestPart(const float px, const float py) const {
     if (!visible() || !bounds().valid() || !bounds().contains(px, py)) return {};
     if (btnClose.valid() && btnClose.contains(px, py)) return {UiTabBarHit::Kind::Close, -1};

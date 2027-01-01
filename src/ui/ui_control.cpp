@@ -1,4 +1,6 @@
 #include "ui/ui_control.hpp"
+#include "ui/ui_input_router.hpp"
+#include "ui/ui_window_host.hpp"
 
 #include <algorithm>
 
@@ -18,6 +20,9 @@ UiControl* UiControl::addChild(std::unique_ptr<UiControl> child) {
     child->parent_ = this;
     UiControl* raw = child.get();
     children_.push_back(std::move(child));
+    if (inputRouter_ != nullptr || windowHost_ != nullptr) {
+        raw->bindEventContext(inputRouter_, windowHost_);
+    }
     invalidateLayout();
     return raw;
 }
@@ -27,6 +32,10 @@ std::unique_ptr<UiControl> UiControl::removeChild(UiControl* child) {
         if (it->get() == child) {
             std::unique_ptr<UiControl> owned = std::move(*it);
             children_.erase(it);
+            if (inputRouter_ != nullptr) {
+                inputRouter_->detachControl(owned.get());
+            }
+            owned->bindEventContext(nullptr, nullptr);
             owned->parent_ = nullptr;
             invalidateLayout();
             return owned;
@@ -38,10 +47,44 @@ std::unique_ptr<UiControl> UiControl::removeChild(UiControl* child) {
 void UiControl::clearChildren() {
     if (children_.empty()) return;
     for (auto& c : children_) {
-        if (c != nullptr) c->parent_ = nullptr;
+        if (c != nullptr) {
+            if (inputRouter_ != nullptr) inputRouter_->detachControl(c.get());
+            c->bindEventContext(nullptr, nullptr);
+            c->parent_ = nullptr;
+        }
     }
     children_.clear();
     invalidateLayout();
+}
+
+void UiControl::bindEventContext(UiInputRouter* router, IUiWindowHost* host) {
+    inputRouter_ = router;
+    windowHost_ = host;
+    for (auto& c : children_) {
+        if (c != nullptr) c->bindEventContext(router, host);
+    }
+}
+
+void UiControl::capturePointer() {
+    if (inputRouter_ != nullptr) inputRouter_->capturePointer(this);
+}
+
+void UiControl::releasePointer() {
+    if (inputRouter_ != nullptr) inputRouter_->releasePointer(this);
+}
+
+void UiControl::requestFocus() {
+    if (inputRouter_ != nullptr) inputRouter_->setFocus(this);
+}
+
+void UiControl::clearFocus() {
+    if (inputRouter_ != nullptr && inputRouter_->focused() == this) {
+        inputRouter_->clearFocus();
+    }
+}
+
+void UiControl::markDirty() {
+    if (windowHost_ != nullptr) windowHost_->markUiDirty();
 }
 
 void UiControl::setLayoutManager(std::unique_ptr<LayoutManager> lm) {

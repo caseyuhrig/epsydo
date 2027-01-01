@@ -147,7 +147,7 @@ void ExplorerViewMode::onDeleteAction(ExplorerWindow& app) {
     app.fileOps.confirmAndDelete(app.thumbSelection.inOrder(app.thumbFiles));
 }
 
-void ExplorerViewMode::onScroll(ExplorerWindow& app, double, const double yoffset) {
+void ExplorerViewMode::onScroll(ExplorerWindow& app, const double xoffset, const double yoffset) {
     GLFWwindow* window = app.activeWindow();
     const bool ctrlHeld = platform::isControlKeyDown() ||
             glfwGetKey(window, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS ||
@@ -169,21 +169,7 @@ void ExplorerViewMode::onScroll(ExplorerWindow& app, double, const double yoffse
         app.modals.showToast("Audio Volume", volMsg, ModalTone::Info, 1100, /*playChime=*/false);
         return;
     }
-    double cx = 0.0, cy = 0.0;
-    glfwGetCursorPos(window, &cx, &cy);
-    const UiTreeView& navTree = *app.controls.navTree;
-    if (app.explorerChromeVisible &&
-        navTree.bounds().valid() &&
-        navTree.bounds().contains(static_cast<float>(cx), static_cast<float>(cy))) {
-        const float step = std::max(28.0f, navTree.rowHeight * 2.5f);
-        const float next = std::clamp(
-                app.navScrollY - static_cast<float>(yoffset) * step,
-                0.0f, navTree.maxScrollY);
-        if (std::abs(next - app.navScrollY) > 0.25f) {
-            app.navScrollY = next;
-            app.uiDirty = true;
-            app.needsRender = true;
-        }
+    if (app.inputRouter.dispatchScroll(&app, static_cast<float>(xoffset), static_cast<float>(yoffset))) {
         return;
     }
     const int step = std::max(1, app.thumbLayout.cellSize + app.thumbLayout.thumbGap);
@@ -204,12 +190,14 @@ void ExplorerViewMode::onKey(ExplorerWindow& app, const int key, int, const int 
             app.filters.searchInput.selAnchorByte = 0;
             app.filters.searchFocused = false;
             app.filters.searchDragSelecting = false;
+            app.inputRouter.clearFocus();
             app.filters.applyAndRefresh(true);
             return;
         }
         if (action == GLFW_PRESS && (key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER)) {
             app.filters.searchFocused = false;
             app.filters.searchDragSelecting = false;
+            app.inputRouter.clearFocus();
             app.uiDirty = true;
             app.needsRender = true;
             return;
@@ -310,6 +298,7 @@ void ExplorerViewMode::onKey(ExplorerWindow& app, const int key, int, const int 
                 app.modals.closeDropdown();
                 app.filters.searchFocused = true;
                 app.filters.searchDragSelecting = false;
+                app.inputRouter.setFocus(app.controls.addressBar->searchBox);
                 app.filters.ignoreNextSearchSlash = (key == GLFW_KEY_SLASH);
                 app.filters.searchInput.selectAll();
                 app.filters.searchCaretEpoch = std::chrono::steady_clock::now();
@@ -381,7 +370,7 @@ void ExplorerViewMode::onKey(ExplorerWindow& app, const int key, int, const int 
                 app.filters.clearAll(true);
             } else if (app.tabDragging) {
                 app.nav.cancelTabDrag();
-            } else if (app.windowHost.isMetadataWindowOpen()) {
+            } else if (app.isMetadataWindowOpen()) {
                 app.closeMetadataWindow();
             } else if (app.slideshow.isActive()) {
                 app.imageView.stopSlideshow(true);

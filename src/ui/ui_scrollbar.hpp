@@ -6,6 +6,8 @@
 #include "ui/ui_font.hpp"
 #include "ui/ui_primitives.hpp"
 
+#include <functional>
+
 enum class UiScrollbarPart {
     None,
     Up,
@@ -50,6 +52,10 @@ public:
     UiRect track;
     UiRect thumb;
 
+    // Callbacks invoked on scrollbar interaction (arrow click, track jump, thumb drag).
+    std::function<void(double newScrollY)> onScrollChanged;
+    std::function<double()> arrowStepProvider;
+
     bool valid() const { return track.valid() && thumb.valid(); }
     void clear();
 
@@ -61,6 +67,11 @@ public:
 
     UiScrollbarPart hitTestPart(float px, float py) const;
     UiControl* hitTest(float px, float py) override;
+    platform::CursorShape cursorShape() const override { return platform::CursorShape::Arrow; }
+    bool onMouseMove(float x, float y) override;
+    bool onMouseDown(float x, float y, int button, int mods) override;
+    bool onMouseUp(float x, float y, int button, int mods) override;
+    void onMouseLeave() override;
 
     // Converts a desired thumb top coordinate into a clamped scroll offset in [0, maxScrollY].
     double scrollForThumbTop(float desiredThumbY0, double curMaxScrollY) const;
@@ -74,4 +85,7 @@ public:
 
 protected:
     void renderSelf(UiMeshBuilder& mb, const UiRenderContext& ctx) override;
+
+private:
+    float dragOffsetY_ = 0.0f;
 };

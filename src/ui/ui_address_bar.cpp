@@ -73,6 +73,68 @@ UiAddressBar::UiAddressBar() {
     setLayoutManager(std::make_unique<AddressBarLayout>(*this));
 }
 
+UiAddressBarPart UiAddressBar::hitTestNavButton(const float px, const float py) const {
+    if (!visible() || !bounds().valid()) return UiAddressBarPart::None;
+    if (btnBack.valid() && btnBack.contains(px, py)) return UiAddressBarPart::Back;
+    if (btnForward.valid() && btnForward.contains(px, py)) return UiAddressBarPart::Forward;
+    if (btnUp.valid() && btnUp.contains(px, py)) return UiAddressBarPart::Up;
+    if (btnRefresh.valid() && btnRefresh.contains(px, py)) return UiAddressBarPart::Refresh;
+    return UiAddressBarPart::None;
+}
+
+bool UiAddressBar::isNavButtonEnabled(const UiAddressBarPart part) const {
+    switch (part) {
+        case UiAddressBarPart::Back: return canGoBack;
+        case UiAddressBarPart::Forward: return canGoForward;
+        case UiAddressBarPart::Up: return canGoUp;
+        case UiAddressBarPart::Refresh: return true;
+        default: return false;
+    }
+}
+
+platform::CursorShape UiAddressBar::cursorShape() const {
+    return (hoveredButton != UiAddressBarPart::None && isNavButtonEnabled(hoveredButton))
+            ? platform::CursorShape::Hand
+            : platform::CursorShape::Arrow;
+}
+
+bool UiAddressBar::onMouseMove(const float x, const float y) {
+    const UiAddressBarPart part = hitTestNavButton(x, y);
+    if (part != hoveredButton) {
+        hoveredButton = part;
+        markDirty();
+    }
+    return part != UiAddressBarPart::None;
+}
+
+bool UiAddressBar::onMouseDown(const float x, const float y, const int button, const int) {
+    if (button != 0) return false;
+    const UiAddressBarPart part = hitTestNavButton(x, y);
+    if (part == UiAddressBarPart::None || !isNavButtonEnabled(part)) return false;
+    pressedButton_ = part;
+    markDirty();
+    return true;
+}
+
+bool UiAddressBar::onMouseUp(const float x, const float y, const int button, const int) {
+    if (button != 0 || pressedButton_ == UiAddressBarPart::None) return false;
+    const UiAddressBarPart armed = pressedButton_;
+    pressedButton_ = UiAddressBarPart::None;
+    markDirty();
+    if (hitTestNavButton(x, y) == armed && isNavButtonEnabled(armed) && onNavButtonClicked) {
+        onNavButtonClicked(armed);
+    }
+    return true;
+}
+
+void UiAddressBar::onMouseLeave() {
+    if (hoveredButton != UiAddressBarPart::None || pressedButton_ != UiAddressBarPart::None) {
+        hoveredButton = UiAddressBarPart::None;
+        pressedButton_ = UiAddressBarPart::None;
+        markDirty();
+    }
+}
+
 UiAddressBarHit UiAddressBar::hitTestPart(const float px, const float py) const {
     if (!visible() || !bounds().valid() || !bounds().contains(px, py)) return {};
     if (btnBack.valid() && btnBack.contains(px, py)) return {UiAddressBarPart::Back, -1};

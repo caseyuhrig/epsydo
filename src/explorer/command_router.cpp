@@ -164,7 +164,7 @@ void CommandRouter::enqueue(WindowCommand cmd) {
 
 std::vector<UiToolbarButtonSpec> CommandRouter::buildToolbarSpecs() const {
     std::vector<UiToolbarButtonSpec> specs;
-    auto addBtn = [&](const ExplorerActionId act, const std::string& label, const UiIcon icon,
+    auto addBtn = [&](const ExplorerToolbarAction act, const std::string& label, const UiIcon icon,
                       const bool active, const bool enabled, const bool hasChevron = false,
                       const bool alignRight = false) {
         specs.push_back({static_cast<int>(act), label, icon, active, enabled, hasChevron, alignRight, false});
@@ -178,24 +178,24 @@ std::vector<UiToolbarButtonSpec> CommandRouter::buildToolbarSpecs() const {
     const size_t selectedCount = win_.thumbSelection.size();
     const ExplorerDropdownKind openDrop = win_.modals.openDropdown();
 
-    addBtn(ExplorerActionId::CmdNewFolder, "New", UiIcon::Add, false, true);
+    addBtn(ExplorerToolbarAction::NewFolder, "New", UiIcon::Add, false, true);
     addSep();
-    addBtn(ExplorerActionId::CmdRename, "Rename", UiIcon::Rename, false, selectedCount == 1);
-    addBtn(ExplorerActionId::CmdDelete, "Delete", UiIcon::Delete, false, selectedCount > 0);
+    addBtn(ExplorerToolbarAction::Rename, "Rename", UiIcon::Rename, false, selectedCount == 1);
+    addBtn(ExplorerToolbarAction::Delete, "Delete", UiIcon::Delete, false, selectedCount > 0);
     addSep();
-    addBtn(ExplorerActionId::CmdSortMenu, "Sort", UiIcon::Sort,
+    addBtn(ExplorerToolbarAction::SortMenu, "Sort", UiIcon::Sort,
             openDrop == ExplorerDropdownKind::Sort, true, true);
-    addBtn(ExplorerActionId::CmdViewMenu, "View", win_.thumbGalleryMode ? UiIcon::ViewGallery : UiIcon::ViewGrid,
+    addBtn(ExplorerToolbarAction::ViewMenu, "View", win_.thumbGalleryMode ? UiIcon::ViewGallery : UiIcon::ViewGrid,
             openDrop == ExplorerDropdownKind::View, true, true);
-    addBtn(ExplorerActionId::CmdFilterMenu, "Filter", UiIcon::Filter,
+    addBtn(ExplorerToolbarAction::FilterMenu, "Filter", UiIcon::Filter,
             openDrop == ExplorerDropdownKind::Filter ||
             win_.filters.filterType != ExplorerFilterType::All ||
             win_.filters.filterOrient != ExplorerOrientationFilter::Any ||
             win_.filters.filterColor != 0,
             true, true);
-    addBtn(ExplorerActionId::CmdToolsMenu, "Tools", UiIcon::Tools,
+    addBtn(ExplorerToolbarAction::ToolsMenu, "Tools", UiIcon::Tools,
             openDrop == ExplorerDropdownKind::Tools || win_.filters.similarReviewActive, true, true);
-    addBtn(ExplorerActionId::CmdToggleChrome, "Minimal (N)", UiIcon::None, false, true, false, true);
+    addBtn(ExplorerToolbarAction::ToggleChrome, "Minimal (N)", UiIcon::None, false, true, false, true);
     return specs;
 }
 
@@ -388,49 +388,9 @@ void CommandRouter::handleExplorerDropdownAction(const ExplorerMenuAction act) {
     }
 }
 
-void CommandRouter::handleExplorerAction(const ExplorerHitResult& hit, const bool middleClick) {
-    switch (hit.action) {
-        case ExplorerActionId::CaptionMinimize:
-            win_.windowHost.minimizeWindow();
-            break;
-        case ExplorerActionId::CaptionMaximize:
-            win_.nav.toggleMaximize();
-            break;
-        case ExplorerActionId::CaptionClose:
-            win_.closeRequested = true;
-            break;
-        case ExplorerActionId::TabSelect:
-            if (hit.index >= 0) {
-                if (middleClick) win_.nav.closeTab(static_cast<size_t>(hit.index));
-                else win_.nav.switchTab(static_cast<size_t>(hit.index));
-            }
-            break;
-        case ExplorerActionId::TabClose:
-            if (hit.index >= 0) win_.nav.closeTab(static_cast<size_t>(hit.index));
-            break;
-        case ExplorerActionId::TabNew:
-            win_.nav.openNewTab(platform::userHomeDir());
-            break;
-        case ExplorerActionId::NavBack:
-            win_.nav.navigateBackInTab();
-            break;
-        case ExplorerActionId::NavForward:
-            win_.nav.navigateForwardInTab();
-            break;
-        case ExplorerActionId::NavUp:
-            win_.nav.navigateToParentFolder();
-            break;
-        case ExplorerActionId::NavRefresh:
-            enqueue(WindowCommandKind::RefreshFolder);
-            break;
-        case ExplorerActionId::BreadcrumbClick:
-            if (hit.index >= 0 && static_cast<size_t>(hit.index) < win_.breadcrumbs.segmentCount()) {
-                const std::filesystem::path& target = win_.breadcrumbs.targetPath(static_cast<size_t>(hit.index));
-                if (middleClick) win_.nav.openNewTab(target);
-                else win_.nav.navigateDirectory(target, std::nullopt, true);
-            }
-            break;
-        case ExplorerActionId::CmdNewFolder: {
+void CommandRouter::handleToolbarAction(const ExplorerToolbarAction act) {
+    switch (act) {
+        case ExplorerToolbarAction::NewFolder: {
             const std::filesystem::path dir = win_.activeFolderPath();
             if (!dir.empty()) {
                 if (const auto created = platform::createNewSubfolder(dir)) {
@@ -453,98 +413,92 @@ void CommandRouter::handleExplorerAction(const ExplorerHitResult& hit, const boo
             }
             break;
         }
-        case ExplorerActionId::CmdRename:
+        case ExplorerToolbarAction::Rename:
             enqueue(WindowCommandKind::Rename);
             break;
-        case ExplorerActionId::CmdDelete:
+        case ExplorerToolbarAction::Delete:
             win_.modals.closeDropdown();
             enqueue(WindowCommandKind::Delete);
             break;
-        case ExplorerActionId::CmdSortMenu:
+        case ExplorerToolbarAction::SortMenu:
             win_.modals.setOpenDropdown(win_.modals.openDropdown() == ExplorerDropdownKind::Sort
                     ? ExplorerDropdownKind::None : ExplorerDropdownKind::Sort);
             break;
-        case ExplorerActionId::CmdViewMenu:
+        case ExplorerToolbarAction::ViewMenu:
             win_.modals.setOpenDropdown(win_.modals.openDropdown() == ExplorerDropdownKind::View
                     ? ExplorerDropdownKind::None : ExplorerDropdownKind::View);
             break;
-        case ExplorerActionId::CmdFilterMenu:
+        case ExplorerToolbarAction::FilterMenu:
             win_.modals.setOpenDropdown(win_.modals.openDropdown() == ExplorerDropdownKind::Filter
                     ? ExplorerDropdownKind::None : ExplorerDropdownKind::Filter);
             break;
-        case ExplorerActionId::CmdToolsMenu:
+        case ExplorerToolbarAction::ToolsMenu:
             win_.modals.setOpenDropdown(win_.modals.openDropdown() == ExplorerDropdownKind::Tools
                     ? ExplorerDropdownKind::None : ExplorerDropdownKind::Tools);
             break;
-        case ExplorerActionId::CmdThumbSmaller:
-            enqueue(WindowCommand::withDelta(WindowCommandKind::AdjustThumbSize, -24));
-            break;
-        case ExplorerActionId::CmdThumbLarger:
-            enqueue(WindowCommand::withDelta(WindowCommandKind::AdjustThumbSize, 24));
-            break;
-        case ExplorerActionId::CmdToggleChrome:
+        case ExplorerToolbarAction::ToggleChrome:
             enqueue(WindowCommandKind::ToggleExplorerChrome);
             break;
-        case ExplorerActionId::NavTreeToggleExpand:
-        case ExplorerActionId::NavTreeActivate: {
-            NavTreeItem* item = win_.nav.findNavTreeItem(win_.navRoots, hit.nodeId);
-            if (item == nullptr) break;
-            if (item->node.isPinned && !item->node.fsPath.empty()) {
-                const std::filesystem::path cleanDir = resolveFullPath(stripTrailingSeparators(item->node.fsPath));
-                std::error_code statusEc;
-                const std::filesystem::file_status st = std::filesystem::status(cleanDir, statusEc);
-                if (statusEc == std::errc::permission_denied) {
-                    app_log::logWarn("Cannot access pinned folder \"" + item->node.label + "\": " +
-                            utf8FromPath(cleanDir) + " (" + statusEc.message() + ")");
-                    win_.modals.showToast("Folder Unavailable",
-                            "Access denied for \"" + item->node.label + "\".",
-                            ModalTone::Danger, 3000);
-                    break;
-                }
-                const bool targetExists = !statusEc && std::filesystem::exists(st);
-                if (!targetExists) {
-                    win_.modals.promptRemoveMissingPinnedNavLink(item->node);
-                    break;
-                }
-            }
-            const bool wantToggle = (hit.action == ExplorerActionId::NavTreeToggleExpand) ||
-                    (item->node.isVirtualLink && item->node.hasChildren);
-            if (wantToggle) {
-                if (!item->childrenLoaded) {
-                    std::vector<platform::NavNode> kids = platform::loadChildNavNodes(item->node);
-                    item->childrenLoaded = true;
-                    item->children.clear();
-                    item->children.reserve(kids.size());
-                    for (platform::NavNode& k : kids) {
-                        NavTreeItem child;
-                        child.node = std::move(k);
-                        child.depth = item->depth + 1;
-                        win_.getOrLoadNavIconLayer(child.node);
-                        item->children.push_back(std::move(child));
-                    }
-                    if (item->children.empty()) {
-                        item->node.hasChildren = false;
-                        win_.navRowsCacheDirty = true;
-                    }
-                }
-                if (!item->children.empty()) {
-                    item->expanded = !item->expanded;
-                    win_.navRowsCacheDirty = true;
-                } else if (item->node.isVirtualLink) {
-                    platform::activateVirtualNavNode(item->node);
-                }
-                win_.uiDirty = true;
-                win_.needsRender = true;
-            } else if (!item->node.fsPath.empty()) {
-                if (middleClick) win_.nav.openNewTab(item->node.fsPath);
-                else win_.nav.navigateDirectory(item->node.fsPath, std::nullopt, true);
-            } else if (item->node.isVirtualLink) {
-                platform::activateVirtualNavNode(item->node);
-            }
-            break;
-        }
+        case ExplorerToolbarAction::None:
         default:
             break;
+    }
+}
+
+void CommandRouter::handleNavTreeAction(const uint64_t nodeId, const bool toggleOnly, const bool middleClick) {
+    NavTreeItem* item = win_.nav.findNavTreeItem(win_.navRoots, nodeId);
+    if (item == nullptr) return;
+    if (item->node.isPinned && !item->node.fsPath.empty()) {
+        const std::filesystem::path cleanDir = resolveFullPath(stripTrailingSeparators(item->node.fsPath));
+        std::error_code statusEc;
+        const std::filesystem::file_status st = std::filesystem::status(cleanDir, statusEc);
+        if (statusEc == std::errc::permission_denied) {
+            app_log::logWarn("Cannot access pinned folder \"" + item->node.label + "\": " +
+                    utf8FromPath(cleanDir) + " (" + statusEc.message() + ")");
+            win_.modals.showToast("Folder Unavailable",
+                    "Access denied for \"" + item->node.label + "\".",
+                    ModalTone::Danger, 3000);
+            return;
+        }
+        const bool targetExists = !statusEc && std::filesystem::exists(st);
+        if (!targetExists) {
+            win_.modals.promptRemoveMissingPinnedNavLink(item->node);
+            return;
+        }
+    }
+    const bool wantToggle = toggleOnly ||
+            (item->node.isVirtualLink && item->node.hasChildren);
+    if (wantToggle) {
+        if (!item->childrenLoaded) {
+            std::vector<platform::NavNode> kids = platform::loadChildNavNodes(item->node);
+            item->childrenLoaded = true;
+            item->children.clear();
+            item->children.reserve(kids.size());
+            for (platform::NavNode& k : kids) {
+                NavTreeItem child;
+                child.node = std::move(k);
+                child.depth = item->depth + 1;
+                win_.getOrLoadNavIconLayer(child.node);
+                item->children.push_back(std::move(child));
+            }
+            if (item->children.empty()) {
+                item->node.hasChildren = false;
+                win_.navRowsCacheDirty = true;
+            }
+        }
+        if (!item->children.empty()) {
+            item->expanded = !item->expanded;
+            win_.navRowsCacheDirty = true;
+        } else if (item->node.isVirtualLink) {
+            platform::activateVirtualNavNode(item->node);
+        }
+        win_.uiDirty = true;
+        win_.needsRender = true;
+    } else if (!item->node.fsPath.empty()) {
+        if (middleClick) win_.nav.openNewTab(item->node.fsPath);
+        else win_.nav.navigateDirectory(item->node.fsPath, std::nullopt, true);
+    } else if (item->node.isVirtualLink) {
+        platform::activateVirtualNavNode(item->node);
     }
 }
 
@@ -766,10 +720,13 @@ void CommandRouter::showContextMenu(const int screenX, const int screenY) {
     std::filesystem::path folderTarget;
 
     if (win_.thumbnailMode) {
-        const ExplorerHitResult uiHit = win_.hitTestUi(static_cast<float>(clientX), static_cast<float>(clientY));
-        if (uiHit.action == ExplorerActionId::NavTreeActivate ||
-            uiHit.action == ExplorerActionId::NavTreeToggleExpand) {
-            if (const NavTreeItem* navItem = win_.nav.findNavTreeItem(win_.navRoots, uiHit.nodeId);
+        const float cx = static_cast<float>(clientX);
+        const float cy = static_cast<float>(clientY);
+        const UiTreeHit treeHit = win_.explorerChromeVisible ? win_.controls.navTree->hitTestPart(cx, cy) : UiTreeHit{};
+        const int crumbIdx = win_.explorerChromeVisible ? win_.controls.addressBar->breadcrumbBar->hitTestSegment(cx, cy) : -1;
+        if (treeHit.kind == UiTreeHit::Kind::Activate ||
+            treeHit.kind == UiTreeHit::Kind::ToggleExpand) {
+            if (const NavTreeItem* navItem = win_.nav.findNavTreeItem(win_.navRoots, treeHit.nodeId);
                 navItem != nullptr && !navItem->node.fsPath.empty()) {
                 std::error_code dirEc;
                 if (std::filesystem::is_directory(navItem->node.fsPath, dirEc) && !dirEc) {
@@ -780,11 +737,9 @@ void CommandRouter::showContextMenu(const int screenX, const int screenY) {
                 }
             }
             if (req.selectedPaths.empty()) return;
-        } else if (uiHit.action == ExplorerActionId::BreadcrumbClick &&
-                   uiHit.index >= 0 &&
-                   static_cast<size_t>(uiHit.index) < win_.breadcrumbs.segmentCount()) {
+        } else if (crumbIdx >= 0 && static_cast<size_t>(crumbIdx) < win_.breadcrumbs.segmentCount()) {
             const std::filesystem::path& crumbPath =
-                    win_.breadcrumbs.targetPath(static_cast<size_t>(uiHit.index));
+                    win_.breadcrumbs.targetPath(static_cast<size_t>(crumbIdx));
             std::error_code dirEc;
             if (!crumbPath.empty() && std::filesystem::is_directory(crumbPath, dirEc) && !dirEc) {
                 req.selectedPaths.push_back(crumbPath);
@@ -831,7 +786,7 @@ void CommandRouter::showContextMenu(const int screenX, const int screenY) {
     const std::filesystem::path singleFile =
             (req.selectedPaths.size() == 1 && !req.singleIsFolder) ? req.selectedPaths[0] : std::filesystem::path{};
 
-    req.infoOpen = win_.windowHost.isMetadataWindowOpen();
+    req.infoOpen = win_.isMetadataWindowOpen();
     req.isFavorite = !singleFile.empty() && win_.favorites.contains(singleFile);
     req.hasFolderFavorites = win_.favorites.hasInFolder();
     req.favoritesFilterActive = win_.filters.favoritesOnly;
