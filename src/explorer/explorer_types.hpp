@@ -7,7 +7,7 @@
 #include "platform/platform.hpp"
 #include "ui/container_layouts.hpp"
 #include "ui/ui_address_bar.hpp"
-#include "ui/ui_dropdown_menu.hpp"
+#include "ui/ui_menu.hpp"
 #include "ui/ui_scrollbar.hpp"
 #include "ui/ui_split_pane.hpp"
 #include "ui/ui_status_bar.hpp"
@@ -126,23 +126,6 @@ struct WindowCommand {
         c.pathArg = std::move(p);
         return c;
     }
-};
-
-struct ExplorerTabView {
-    std::string title;
-    std::filesystem::path directory;
-    int iconLayer = -1;
-    bool active = false;
-};
-
-class ExplorerTabModel final : public IUiTabModel {
-public:
-    std::vector<ExplorerTabView> items;
-
-    size_t tabCount() const override { return items.size(); }
-    const std::string& tabTitle(const size_t index) const override { return items[index].title; }
-    int tabIconLayer(const size_t index) const override { return items[index].iconLayer; }
-    bool tabActive(const size_t index) const override { return items[index].active; }
 };
 
 using ExplorerNavRow = UiTreeRow;

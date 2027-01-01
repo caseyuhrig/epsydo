@@ -229,7 +229,6 @@ add_executable(epsydo
     src/ui/ui_breadcrumb_bar.cpp
     src/ui/ui_button.cpp
     src/ui/ui_control.cpp
-    src/ui/ui_dropdown_menu.cpp
     src/ui/ui_font.cpp
     src/ui/ui_icons.cpp
     src/ui/ui_input_router.cpp

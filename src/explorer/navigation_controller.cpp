@@ -167,7 +167,8 @@ void NavigationController::prepareExplorerStateAndRegions(const int fbWidth, con
 
     // Only rebuild tab views if count, active index, or any tab directory/icon changed.
     auto& tabViews = win_.tabModel.items;
-    bool tabsNeedRebuild = tabViews.size() != win_.explorerTabs.size();
+    bool tabsNeedRebuild = (tabViews.size() != win_.explorerTabs.size()) ||
+                           (cachedTabDirs_.size() != win_.explorerTabs.size());
     if (!tabsNeedRebuild) {
         for (size_t i = 0; i < win_.explorerTabs.size(); i++) {
             const int tabIconLayer = (win_.runtime != nullptr)
@@ -175,7 +176,7 @@ void NavigationController::prepareExplorerStateAndRegions(const int fbWidth, con
                     : -1;
             if (tabViews[i].active != (i == win_.activeTabIndex) ||
                 tabViews[i].iconLayer != tabIconLayer ||
-                tabViews[i].directory != win_.explorerTabs[i].directory) {
+                cachedTabDirs_[i] != win_.explorerTabs[i].directory) {
                 tabsNeedRebuild = true;
                 break;
             }
@@ -184,15 +185,17 @@ void NavigationController::prepareExplorerStateAndRegions(const int fbWidth, con
     if (tabsNeedRebuild) {
         tabViews.clear();
         tabViews.reserve(win_.explorerTabs.size());
+        cachedTabDirs_.clear();
+        cachedTabDirs_.reserve(win_.explorerTabs.size());
         for (size_t i = 0; i < win_.explorerTabs.size(); i++) {
-            ExplorerTabView tv;
+            UiTabItem tv;
             tv.title = folderDisplayName(win_.explorerTabs[i].directory);
-            tv.directory = win_.explorerTabs[i].directory;
             tv.active = (i == win_.activeTabIndex);
             tv.iconLayer = (win_.runtime != nullptr)
                     ? win_.runtime->navStore.getOrLoadFolderIconLayer(win_.runtime->gfx, win_.explorerTabs[i].directory)
                     : -1;
             tabViews.push_back(std::move(tv));
+            cachedTabDirs_.push_back(win_.explorerTabs[i].directory);
         }
     }
 

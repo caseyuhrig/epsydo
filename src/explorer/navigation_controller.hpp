@@ -70,4 +70,5 @@ public:
 
 private:
     ExplorerWindow& win_;
+    std::vector<std::filesystem::path> cachedTabDirs_;
 };

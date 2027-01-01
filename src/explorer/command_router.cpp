@@ -199,21 +199,24 @@ std::vector<UiToolbarButtonSpec> CommandRouter::buildToolbarSpecs() const {
     return specs;
 }
 
-std::vector<UiDropdownItem> CommandRouter::buildDropdownItems() const {
-    std::vector<UiDropdownItem> items;
+UiMenuModel CommandRouter::buildDropdownModel() const {
+    UiMenuModel model;
+    model.flipUpwardOnOverflow = false;
     auto pushItem = [&](const ExplorerMenuAction act, const std::string& label,
                         const std::string& shortcut, const bool checked,
                         const bool radio, const bool enabled = true) {
-        items.push_back({static_cast<int>(act), label, shortcut, {}, false, false, checked, radio, enabled});
+        model.items.push_back(UiMenuItem::action(
+                static_cast<int>(act), label, shortcut, UiIcon::None, false, enabled, checked, radio));
     };
     auto pushSep = [&]() {
-        items.push_back({static_cast<int>(ExplorerMenuAction::None), {}, {}, {}, true, false, false, false, false});
+        model.items.push_back(UiMenuItem::separator());
     };
     auto pushColorRow = [&]() {
-        items.push_back({static_cast<int>(ExplorerMenuAction::None), "Dominant color", {}, {}, false, true, false, false, true});
+        model.items.push_back(UiMenuItem::colorSwatchRow("Dominant color", win_.filters.filterColor, 10));
     };
 
     const ExplorerDropdownKind openDrop = win_.modals.openDropdown();
+    model.minWidthDip = (openDrop == ExplorerDropdownKind::Filter) ? 256.0f : 196.0f;
     if (openDrop == ExplorerDropdownKind::Sort) {
         const bool byName = (win_.folderIndex.sortOrder() == FolderSortOrder::Name);
         const bool asc = win_.folderIndex.sortAscending();
@@ -266,7 +269,7 @@ std::vector<UiDropdownItem> CommandRouter::buildDropdownItems() const {
         pushSep();
         pushItem(ExplorerMenuAction::ToolMoveFavorites, "Move favorites...", "M", false, false, hasFolderFavorites);
     }
-    return items;
+    return model;
 }
 
 void CommandRouter::handleExplorerDropdownAction(const ExplorerMenuAction act) {

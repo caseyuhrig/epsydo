@@ -157,7 +157,7 @@ struct ExplorerWindow : public UiWindow {
     size_t activeTabIndex = 0;
     std::vector<NavTreeItem> navRoots;
     ExplorerControls controls;
-    ExplorerTabModel tabModel;
+    UiTabListModel tabModel;
     UiFilePathBreadcrumbModel breadcrumbs;
     std::vector<ExplorerNavRow> navRows;
     int hoveredThumbIdx = -1;

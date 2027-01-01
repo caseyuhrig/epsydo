@@ -19,7 +19,7 @@ public:
     void processPending();
     bool handleSharedViewKey(int key, int action, int mods);
     std::vector<UiToolbarButtonSpec> buildToolbarSpecs() const;
-    std::vector<UiDropdownItem> buildDropdownItems() const;
+    UiMenuModel buildDropdownModel() const;
     void handleExplorerDropdownAction(ExplorerMenuAction act);
     void handleToolbarAction(ExplorerToolbarAction act);
     void handleNavTreeAction(uint64_t nodeId, bool toggleOnly, bool middleClick);

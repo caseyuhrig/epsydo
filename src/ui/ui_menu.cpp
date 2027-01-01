@@ -19,6 +19,19 @@ void VulkanUiMenuRenderer::drawPanel(
     const ThemeColor itemHoverBg = theme.darkMode ? ThemeColor{255, 255, 255, 20} : ThemeColor{0, 0, 0, 12};
     const ThemeColor sepColor = theme.darkMode ? ThemeColor{255, 255, 255, 22} : ThemeColor{0, 0, 0, 18};
 
+    static constexpr ThemeColor kSwatchColors[10] = {
+        {0, 0, 0, 0},          // 0: Any (hollow ring)
+        {234, 67, 67, 255},    // 1: Red
+        {244, 146, 48, 255},   // 2: Orange
+        {242, 206, 56, 255},   // 3: Yellow
+        {64, 196, 92, 255},    // 4: Green
+        {48, 196, 214, 255},   // 5: Cyan
+        {66, 135, 245, 255},   // 6: Blue
+        {174, 106, 238, 255},  // 7: Purple
+        {38, 40, 46, 255},     // 8: Dark
+        {236, 238, 242, 255},  // 9: Light
+    };
+
     // Multi-layer Fluent elevation shadow.
     mb_.softShadow(panel.rect, dip(2.0f, s), dip(6.0f, s), menuRad, dip(22.0f, s), {0, 0, 0, 130});
     mb_.softShadow(panel.rect, dip(0.5f, s), dip(2.0f, s), menuRad, dip(7.0f, s), {0, 0, 0, 88});
@@ -43,6 +56,38 @@ void VulkanUiMenuRenderer::drawPanel(
             continue;
         }
 
+        if (it.isColorSwatchRow) {
+            mb_.text(font_, it.label, UiFontSize::Small,
+                    ir.x0 + dip(10.0f, s), ir.y0 + dip(4.0f, s), dip(16.0f, s), false,
+                    theme.textSecondary, &clip);
+            for (size_t c = 0; c < panel.colorSwatchRects.size() && c < 10; c++) {
+                const UiRect& sr = panel.colorSwatchRects[c];
+                if (!sr.valid() || sr.y0 >= panel.rect.y1 || sr.y1 <= panel.rect.y0 ||
+                    sr.x0 >= panel.rect.x1 || sr.x1 <= panel.rect.x0) {
+                    continue;
+                }
+                const float rad = sr.width() * 0.5f;
+                const bool isSel = (it.selectedColorIndex == static_cast<int>(c));
+                const bool isHov = (panel.hoveredColorSwatch == static_cast<int>(c));
+                if (c == 0) {
+                    mb_.rectClipped(sr, isSel ? theme.accent : theme.iconMuted, panel.rect,
+                            rad, std::max(1.3f, dip(1.5f, s)));
+                    const float pad = dip(4.2f, s);
+                    if (sr.y0 + pad >= panel.rect.y0 && sr.y1 - pad <= panel.rect.y1) {
+                        mb_.line(sr.x0 + pad, sr.y1 - pad, sr.x1 - pad, sr.y0 + pad,
+                                std::max(1.2f, dip(1.3f, s)), isSel ? theme.accent : theme.iconMuted);
+                    }
+                } else {
+                    mb_.rectClipped(sr, kSwatchColors[c], panel.rect, rad);
+                    const ThemeColor rim = isSel ? ThemeColor{255, 255, 255, 255}
+                            : (isHov ? ThemeColor{215, 218, 224, 220} : ThemeColor{255, 255, 255, 45});
+                    mb_.rectClipped(sr, rim, panel.rect, rad,
+                            isSel ? std::max(1.8f, dip(2.0f, s)) : 1.0f);
+                }
+            }
+            continue;
+        }
+
         const bool isHovered = it.enabled &&
                 (static_cast<int>(i) == panel.hoveredIndex || static_cast<int>(i) == panel.openSubmenuIndex);
         if (isHovered) {
@@ -62,9 +107,9 @@ void VulkanUiMenuRenderer::drawPanel(
             } else {
                 drawUiIcon(mb_, font_, UiIcon::Check, dip(11.5f, s), markCx, cy, theme.accent, s, &clip);
             }
-        } else if (it.iconGlyph != 0 && font_.hasIconFont()) {
+        } else if (it.icon != UiIcon::None) {
             const ThemeColor iconCol = it.enabled ? theme.iconDefault : theme.textDisabled;
-            mb_.iconGlyph(font_, it.iconGlyph, dip(13.0f, s), markCx, cy, iconCol, &clip);
+            drawUiIcon(mb_, font_, it.icon, dip(13.0f, s), markCx, cy, iconCol, s, &clip);
         }
 
         const float textX = ir.x0 + dip(panel.hasLeftColumn ? 30.0f : 11.0f, s);
@@ -142,22 +187,28 @@ void UiMenu::layoutPanelAt(
     const float padOuter = dip(5.0f, s);
     const float itemH = std::max(dip(29.0f, s), font.textHeight(UiFontSize::Regular) + dip(14.0f, s));
     const float sepH = dip(9.0f, s);
+    const float colorRowH = dip(52.0f, s);
     const float footerH = footerTag.empty()
             ? 0.0f
             : std::max(dip(22.0f, s), font.textHeight(UiFontSize::Small) + dip(10.0f, s));
     const bool hasLeftColumn = std::any_of(items.begin(), items.end(), [](const UiMenuItem& it) {
-        return !it.isSeparator && (it.checked || it.radio || it.iconGlyph != 0);
+        return !it.isSeparator && !it.isColorSwatchRow &&
+               (it.checked || it.radio || it.icon != UiIcon::None);
     });
     const float leftPad = dip(hasLeftColumn ? 30.0f : 11.0f, s);
     const float rightPad = dip(12.0f, s);
     const float shortcutGap = dip(20.0f, s);
     const float submenuRightW = dip(26.0f, s);
 
-    float menuW = 0.0f;
+    float menuW = (level == 0 && model_.minWidthDip > 0.0f) ? dip(model_.minWidthDip, s) : 0.0f;
     float totalH = padOuter * 2.0f + footerH;
     for (const UiMenuItem& it : items) {
         if (it.isSeparator) {
             totalH += sepH;
+            continue;
+        }
+        if (it.isColorSwatchRow) {
+            totalH += colorRowH;
             continue;
         }
         totalH += itemH;
@@ -197,14 +248,19 @@ void UiMenu::layoutPanelAt(
         y = parentItemRect->y0 - padOuter;
     } else {
         if (x + menuW > static_cast<float>(fbWidth) - margin) {
-            x = std::max(margin, x - menuW);
+            x = model_.flipUpwardOnOverflow
+                    ? std::max(margin, x - menuW)
+                    : std::max(margin, static_cast<float>(fbWidth) - margin - menuW);
         }
         if (y + totalH > static_cast<float>(fbHeight) - margin) {
-            // Flip upward from cursor when near the bottom edge so the menu stays completely on screen.
-            const float flippedY = y - totalH;
-            y = (flippedY >= margin)
-                    ? flippedY
-                    : std::max(margin, static_cast<float>(fbHeight) - totalH - margin);
+            if (model_.flipUpwardOnOverflow) {
+                const float flippedY = y - totalH;
+                y = (flippedY >= margin)
+                        ? flippedY
+                        : std::max(margin, static_cast<float>(fbHeight) - totalH - margin);
+            } else {
+                totalH = std::max(dip(48.0f, s), static_cast<float>(fbHeight) - margin - y);
+            }
         }
     }
 
@@ -218,11 +274,27 @@ void UiMenu::layoutPanelAt(
     panel.rect = {x, y, x + menuW, y + totalH};
     panel.hasLeftColumn = hasLeftColumn;
     panel.itemRects.resize(items.size());
+    panel.colorSwatchRects.clear();
 
     float curY = y + padOuter;
     for (size_t i = 0; i < items.size(); i++) {
-        const float h = items[i].isSeparator ? sepH : itemH;
-        panel.itemRects[i] = {x + padOuter, curY, x + menuW - padOuter, curY + h};
+        const UiMenuItem& it = items[i];
+        const float h = it.isSeparator ? sepH : (it.isColorSwatchRow ? colorRowH : itemH);
+        const UiRect ir{x + padOuter, curY, x + menuW - padOuter, curY + h};
+        panel.itemRects[i] = ir;
+        if (it.isColorSwatchRow && it.colorSwatchCount > 1) {
+            const float swSz = dip(18.0f, s);
+            const float innerX0 = ir.x0 + dip(10.0f, s);
+            const float innerW = std::max(swSz * static_cast<float>(it.colorSwatchCount),
+                    ir.width() - dip(20.0f, s));
+            const float step = (innerW - swSz) / static_cast<float>(it.colorSwatchCount - 1);
+            const float sy0 = ir.y0 + dip(24.0f, s);
+            panel.colorSwatchRects.resize(static_cast<size_t>(it.colorSwatchCount));
+            for (int c = 0; c < it.colorSwatchCount; c++) {
+                const float sx = std::round(innerX0 + static_cast<float>(c) * step);
+                panel.colorSwatchRects[static_cast<size_t>(c)] = {sx, sy0, sx + swSz, sy0 + swSz};
+            }
+        }
         curY += h;
     }
     if (!footerTag.empty()) {
@@ -308,6 +380,14 @@ bool UiMenu::hitTestAnyPanel(const float x, const float y) const {
     return false;
 }
 
+bool UiMenu::hasInteractiveHover() const {
+    if (!open_) return false;
+    for (const UiMenuPanelLayout& p : panels_) {
+        if (p.hoveredIndex >= 0 || p.hoveredColorSwatch >= 0) return true;
+    }
+    return false;
+}
+
 bool UiMenu::onMouseMove(
         const float x,
         const float y,
@@ -321,14 +401,23 @@ bool UiMenu::onMouseMove(
     // Hit-test topmost panel first so overlapping submenus win cleanly.
     int hitLevel = -1;
     int hitItem = -1;
+    int hitSwatch = -1;
     for (int lvl = static_cast<int>(panels_.size()) - 1; lvl >= 0; lvl--) {
         const UiMenuPanelLayout& p = panels_[static_cast<size_t>(lvl)];
         if (!p.rect.contains(x, y)) continue;
         hitLevel = lvl;
-        for (size_t i = 0; i < p.itemRects.size(); i++) {
-            if (p.itemRects[i].contains(x, y)) {
-                hitItem = static_cast<int>(i);
+        for (size_t c = 0; c < p.colorSwatchRects.size(); c++) {
+            if (p.colorSwatchRects[c].valid() && p.colorSwatchRects[c].contains(x, y)) {
+                hitSwatch = static_cast<int>(c);
                 break;
+            }
+        }
+        if (hitSwatch < 0) {
+            for (size_t i = 0; i < p.itemRects.size(); i++) {
+                if (p.itemRects[i].contains(x, y)) {
+                    hitItem = static_cast<int>(i);
+                    break;
+                }
             }
         }
         break;
@@ -336,9 +425,15 @@ bool UiMenu::onMouseMove(
 
     if (hitLevel < 0) {
         bool changed = false;
-        if (!panels_.empty() && panels_.back().hoveredIndex != -1) {
-            panels_.back().hoveredIndex = -1;
-            changed = true;
+        if (!panels_.empty()) {
+            if (panels_.back().hoveredIndex != -1) {
+                panels_.back().hoveredIndex = -1;
+                changed = true;
+            }
+            if (panels_.back().hoveredColorSwatch != -1) {
+                panels_.back().hoveredColorSwatch = -1;
+                changed = true;
+            }
         }
         return changed;
     }
@@ -348,9 +443,9 @@ bool UiMenu::onMouseMove(
     if (items == nullptr) return false;
 
     int nextHover = -1;
-    if (hitItem >= 0 && static_cast<size_t>(hitItem) < items->size()) {
+    if (hitSwatch < 0 && hitItem >= 0 && static_cast<size_t>(hitItem) < items->size()) {
         const UiMenuItem& it = (*items)[static_cast<size_t>(hitItem)];
-        if (!it.isSeparator && it.enabled) {
+        if (!it.isSeparator && !it.isColorSwatchRow && it.enabled) {
             nextHover = hitItem;
         }
     }
@@ -360,10 +455,18 @@ bool UiMenu::onMouseMove(
         panels_[lvl].hoveredIndex = nextHover;
         changed = true;
     }
+    if (panels_[lvl].hoveredColorSwatch != hitSwatch) {
+        panels_[lvl].hoveredColorSwatch = hitSwatch;
+        changed = true;
+    }
     // Clear deeper panel hovers when moving back to a parent panel.
     for (size_t deeper = lvl + 1; deeper < panels_.size(); deeper++) {
         if (panels_[deeper].hoveredIndex != -1) {
             panels_[deeper].hoveredIndex = -1;
+            changed = true;
+        }
+        if (panels_[deeper].hoveredColorSwatch != -1) {
+            panels_[deeper].hoveredColorSwatch = -1;
             changed = true;
         }
     }
@@ -397,14 +500,23 @@ UiMenu::ClickResult UiMenu::onMouseButton(
 
     int hitLevel = -1;
     int hitItem = -1;
+    int hitSwatch = -1;
     for (int lvl = static_cast<int>(panels_.size()) - 1; lvl >= 0; lvl--) {
         const UiMenuPanelLayout& p = panels_[static_cast<size_t>(lvl)];
         if (!p.rect.contains(x, y)) continue;
         hitLevel = lvl;
-        for (size_t i = 0; i < p.itemRects.size(); i++) {
-            if (p.itemRects[i].contains(x, y)) {
-                hitItem = static_cast<int>(i);
+        for (size_t c = 0; c < p.colorSwatchRects.size(); c++) {
+            if (p.colorSwatchRects[c].valid() && p.colorSwatchRects[c].contains(x, y)) {
+                hitSwatch = static_cast<int>(c);
                 break;
+            }
+        }
+        if (hitSwatch < 0) {
+            for (size_t i = 0; i < p.itemRects.size(); i++) {
+                if (p.itemRects[i].contains(x, y)) {
+                    hitItem = static_cast<int>(i);
+                    break;
+                }
             }
         }
         break;
@@ -428,13 +540,20 @@ UiMenu::ClickResult UiMenu::onMouseButton(
         return res;
     }
 
+    if (hitSwatch >= 0) {
+        res.selectedColorSwatch = hitSwatch;
+        close();
+        res.closed = true;
+        return res;
+    }
+
     const size_t lvl = static_cast<size_t>(hitLevel);
     const auto* items = itemsForLevel(lvl);
     if (items == nullptr || hitItem < 0 || static_cast<size_t>(hitItem) >= items->size()) {
         return res;
     }
     const UiMenuItem& it = (*items)[static_cast<size_t>(hitItem)];
-    if (it.isSeparator || !it.enabled) {
+    if (it.isSeparator || it.isColorSwatchRow || !it.enabled) {
         return res;
     }
     if (it.hasSubmenu()) {
@@ -482,8 +601,9 @@ UiMenu::ClickResult UiMenu::onKey(
         for (int attempt = 0; attempt < n; attempt++) {
             cur = (cur < 0) ? (dir > 0 ? 0 : n - 1) : ((cur + dir + n) % n);
             const UiMenuItem& it = (*items)[static_cast<size_t>(cur)];
-            if (!it.isSeparator && it.enabled) {
+            if (!it.isSeparator && !it.isColorSwatchRow && it.enabled) {
                 panels_[activeLvl].hoveredIndex = cur;
+                panels_[activeLvl].hoveredColorSwatch = -1;
                 return;
             }
         }
@@ -508,7 +628,7 @@ UiMenu::ClickResult UiMenu::onKey(
         const int idx = panels_[activeLvl].hoveredIndex;
         if (idx < 0 || static_cast<size_t>(idx) >= items->size()) return res;
         const UiMenuItem& it = (*items)[static_cast<size_t>(idx)];
-        if (it.isSeparator || !it.enabled) return res;
+        if (it.isSeparator || it.isColorSwatchRow || !it.enabled) return res;
         if (it.hasSubmenu()) {
             panels_[activeLvl].openSubmenuIndex = idx;
             layoutDirty_ = true;
@@ -517,7 +637,7 @@ UiMenu::ClickResult UiMenu::onKey(
                 const auto* childItems = itemsForLevel(activeLvl + 1);
                 if (childItems != nullptr) {
                     for (size_t c = 0; c < childItems->size(); c++) {
-                        if (!(*childItems)[c].isSeparator && (*childItems)[c].enabled) {
+                        if (!(*childItems)[c].isSeparator && !(*childItems)[c].isColorSwatchRow && (*childItems)[c].enabled) {
                             panels_.back().hoveredIndex = static_cast<int>(c);
                             break;
                         }

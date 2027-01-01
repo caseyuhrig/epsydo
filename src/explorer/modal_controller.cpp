@@ -357,20 +357,20 @@ void ModalController::setOpenDropdown(const ExplorerDropdownKind kind) {
     };
 
     DropdownOverlay::Callbacks cb;
-    cb.buildLayout = [this](const int uiW, const int uiH, const float dpi, UiFontAtlas& font) -> UiDropdownLayout {
-        if (!win_.explorerChromeVisible || openDropdown_ == ExplorerDropdownKind::None) return {};
+    cb.buildMenu = [this](const float dpi, UiMenuModel& outModel, float& outAnchorX, float& outAnchorY) -> bool {
+        if (!win_.explorerChromeVisible || openDropdown_ == ExplorerDropdownKind::None) return false;
         ExplorerToolbarAction anchorAct = ExplorerToolbarAction::None;
         if (openDropdown_ == ExplorerDropdownKind::Sort) anchorAct = ExplorerToolbarAction::SortMenu;
         else if (openDropdown_ == ExplorerDropdownKind::View) anchorAct = ExplorerToolbarAction::ViewMenu;
         else if (openDropdown_ == ExplorerDropdownKind::Filter) anchorAct = ExplorerToolbarAction::FilterMenu;
         else if (openDropdown_ == ExplorerDropdownKind::Tools) anchorAct = ExplorerToolbarAction::ToolsMenu;
         const UiRect anchorRect = win_.controls.commandToolbar->buttonRectForAction(static_cast<int>(anchorAct));
-        if (!anchorRect.valid()) return {};
-        const float minW = (openDropdown_ == ExplorerDropdownKind::Filter) ? 256.0f : 196.0f;
-        return computeUiDropdownLayout(
-                anchorRect, uiW, uiH, dpi, font, win_.commands.buildDropdownItems(), minW, 10);
+        if (!anchorRect.valid()) return false;
+        outModel = win_.commands.buildDropdownModel();
+        outAnchorX = anchorRect.x0;
+        outAnchorY = anchorRect.y1 + dip(4.0f, dpi);
+        return !outModel.items.empty();
     };
-    cb.selectedColorIndex = [this]() { return win_.filters.filterColor; };
     cb.onInvokeItem = [this](const int actionId) {
         win_.commands.handleExplorerDropdownAction(static_cast<ExplorerMenuAction>(actionId));
     };

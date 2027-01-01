@@ -1,18 +1,18 @@
 #pragma once
 
-#include "ui/ui_dropdown_menu.hpp"
+#include "ui/ui_menu.hpp"
 #include "ui/ui_overlay.hpp"
 
 #include <functional>
 
 // Non-blocking anchored toolbar dropdown overlay hosted in UiOverlayStack.
-// Handles Escape/scroll/outside-click dismissal, hover tracking, cursor shape,
-// item invocation, color swatch selection, and floating Vulkan rendering.
+// Powered by UiMenu for unified layout, keyboard navigation, color-swatch picking,
+// hover tracking, outside-click dismissal, and floating Vulkan rendering.
 class DropdownOverlay final : public UiOverlay {
 public:
     struct Callbacks {
-        std::function<UiDropdownLayout(int uiW, int uiH, float dpi, UiFontAtlas& font)> buildLayout;
-        std::function<int()> selectedColorIndex;
+        // Populates the dropdown's UiMenuModel and anchor point (client px). Returns false if unavailable.
+        std::function<bool(float dpi, UiMenuModel& outModel, float& outAnchorX, float& outAnchorY)> buildMenu;
         std::function<void(int actionId)> onInvokeItem;
         std::function<void(int colorIndex)> onSelectColor;
         std::function<void()> onDismiss;
@@ -42,15 +42,13 @@ public:
             std::vector<uint32_t>& indices) override;
 
 private:
-    void ensureLayout(IUiWindowHost& host, int uiW, int uiH, float dpi, UiFontAtlas& font);
+    void ensureMenuReady(int uiW, int uiH, float dpi, UiFontAtlas& font);
 
     bool open_ = false;
     bool layoutDirty_ = true;
     int lastW_ = 0;
     int lastH_ = 0;
     float lastDpi_ = 0.0f;
-    UiDropdownLayout layout_;
-    UiDropdownHit hovered_;
-    UiDropdownHit pressed_;
+    UiMenu menu_;
     Callbacks callbacks_;
 };
