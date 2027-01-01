@@ -58,7 +58,7 @@ bool UiTitleBar::onMouseMove(const float x, const float y) {
 }
 
 bool UiTitleBar::onMouseDown(const float x, const float y, const int button, const int) {
-    if (button != 0) return false;
+    if (button != ui_input::kMouseLeft) return false;
     const UiTitleBarPart part = hitTestPart(x, y);
     if (part == UiTitleBarPart::None || part == UiTitleBarPart::DragArea) return false;
     pressedPart_ = part;
@@ -67,7 +67,7 @@ bool UiTitleBar::onMouseDown(const float x, const float y, const int button, con
 }
 
 bool UiTitleBar::onMouseUp(const float x, const float y, const int button, const int) {
-    if (button != 0 || pressedPart_ == UiTitleBarPart::None) return false;
+    if (button != ui_input::kMouseLeft || pressedPart_ == UiTitleBarPart::None) return false;
     const UiTitleBarPart armed = std::exchange(pressedPart_, UiTitleBarPart::None);
     markDirty();
     if (hitTestPart(x, y) == armed) {

@@ -110,18 +110,18 @@ bool UiBreadcrumbBar::onMouseMove(const float x, const float y) {
 }
 
 bool UiBreadcrumbBar::onMouseDown(const float x, const float y, const int button, const int) {
-    if (button != 0 && button != 2) return false;
+    if (button != ui_input::kMouseLeft && button != ui_input::kMouseMiddle) return false;
     const int idx = hitTestSegment(x, y);
     if (idx < 0) return false;
     pressedSegment_ = idx;
-    pressedMiddle_ = (button == 2);
+    pressedMiddle_ = (button == ui_input::kMouseMiddle);
     markDirty();
     return true;
 }
 
 bool UiBreadcrumbBar::onMouseUp(const float x, const float y, const int button, const int) {
-    const bool middle = (button == 2);
-    if ((button != 0 && !middle) || pressedSegment_ < 0 || middle != pressedMiddle_) return false;
+    const bool middle = (button == ui_input::kMouseMiddle);
+    if ((button != ui_input::kMouseLeft && !middle) || pressedSegment_ < 0 || middle != pressedMiddle_) return false;
     const int seg = pressedSegment_;
     pressedSegment_ = -1;
     pressedMiddle_ = false;

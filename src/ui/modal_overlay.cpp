@@ -1,35 +1,12 @@
 #include "ui/modal_overlay.hpp"
 #include "platform/platform.hpp"
 #include "ui/modal_dialog.hpp"
+#include "ui/ui_input_types.hpp"
 
 #include <GLFW/glfw3.h>
 
 #include <string>
 #include <utility>
-
-namespace {
-
-std::string encodeUtf8Codepoint(const unsigned int codepoint) {
-    std::string utf8;
-    if (codepoint < 0x80u) {
-        utf8.push_back(static_cast<char>(codepoint));
-    } else if (codepoint < 0x800u) {
-        utf8.push_back(static_cast<char>(0xC0u | (codepoint >> 6)));
-        utf8.push_back(static_cast<char>(0x80u | (codepoint & 0x3Fu)));
-    } else if (codepoint < 0x10000u) {
-        utf8.push_back(static_cast<char>(0xE0u | (codepoint >> 12)));
-        utf8.push_back(static_cast<char>(0x80u | ((codepoint >> 6) & 0x3Fu)));
-        utf8.push_back(static_cast<char>(0x80u | (codepoint & 0x3Fu)));
-    } else if (codepoint <= 0x10FFFFu) {
-        utf8.push_back(static_cast<char>(0xF0u | (codepoint >> 18)));
-        utf8.push_back(static_cast<char>(0x80u | ((codepoint >> 12) & 0x3Fu)));
-        utf8.push_back(static_cast<char>(0x80u | ((codepoint >> 6) & 0x3Fu)));
-        utf8.push_back(static_cast<char>(0x80u | (codepoint & 0x3Fu)));
-    }
-    return utf8;
-}
-
-}  // namespace
 
 bool ModalOverlay::isVisible(const IUiWindowHost& host) const {
     return host.isModalActive();
@@ -40,8 +17,6 @@ bool ModalOverlay::onKey(
     if (!host.isModalActive()) return false;
     if (action != GLFW_PRESS && action != GLFW_REPEAT) return true;
     ModalDialogState& st = host.modalState();
-    const bool shift = (mods & GLFW_MOD_SHIFT) != 0;
-    const bool ctrl = (mods & GLFW_MOD_CONTROL) != 0 && (mods & (GLFW_MOD_ALT | GLFW_MOD_SUPER)) == 0;
     if (action == GLFW_PRESS) {
         if (key == GLFW_KEY_ESCAPE) {
             if (st.config.isProgress) {
@@ -100,41 +75,12 @@ bool ModalOverlay::onKey(
         }
     }
     if (st.config.hasInput) {
-        GLFWwindow* window = host.uiNativeWindow();
-        if (ctrl && key == GLFW_KEY_A) {
-            st.selectAll();
-        } else if (ctrl && key == GLFW_KEY_C) {
-            if (st.hasSelection()) {
-                platform::copyTextToClipboard(window, st.selectedText());
-            }
-        } else if (ctrl && key == GLFW_KEY_X) {
-            if (st.hasSelection()) {
-                platform::copyTextToClipboard(window, st.selectedText());
-                st.deleteSelection();
-            }
-        } else if (ctrl && key == GLFW_KEY_V) {
-            if (const char* clip = glfwGetClipboardString(window); clip != nullptr && *clip != '\0') {
-                std::string clean;
-                for (const char* p = clip; *p != '\0'; ++p) {
-                    if (*p == '\r' || *p == '\n') break;
-                    clean.push_back(*p);
-                }
-                st.insertUtf8(clean);
-            }
-        } else if (key == GLFW_KEY_BACKSPACE) {
-            st.backspace();
-        } else if (key == GLFW_KEY_DELETE) {
-            st.deleteForward();
-        } else if (key == GLFW_KEY_LEFT) {
-            st.moveLeft(shift);
-        } else if (key == GLFW_KEY_RIGHT) {
-            st.moveRight(shift);
-        } else if (key == GLFW_KEY_HOME) {
-            st.moveHome(shift);
-        } else if (key == GLFW_KEY_END) {
-            st.moveEnd(shift);
+        bool textChanged = false;
+        if (st.input.handleStandardKey(key, mods, host.uiNativeWindow(), textChanged)) {
+            if (textChanged) st.errorText.clear();
+            st.resetBlink();
+            host.markUiDirty();
         }
-        host.markUiDirty();
     }
     return true;
 }

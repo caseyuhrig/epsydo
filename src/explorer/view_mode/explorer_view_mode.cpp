@@ -246,9 +246,7 @@ void ExplorerViewMode::onKey(ExplorerWindow& app, const int key, int, const int 
             return;
         }
         if (key == GLFW_KEY_ESCAPE) {
-            if (app.modals.openDropdown() != ExplorerDropdownKind::None) {
-                app.modals.closeDropdown();
-            } else if (app.thumbSelection.size() > 1) {
+            if (app.thumbSelection.size() > 1) {
                 app.thumbGrid.selectIndex(app.thumbSelected, false);
             } else if (app.filters.hasActiveFilter()) {
                 app.filters.clearAll(true);

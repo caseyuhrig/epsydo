@@ -101,7 +101,7 @@ bool UiScrollbar::onMouseMove(const float x, const float y) {
 }
 
 bool UiScrollbar::onMouseDown(const float x, const float y, const int button, const int) {
-    if (button != 0) return false;
+    if (button != ui_input::kMouseLeft) return false;
     const UiScrollbarPart part = hitTestPart(x, y);
     if (part == UiScrollbarPart::None) return false;
     if (part == UiScrollbarPart::Up || part == UiScrollbarPart::Down) {
@@ -124,7 +124,7 @@ bool UiScrollbar::onMouseDown(const float x, const float y, const int button, co
 }
 
 bool UiScrollbar::onMouseUp(const float, const float, const int button, const int) {
-    if (button == 0 && dragging) {
+    if (button == ui_input::kMouseLeft && dragging) {
         dragging = false;
         releasePointer();
         markDirty();

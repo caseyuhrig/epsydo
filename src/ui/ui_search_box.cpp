@@ -2,36 +2,10 @@
 #include "ui/ui_icons.hpp"
 #include "ui/ui_window_host.hpp"
 
-#include <GLFW/glfw3.h>
-
 #include <algorithm>
 #include <cmath>
 #include <memory>
 #include <utility>
-
-namespace {
-
-std::string encodeUtf8Codepoint(const uint32_t codepoint) {
-    std::string utf8;
-    if (codepoint < 0x80u) {
-        utf8.push_back(static_cast<char>(codepoint));
-    } else if (codepoint < 0x800u) {
-        utf8.push_back(static_cast<char>(0xC0u | (codepoint >> 6)));
-        utf8.push_back(static_cast<char>(0x80u | (codepoint & 0x3Fu)));
-    } else if (codepoint < 0x10000u) {
-        utf8.push_back(static_cast<char>(0xE0u | (codepoint >> 12)));
-        utf8.push_back(static_cast<char>(0x80u | ((codepoint >> 6) & 0x3Fu)));
-        utf8.push_back(static_cast<char>(0x80u | (codepoint & 0x3Fu)));
-    } else if (codepoint <= 0x10FFFFu) {
-        utf8.push_back(static_cast<char>(0xF0u | (codepoint >> 18)));
-        utf8.push_back(static_cast<char>(0x80u | ((codepoint >> 12) & 0x3Fu)));
-        utf8.push_back(static_cast<char>(0x80u | ((codepoint >> 6) & 0x3Fu)));
-        utf8.push_back(static_cast<char>(0x80u | (codepoint & 0x3Fu)));
-    }
-    return utf8;
-}
-
-}  // namespace
 
 void SearchBoxLayout::computeExplicit(const LayoutContext& ctx) {
     box_.clearRect = {};
@@ -167,7 +141,7 @@ bool UiSearchBox::onMouseMove(const float x, const float y) {
 }
 
 bool UiSearchBox::onMouseDown(const float x, const float y, const int button, const int mods) {
-    if (button != GLFW_MOUSE_BUTTON_LEFT) return false;
+    if (button != ui_input::kMouseLeft) return false;
     const UiSearchBoxPart part = hitTestPart(x, y);
     if (part == UiSearchBoxPart::Clear) {
         clear(/*notify=*/true);
@@ -177,7 +151,7 @@ bool UiSearchBox::onMouseDown(const float x, const float y, const int button, co
         const bool wasFocused = focused();
         requestFocus();
         const size_t pos = byteIndexForClientX(x);
-        if (wasFocused && (mods & GLFW_MOD_SHIFT) != 0) {
+        if (wasFocused && (mods & ui_input::kModShift) != 0) {
             input_.caretByte = pos;
         } else {
             input_.clearSelectionTo(pos);
@@ -192,7 +166,7 @@ bool UiSearchBox::onMouseDown(const float x, const float y, const int button, co
 }
 
 bool UiSearchBox::onMouseUp(const float, const float, const int button, const int) {
-    if (button == GLFW_MOUSE_BUTTON_LEFT && dragSelecting_) {
+    if (button == ui_input::kMouseLeft && dragSelecting_) {
         dragSelecting_ = false;
         releasePointer();
         markDirty();
@@ -226,13 +200,13 @@ void UiSearchBox::onFocusLost() {
 
 bool UiSearchBox::onKey(const int key, const int, const int action, const int mods) {
     if (!focused()) return false;
-    if (action != GLFW_PRESS && action != GLFW_REPEAT) return true;
+    if (action != ui_input::kPress && action != ui_input::kRepeat) return true;
 
-    const bool shift = (mods & GLFW_MOD_SHIFT) != 0;
-    const bool ctrlOnly = (mods & GLFW_MOD_CONTROL) != 0 && (mods & (GLFW_MOD_ALT | GLFW_MOD_SUPER)) == 0;
+    const bool ctrlOnly = (mods & ui_input::kModControl) != 0 &&
+            (mods & (ui_input::kModAlt | ui_input::kModSuper)) == 0;
     GLFWwindow* nativeWin = (windowHost() != nullptr) ? windowHost()->uiNativeWindow() : nullptr;
 
-    if (action == GLFW_PRESS && key == GLFW_KEY_ESCAPE) {
+    if (action == ui_input::kPress && key == ui_input::kKeyEscape) {
         const bool hadText = !input_.text.empty();
         input_.text.clear();
         input_.caretByte = 0;
@@ -243,88 +217,21 @@ bool UiSearchBox::onKey(const int key, const int, const int action, const int mo
         if (hadText) notifyChanged();
         return true;
     }
-    if (action == GLFW_PRESS && (key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER)) {
+    if (action == ui_input::kPress && (key == ui_input::kKeyEnter || key == ui_input::kKeyKpEnter)) {
         dragSelecting_ = false;
         clearFocus();
         markDirty();
         return true;
     }
-    if ((action == GLFW_PRESS && ctrlOnly && key == GLFW_KEY_F) || (ctrlOnly && key == GLFW_KEY_A)) {
+    if (action == ui_input::kPress && ctrlOnly && key == ui_input::kKeyF) {
         selectAll();
         return true;
     }
-    if (ctrlOnly && key == GLFW_KEY_C) {
-        if (input_.hasSelection()) {
-            platform::copyTextToClipboard(nativeWin, input_.selectedText());
-        }
-        return true;
-    }
-    if (ctrlOnly && key == GLFW_KEY_X) {
-        if (input_.hasSelection()) {
-            platform::copyTextToClipboard(nativeWin, input_.selectedText());
-            if (input_.deleteSelection()) {
-                resetBlink();
-                markDirty();
-                notifyChanged();
-            }
-        }
-        return true;
-    }
-    if (ctrlOnly && key == GLFW_KEY_V) {
-        if (nativeWin != nullptr) {
-            if (const char* clip = glfwGetClipboardString(nativeWin); clip != nullptr && *clip != '\0') {
-                std::string clean;
-                for (const char* p = clip; *p != '\0'; ++p) {
-                    if (*p == '\r' || *p == '\n') break;
-                    clean.push_back(*p);
-                }
-                if (input_.insertUtf8(clean)) {
-                    resetBlink();
-                    markDirty();
-                    notifyChanged();
-                }
-            }
-        }
-        return true;
-    }
-    if (key == GLFW_KEY_BACKSPACE) {
-        if (input_.backspace()) {
-            resetBlink();
-            markDirty();
-            notifyChanged();
-        }
-        return true;
-    }
-    if (key == GLFW_KEY_DELETE) {
-        if (input_.deleteForward()) {
-            resetBlink();
-            markDirty();
-            notifyChanged();
-        }
-        return true;
-    }
-    if (key == GLFW_KEY_LEFT) {
-        input_.moveCaretLeft(shift);
+    bool textChanged = false;
+    if (input_.handleStandardKey(key, mods, nativeWin, textChanged)) {
         resetBlink();
         markDirty();
-        return true;
-    }
-    if (key == GLFW_KEY_RIGHT) {
-        input_.moveCaretRight(shift);
-        resetBlink();
-        markDirty();
-        return true;
-    }
-    if (key == GLFW_KEY_HOME) {
-        input_.moveCaretHome(shift);
-        resetBlink();
-        markDirty();
-        return true;
-    }
-    if (key == GLFW_KEY_END) {
-        input_.moveCaretEnd(shift);
-        resetBlink();
-        markDirty();
+        if (textChanged) notifyChanged();
         return true;
     }
     // Consume all other keys while typing in the search box so single-letter hotkeys don't fire.

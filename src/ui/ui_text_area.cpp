@@ -1,4 +1,5 @@
 #include "ui/ui_text_area.hpp"
+#include "ui/ui_text_input.hpp"
 #include "ui/ui_window_host.hpp"
 
 #include <GLFW/glfw3.h>
@@ -13,25 +14,6 @@ namespace {
 
 constexpr size_t kMaxUndoSnapshots = 100;
 
-size_t prevUtf8Pos(const std::string& s, size_t pos) {
-    if (pos == 0) return 0;
-    pos = std::min(pos, s.size());
-    pos--;
-    while (pos > 0 && (static_cast<unsigned char>(s[pos]) & 0xC0u) == 0x80u) {
-        pos--;
-    }
-    return pos;
-}
-
-size_t nextUtf8Pos(const std::string& s, size_t pos) {
-    if (pos >= s.size()) return s.size();
-    pos++;
-    while (pos < s.size() && (static_cast<unsigned char>(s[pos]) & 0xC0u) == 0x80u) {
-        pos++;
-    }
-    return pos;
-}
-
 std::string normalizeNewlines(const std::string& src) {
     std::string out;
     out.reserve(src.size());
@@ -44,26 +26,6 @@ std::string normalizeNewlines(const std::string& src) {
         }
     }
     return out;
-}
-
-std::string encodeUtf8(const uint32_t cp) {
-    std::string utf8;
-    if (cp < 0x80u) {
-        utf8.push_back(static_cast<char>(cp));
-    } else if (cp < 0x800u) {
-        utf8.push_back(static_cast<char>(0xC0u | (cp >> 6)));
-        utf8.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
-    } else if (cp < 0x10000u) {
-        utf8.push_back(static_cast<char>(0xE0u | (cp >> 12)));
-        utf8.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
-        utf8.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
-    } else if (cp <= 0x10FFFFu) {
-        utf8.push_back(static_cast<char>(0xF0u | (cp >> 18)));
-        utf8.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
-        utf8.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
-        utf8.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
-    }
-    return utf8;
 }
 
 bool isWordChar(const char ch) {
@@ -333,7 +295,7 @@ void UiTextArea::rebuildWrap(UiFontAtlas& font, const float dpiScale) {
                 // Binary search longest UTF-8 prefix that fits maxW.
                 size_t lo = 1;
                 size_t hi = rest.size();
-                size_t fit = nextUtf8Pos(rest, 0);
+                size_t fit = nextUtf8Char(rest, 0);
                 while (lo <= hi) {
                     size_t mid = lo + (hi - lo) / 2;
                     while (mid < rest.size() && (static_cast<unsigned char>(rest[mid]) & 0xC0u) == 0x80u) mid++;
@@ -345,11 +307,11 @@ void UiTextArea::rebuildWrap(UiFontAtlas& font, const float dpiScale) {
                         lo = mid + 1;
                     } else {
                         if (mid <= 1) break;
-                        hi = prevUtf8Pos(rest, mid);
+                        hi = prevUtf8Char(rest, mid);
                         if (hi < lo) break;
                     }
                 }
-                fit = std::max(fit, nextUtf8Pos(rest, 0));
+                fit = std::max(fit, nextUtf8Char(rest, 0));
                 size_t cut = fit;
                 if (cut < rest.size()) {
                     const size_t sp = rest.rfind(' ', cut);
@@ -416,7 +378,7 @@ size_t UiTextArea::pointToByte(UiFontAtlas& font, const float px, const float py
     size_t prevPos = 0;
     size_t cur = 0;
     while (cur < sub.size()) {
-        const size_t next = nextUtf8Pos(sub, cur);
+        const size_t next = nextUtf8Char(sub, cur);
         const float nextW = font.measureWidth(sub.substr(0, next), fsz);
         if (localX < (prevW + nextW) * 0.5f) {
             return vl.startByte + prevPos;
@@ -450,7 +412,7 @@ void UiTextArea::moveCaretHorizontal(const int dir, const bool shift) {
         caretByte_ = (dir < 0) ? selMin() : selMax();
         selAnchorByte_ = caretByte_;
     } else {
-        caretByte_ = (dir < 0) ? prevUtf8Pos(text_, caretByte_) : nextUtf8Pos(text_, caretByte_);
+        caretByte_ = (dir < 0) ? prevUtf8Char(text_, caretByte_) : nextUtf8Char(text_, caretByte_);
         if (!shift) selAnchorByte_ = caretByte_;
     }
     preferredCaretX_ = -1.0f;
@@ -479,9 +441,9 @@ void UiTextArea::moveCaretVertical(const int deltaLines, const bool shift) {
 void UiTextArea::selectWordAt(const size_t bytePos) {
     if (text_.empty()) return;
     size_t pos = std::min(bytePos, text_.size());
-    if (pos == text_.size() && pos > 0) pos = prevUtf8Pos(text_, pos);
+    if (pos == text_.size() && pos > 0) pos = prevUtf8Char(text_, pos);
     size_t a = pos;
-    size_t b = nextUtf8Pos(text_, pos);
+    size_t b = nextUtf8Char(text_, pos);
     if (isWordChar(text_[pos])) {
         while (a > 0 && isWordChar(text_[a - 1])) a--;
         while (b < text_.size() && isWordChar(text_[b])) b++;
@@ -685,7 +647,7 @@ bool UiTextArea::onKey(const int key, const int, const int action, const int mod
             deleteSelectionInternal();
         } else if (caretByte_ > 0) {
             pushUndoSnapshot();
-            const size_t prev = prevUtf8Pos(text_, caretByte_);
+            const size_t prev = prevUtf8Char(text_, caretByte_);
             text_.erase(prev, caretByte_ - prev);
             caretByte_ = prev;
             selAnchorByte_ = prev;
@@ -709,7 +671,7 @@ bool UiTextArea::onKey(const int key, const int, const int action, const int mod
             deleteSelectionInternal();
         } else if (caretByte_ < text_.size()) {
             pushUndoSnapshot();
-            const size_t next = nextUtf8Pos(text_, caretByte_);
+            const size_t next = nextUtf8Char(text_, caretByte_);
             text_.erase(caretByte_, next - caretByte_);
         } else {
             return true;
@@ -734,7 +696,7 @@ bool UiTextArea::onKey(const int key, const int, const int action, const int mod
 
 bool UiTextArea::onChar(const uint32_t codepoint) {
     if (readOnly || codepoint < 32u || codepoint == 127u) return false;
-    return insertUtf8Internal(encodeUtf8(codepoint), /*recordUndo=*/true);
+    return insertUtf8Internal(encodeUtf8Codepoint(codepoint), /*recordUndo=*/true);
 }
 
 void UiTextArea::onFocusGained() {

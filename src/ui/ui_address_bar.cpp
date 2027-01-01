@@ -108,7 +108,7 @@ bool UiAddressBar::onMouseMove(const float x, const float y) {
 }
 
 bool UiAddressBar::onMouseDown(const float x, const float y, const int button, const int) {
-    if (button != 0) return false;
+    if (button != ui_input::kMouseLeft) return false;
     const UiAddressBarPart part = hitTestNavButton(x, y);
     if (part == UiAddressBarPart::None || !isNavButtonEnabled(part)) return false;
     pressedButton_ = part;
@@ -117,7 +117,7 @@ bool UiAddressBar::onMouseDown(const float x, const float y, const int button, c
 }
 
 bool UiAddressBar::onMouseUp(const float x, const float y, const int button, const int) {
-    if (button != 0 || pressedButton_ == UiAddressBarPart::None) return false;
+    if (button != ui_input::kMouseLeft || pressedButton_ == UiAddressBarPart::None) return false;
     const UiAddressBarPart armed = pressedButton_;
     pressedButton_ = UiAddressBarPart::None;
     markDirty();

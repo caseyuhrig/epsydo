@@ -3,11 +3,15 @@
 #include "ui/ui_font.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <string>
 
-// Steps backward/forward by one UTF-8 codepoint boundary in s.
+struct GLFWwindow;
+
+// Steps backward/forward by one UTF-8 codepoint boundary in s, and encodes a Unicode codepoint to UTF-8.
 size_t prevUtf8Char(const std::string& s, size_t idx);
 size_t nextUtf8Char(const std::string& s, size_t idx);
+std::string encodeUtf8Codepoint(uint32_t codepoint);
 
 // Reusable single-line UTF-8 text input state (caret, selection, editing, horizontal scroll, hit-testing).
 struct UiTextInput {
@@ -30,6 +34,10 @@ struct UiTextInput {
     void moveCaretRight(bool shift);
     void moveCaretHome(bool shift);
     void moveCaretEnd(bool shift);
+
+    // Handles standard single-line editing & navigation keys (Ctrl+A/C/X/V, Backspace, Delete,
+    // Left, Right, Home, End). Returns true if the key was handled; sets outTextChanged if text changed.
+    bool handleStandardKey(int key, int mods, GLFWwindow* clipboardWindow, bool& outTextChanged);
 
     // Computes horizontal scroll offset so the caret stays visible within contentWidthPx.
     float computeScrollX(

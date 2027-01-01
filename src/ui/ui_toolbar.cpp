@@ -106,7 +106,7 @@ bool UiToolbar::onMouseMove(const float x, const float y) {
 }
 
 bool UiToolbar::onMouseDown(const float x, const float y, const int button, const int) {
-    if (button != 0) return false;
+    if (button != ui_input::kMouseLeft) return false;
     const int idx = hitTestButton(x, y);
     if (idx < 0 || static_cast<size_t>(idx) >= buttons.size()) return false;
     const UiToolbarButton& btn = buttons[static_cast<size_t>(idx)];
@@ -120,7 +120,7 @@ bool UiToolbar::onMouseDown(const float x, const float y, const int button, cons
 }
 
 bool UiToolbar::onMouseUp(const float x, const float y, const int button, const int) {
-    if (button != 0 || pressedActionId_ == 0) return false;
+    if (button != ui_input::kMouseLeft || pressedActionId_ == 0) return false;
     const int armed = pressedActionId_;
     pressedActionId_ = 0;
     markDirty();

@@ -54,7 +54,7 @@ bool UiSplitPane::onMouseMove(const float x, const float y) {
 }
 
 bool UiSplitPane::onMouseDown(const float x, const float y, const int button, const int) {
-    if (button == 0 && hitTestSplitter(x, y)) {
+    if (button == ui_input::kMouseLeft && hitTestSplitter(x, y)) {
         dragging_ = true;
         splitterHovered_ = true;
         capturePointer();
@@ -64,7 +64,7 @@ bool UiSplitPane::onMouseDown(const float x, const float y, const int button, co
 }
 
 bool UiSplitPane::onMouseUp(const float, const float, const int button, const int) {
-    if (button == 0 && dragging_) {
+    if (button == ui_input::kMouseLeft && dragging_) {
         dragging_ = false;
         releasePointer();
         if (onSplitChanged) onSplitChanged(splitLayout_->splitPosDip);

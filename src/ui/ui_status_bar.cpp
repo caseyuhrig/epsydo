@@ -52,7 +52,7 @@ bool UiStatusBar::onMouseMove(const float x, const float y) {
 }
 
 bool UiStatusBar::onMouseDown(const float x, const float y, const int button, const int) {
-    if (button != 0) return false;
+    if (button != ui_input::kMouseLeft) return false;
     const UiStatusBarPart part = hitTestPart(x, y);
     if (part == UiStatusBarPart::None) return false;
     pressedPart_ = part;
@@ -61,7 +61,7 @@ bool UiStatusBar::onMouseDown(const float x, const float y, const int button, co
 }
 
 bool UiStatusBar::onMouseUp(const float x, const float y, const int button, const int) {
-    if (button != 0 || pressedPart_ == UiStatusBarPart::None) return false;
+    if (button != ui_input::kMouseLeft || pressedPart_ == UiStatusBarPart::None) return false;
     const UiStatusBarPart pressed = pressedPart_;
     pressedPart_ = UiStatusBarPart::None;
     markDirty();

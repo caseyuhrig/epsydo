@@ -53,9 +53,7 @@ void EmptyFolderViewMode::onScroll(ExplorerWindow&, double, double) {}
 void EmptyFolderViewMode::onKey(ExplorerWindow& app, const int key, int, const int action, const int mods) {
     if (app.commands.handleSharedViewKey(key, action, mods)) return;
     if (action == GLFW_PRESS && key == GLFW_KEY_ESCAPE) {
-        if (app.modals.openDropdown() != ExplorerDropdownKind::None) {
-            app.modals.closeDropdown();
-        } else if (app.isMetadataWindowOpen()) {
+        if (app.isMetadataWindowOpen()) {
             app.closeMetadataWindow();
         } else if (app.launchedIntoExplorer) {
             app.commands.enqueue(WindowCommandKind::ToggleThumbnailMode);

@@ -67,19 +67,19 @@ bool UiTreeView::onMouseMove(const float x, const float y) {
 }
 
 bool UiTreeView::onMouseDown(const float x, const float y, const int button, const int) {
-    if (button != 0 && button != 2) return false;
+    if (button != ui_input::kMouseLeft && button != ui_input::kMouseMiddle) return false;
     const UiTreeHit hit = hitTestPart(x, y);
     if (hit.kind != UiTreeHit::Kind::Activate && hit.kind != UiTreeHit::Kind::ToggleExpand) return false;
     pressedKind_ = hit.kind;
     pressedNodeId_ = hit.nodeId;
-    pressedMiddle_ = (button == 2);
+    pressedMiddle_ = (button == ui_input::kMouseMiddle);
     markDirty();
     return true;
 }
 
 bool UiTreeView::onMouseUp(const float x, const float y, const int button, const int) {
-    const bool middle = (button == 2);
-    if ((button != 0 && !middle) || pressedKind_ == UiTreeHit::Kind::None || middle != pressedMiddle_) return false;
+    const bool middle = (button == ui_input::kMouseMiddle);
+    if ((button != ui_input::kMouseLeft && !middle) || pressedKind_ == UiTreeHit::Kind::None || middle != pressedMiddle_) return false;
     const UiTreeHit::Kind armedKind = pressedKind_;
     const uint64_t armedNode = pressedNodeId_;
     pressedKind_ = UiTreeHit::Kind::None;

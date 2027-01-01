@@ -4,6 +4,7 @@
 #include "ui/layout_manager.hpp"
 #include "ui/theme.hpp"
 #include "ui/ui_font.hpp"
+#include "ui/ui_input_types.hpp"
 #include "ui/ui_primitives.hpp"
 
 #include <cstdint>

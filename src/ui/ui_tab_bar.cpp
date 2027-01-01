@@ -134,8 +134,8 @@ bool UiTabBar::onMouseMove(const float x, const float y) {
 }
 
 bool UiTabBar::onMouseDown(const float x, const float y, const int button, const int) {
-    if (button != 0 && button != 2) return false;
-    const bool middle = (button == 2);
+    if (button != ui_input::kMouseLeft && button != ui_input::kMouseMiddle) return false;
+    const bool middle = (button == ui_input::kMouseMiddle);
     const UiTabBarHit hit = hitTestPart(x, y);
     if (hit.kind == UiTabBarHit::Kind::None || hit.kind == UiTabBarHit::Kind::DragArea) {
         return false;
@@ -154,12 +154,12 @@ bool UiTabBar::onMouseDown(const float x, const float y, const int button, const
 }
 
 bool UiTabBar::onMouseUp(const float x, const float y, const int button, const int) {
-    if (button == 0 && tabDragCaptured_) {
+    if (button == ui_input::kMouseLeft && tabDragCaptured_) {
         if (onTabDragEnd) onTabDragEnd();
         return true;
     }
-    const bool middle = (button == 2);
-    if ((button != 0 && !middle) || pressedHit_.kind == UiTabBarHit::Kind::None || middle != pressedMiddle_) {
+    const bool middle = (button == ui_input::kMouseMiddle);
+    if ((button != ui_input::kMouseLeft && !middle) || pressedHit_.kind == UiTabBarHit::Kind::None || middle != pressedMiddle_) {
         return false;
     }
     const UiTabBarHit armed = pressedHit_;

@@ -211,7 +211,7 @@ bool UiInputRouter::dispatchMouseMove(IUiWindowHost* host, const float x, const 
 bool UiInputRouter::dispatchMouseDown(
         IUiWindowHost* host, const float x, const float y, const int button, const int mods) {
     if (host != nullptr && overlays_ != nullptr && captured_ == nullptr) {
-        if (overlays_->dispatchMouseButton(*host, button, 1 /*GLFW_PRESS*/, mods, x, y)) {
+        if (overlays_->dispatchMouseButton(*host, button, ui_input::kPress, mods, x, y)) {
             return true;
         }
     }
@@ -247,7 +247,7 @@ bool UiInputRouter::dispatchMouseDown(
 bool UiInputRouter::dispatchMouseUp(
         IUiWindowHost* host, const float x, const float y, const int button, const int mods) {
     if (host != nullptr && overlays_ != nullptr && captured_ == nullptr) {
-        if (overlays_->dispatchMouseButton(*host, button, 0 /*GLFW_RELEASE*/, mods, x, y)) {
+        if (overlays_->dispatchMouseButton(*host, button, ui_input::kRelease, mods, x, y)) {
             return true;
         }
     }

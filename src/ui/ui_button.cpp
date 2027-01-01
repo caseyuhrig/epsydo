@@ -75,14 +75,14 @@ platform::CursorShape UiButton::cursorShape() const {
 }
 
 bool UiButton::onMouseDown(const float, const float, const int button, const int) {
-    if (!enabled() || button != 0) return false;
+    if (!enabled() || button != ui_input::kMouseLeft) return false;
     armed_ = true;
     markDirty();
     return true;
 }
 
 bool UiButton::onMouseUp(const float x, const float y, const int button, const int) {
-    if (button != 0 || !armed_) return false;
+    if (button != ui_input::kMouseLeft || !armed_) return false;
     armed_ = false;
     markDirty();
     if (enabled() && bounds().contains(x, y) && onClick) {
@@ -92,9 +92,8 @@ bool UiButton::onMouseUp(const float x, const float y, const int button, const i
 }
 
 bool UiButton::onKey(const int key, const int, const int action, const int) {
-    // 257 = GLFW_KEY_ENTER, 335 = GLFW_KEY_KP_ENTER, 32 = GLFW_KEY_SPACE; 1 = GLFW_PRESS
-    if (!enabled() || action != 1) return false;
-    if (key == 257 || key == 335 || key == 32) {
+    if (!enabled() || action != ui_input::kPress) return false;
+    if (key == ui_input::kKeyEnter || key == ui_input::kKeyKpEnter || key == ui_input::kKeySpace) {
         if (onClick) onClick();
         return true;
     }

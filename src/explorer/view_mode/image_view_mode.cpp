@@ -147,9 +147,7 @@ void ImageViewMode::onKey(ExplorerWindow& app, const int key, int, const int act
             return;
         }
         if (key == GLFW_KEY_ESCAPE) {
-            if (app.modals.openDropdown() != ExplorerDropdownKind::None) {
-                app.modals.closeDropdown();
-            } else if (app.tabDragging) {
+            if (app.tabDragging) {
                 app.nav.cancelTabDrag();
             } else if (app.isMetadataWindowOpen()) {
                 app.closeMetadataWindow();

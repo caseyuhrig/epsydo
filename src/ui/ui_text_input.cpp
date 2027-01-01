@@ -1,4 +1,8 @@
 #include "ui/ui_text_input.hpp"
+#include "platform/platform.hpp"
+#include "ui/ui_input_types.hpp"
+
+#include <GLFW/glfw3.h>
 
 #include <algorithm>
 #include <cmath>
@@ -18,6 +22,26 @@ size_t nextUtf8Char(const std::string& s, size_t idx) {
         idx++;
     } while (idx < s.size() && (static_cast<unsigned char>(s[idx]) & 0xC0u) == 0x80u);
     return idx;
+}
+
+std::string encodeUtf8Codepoint(const uint32_t codepoint) {
+    std::string utf8;
+    if (codepoint < 0x80u) {
+        utf8.push_back(static_cast<char>(codepoint));
+    } else if (codepoint < 0x800u) {
+        utf8.push_back(static_cast<char>(0xC0u | (codepoint >> 6)));
+        utf8.push_back(static_cast<char>(0x80u | (codepoint & 0x3Fu)));
+    } else if (codepoint < 0x10000u) {
+        utf8.push_back(static_cast<char>(0xE0u | (codepoint >> 12)));
+        utf8.push_back(static_cast<char>(0x80u | ((codepoint >> 6) & 0x3Fu)));
+        utf8.push_back(static_cast<char>(0x80u | (codepoint & 0x3Fu)));
+    } else if (codepoint <= 0x10FFFFu) {
+        utf8.push_back(static_cast<char>(0xF0u | (codepoint >> 18)));
+        utf8.push_back(static_cast<char>(0x80u | ((codepoint >> 12) & 0x3Fu)));
+        utf8.push_back(static_cast<char>(0x80u | ((codepoint >> 6) & 0x3Fu)));
+        utf8.push_back(static_cast<char>(0x80u | (codepoint & 0x3Fu)));
+    }
+    return utf8;
 }
 
 std::string UiTextInput::selectedText() const {
@@ -112,6 +136,70 @@ void UiTextInput::moveCaretHome(const bool shift) {
 void UiTextInput::moveCaretEnd(const bool shift) {
     caretByte = text.size();
     if (!shift) selAnchorByte = caretByte;
+}
+
+bool UiTextInput::handleStandardKey(
+        const int key, const int mods, GLFWwindow* clipboardWindow, bool& outTextChanged) {
+    outTextChanged = false;
+    const bool shift = (mods & ui_input::kModShift) != 0;
+    const bool ctrlOnly = (mods & ui_input::kModControl) != 0 &&
+            (mods & (ui_input::kModAlt | ui_input::kModSuper)) == 0;
+
+    if (ctrlOnly && key == ui_input::kKeyA) {
+        selectAll();
+        return true;
+    }
+    if (ctrlOnly && key == ui_input::kKeyC) {
+        if (hasSelection()) {
+            platform::copyTextToClipboard(clipboardWindow, selectedText());
+        }
+        return true;
+    }
+    if (ctrlOnly && key == ui_input::kKeyX) {
+        if (hasSelection()) {
+            platform::copyTextToClipboard(clipboardWindow, selectedText());
+            outTextChanged = deleteSelection();
+        }
+        return true;
+    }
+    if (ctrlOnly && key == ui_input::kKeyV) {
+        if (clipboardWindow != nullptr) {
+            if (const char* clip = glfwGetClipboardString(clipboardWindow); clip != nullptr && *clip != '\0') {
+                std::string clean;
+                for (const char* p = clip; *p != '\0'; ++p) {
+                    if (*p == '\r' || *p == '\n') break;
+                    clean.push_back(*p);
+                }
+                outTextChanged = insertUtf8(clean);
+            }
+        }
+        return true;
+    }
+    if (key == ui_input::kKeyBackspace) {
+        outTextChanged = backspace();
+        return true;
+    }
+    if (key == ui_input::kKeyDelete) {
+        outTextChanged = deleteForward();
+        return true;
+    }
+    if (key == ui_input::kKeyLeft) {
+        moveCaretLeft(shift);
+        return true;
+    }
+    if (key == ui_input::kKeyRight) {
+        moveCaretRight(shift);
+        return true;
+    }
+    if (key == ui_input::kKeyHome) {
+        moveCaretHome(shift);
+        return true;
+    }
+    if (key == ui_input::kKeyEnd) {
+        moveCaretEnd(shift);
+        return true;
+    }
+    return false;
 }
 
 float UiTextInput::computeScrollX(
