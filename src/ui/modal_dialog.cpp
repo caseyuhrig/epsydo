@@ -1,4 +1,5 @@
 #include "ui/modal_dialog.hpp"
+#include "ui/ui_button.hpp"
 #include "ui/ui_icons.hpp"
 
 #include <algorithm>
@@ -289,7 +290,6 @@ void appendModalDialogMesh(
     UiMeshBuilder mb(l.fbWidth, l.fbHeight, outVertices, outIndices);
     const float s = l.dpiScale;
     const float cardRad = dip(10.0f, s);
-    const float btnRad = dip(7.0f, s);
     const ModalTonePalette pal = modalTonePalette(state.config.tone);
     const bool dark = theme.darkMode;
 
@@ -475,77 +475,38 @@ void appendModalDialogMesh(
                 box.x1 + dip(9.0f, s), l.checkboxRow.y0, l.checkboxRow.height(), true, titleCol, &l.checkboxRow);
     }
 
-    // 8. Footer Buttons (optional Cancel + optional Confirm).
+    // 8. Footer Buttons (optional Cancel + optional Confirm) rendered via the unified drawUiButton().
     const bool showCancelFocus = !state.config.isProgress && l.cancelBtn.valid() &&
             !state.config.hasInput && state.focusedButton == ModalHitId::CancelButton;
-    const bool confirmFocused = !state.config.isProgress && l.confirmBtn.valid() &&
+    const bool showConfirmFocus = !state.config.isProgress && l.confirmBtn.valid() &&
             (state.config.hasInput || state.focusedButton == ModalHitId::ConfirmButton);
-    const bool showConfirmFocus = confirmFocused &&
-            (state.config.confirmStyle == ModalConfirmStyle::Neutral ||
-             state.config.defaultButton == ModalDefaultButton::Cancel);
-    const ThemeColor neutralFocusBorder = dark ? ThemeColor{210, 214, 224, 255} : ThemeColor{48, 52, 62, 255};
     if (l.cancelBtn.valid()) {
         const bool disabled = state.config.isProgress && state.progressCanceling;
-        const bool hov = !disabled && (state.hovered == ModalHitId::CancelButton);
-        const bool prs = !disabled && (state.pressed == ModalHitId::CancelButton && hov);
-        const ThemeColor bg = dark
-                ? (prs ? ThemeColor{28, 28, 31, 255}
-                       : (hov ? ThemeColor{52, 52, 58, 255}
-                              : (showCancelFocus ? ThemeColor{42, 42, 48, 255} : ThemeColor{31, 31, 34, 255})))
-                : (prs ? ThemeColor{228, 230, 236, 255}
-                       : (hov ? ThemeColor{242, 244, 248, 255}
-                              : (showCancelFocus ? ThemeColor{240, 242, 248, 255} : ThemeColor{255, 255, 255, 255})));
-        const ThemeColor bd = showCancelFocus
-                ? neutralFocusBorder
-                : (dark ? ThemeColor{56, 56, 62, 255} : ThemeColor{208, 210, 216, 255});
-        const float bdStroke = showCancelFocus ? std::max(1.5f, dip(1.8f, s)) : 1.0f;
-        const ThemeColor fg = disabled
-                ? (dark ? ThemeColor{140, 142, 148, 255} : ThemeColor{132, 134, 140, 255})
-                : (dark ? ThemeColor{244, 244, 247, 255} : ThemeColor{24, 24, 28, 255});
-        const std::string cancelText = disabled
+        UiButtonVisual vis;
+        vis.label = disabled
                 ? std::string("Canceling...")
                 : (state.config.cancelLabel.empty() ? std::string("Cancel") : state.config.cancelLabel);
-        mb.rect(l.cancelBtn, bg, btnRad);
-        mb.rect(l.cancelBtn, bd, btnRad, bdStroke);
-        const float tw = font.measureText(cancelText, UiFontSize::Regular).width;
-        mb.text(font, cancelText, UiFontSize::Regular,
-                l.cancelBtn.x0 + (l.cancelBtn.width() - tw) * 0.5f,
-                l.cancelBtn.y0, l.cancelBtn.height(), true, fg, &l.cancelBtn);
+        vis.style = UiButtonStyle::Neutral;
+        vis.cornerRadiusDip = 7.0f;
+        vis.enabled = !disabled;
+        vis.hovered = (state.hovered == ModalHitId::CancelButton);
+        vis.pressed = (state.pressed == ModalHitId::CancelButton);
+        vis.focused = showCancelFocus;
+        drawUiButton(mb, font, theme, s, l.cancelBtn, vis);
     }
     if (l.confirmBtn.valid()) {
-        const bool hov = (state.hovered == ModalHitId::ConfirmButton);
-        const bool prs = (state.pressed == ModalHitId::ConfirmButton && hov);
-        const bool neutralConfirm = (state.config.confirmStyle == ModalConfirmStyle::Neutral);
-        const bool lightDanger = (!neutralConfirm && !dark && state.config.tone == ModalTone::Danger);
-        const ThemeColor bg = neutralConfirm
-                ? (dark
-                        ? (prs ? ThemeColor{26, 26, 29, 255}
-                               : (hov ? ThemeColor{46, 46, 52, 255}
-                                      : (showConfirmFocus ? ThemeColor{42, 42, 48, 255} : ThemeColor{31, 31, 34, 255})))
-                        : (prs ? ThemeColor{230, 232, 238, 255}
-                               : (hov ? ThemeColor{244, 245, 249, 255}
-                                      : (showConfirmFocus ? ThemeColor{240, 242, 248, 255} : ThemeColor{255, 255, 255, 255}))))
-                : (lightDanger
-                        ? (prs ? ThemeColor{152, 28, 18, 255}
-                               : (hov ? ThemeColor{178, 36, 22, 255} : ThemeColor{196, 43, 28, 255}))
-                        : (prs ? pal.btnPressed : (hov ? pal.btnHover : pal.btnBg)));
-        const ThemeColor bd = neutralConfirm
-                ? (showConfirmFocus
-                        ? neutralFocusBorder
-                        : (dark ? ThemeColor{56, 56, 62, 255} : ThemeColor{208, 210, 216, 255}))
-                : (showConfirmFocus
-                        ? (lightDanger ? ThemeColor{255, 206, 206, 255} : pal.accent)
-                        : (lightDanger ? ThemeColor{172, 34, 22, 255} : pal.btnBorder));
-        const float bdStroke = showConfirmFocus ? std::max(1.5f, dip(1.8f, s)) : 1.0f;
-        const ThemeColor fg = neutralConfirm
-                ? (dark ? ThemeColor{242, 242, 245, 255} : ThemeColor{26, 26, 28, 255})
-                : (lightDanger ? ThemeColor{255, 255, 255, 255} : pal.btnText);
-        mb.rect(l.confirmBtn, bg, btnRad);
-        mb.rect(l.confirmBtn, bd, btnRad, bdStroke);
-        const float tw = font.measureText(state.config.confirmLabel, UiFontSize::Regular).width;
-        mb.text(font, state.config.confirmLabel, UiFontSize::Regular,
-                l.confirmBtn.x0 + (l.confirmBtn.width() - tw) * 0.5f,
-                l.confirmBtn.y0, l.confirmBtn.height(), true, fg, &l.confirmBtn);
+        UiButtonVisual vis;
+        vis.label = state.config.confirmLabel;
+        vis.style = (state.config.confirmStyle == ModalConfirmStyle::Tone)
+                ? UiButtonStyle::Tone
+                : UiButtonStyle::Neutral;
+        vis.tone = state.config.tone;
+        vis.cornerRadiusDip = 7.0f;
+        vis.enabled = true;
+        vis.hovered = (state.hovered == ModalHitId::ConfirmButton);
+        vis.pressed = (state.pressed == ModalHitId::ConfirmButton);
+        vis.focused = showConfirmFocus;
+        drawUiButton(mb, font, theme, s, l.confirmBtn, vis);
     }
 
     // 9. Crisp 1px outer rounded border around the entire dialog card (clips slanted banner edges cleanly!).

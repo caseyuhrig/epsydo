@@ -58,6 +58,7 @@ enum class CursorShape {
     Arrow,
     Hand,
     ResizeEW,
+    IBeam,
 };
 
 enum class ChromeHit {
@@ -252,6 +253,9 @@ struct PathIconResult {
 // (marking isCustom = true), falling back to the generic file-type or folder icon.
 PathIconResult extractPathIconRgba(
         const std::filesystem::path& filePath, bool isDirectory, int maxDim);
+
+// Extracts the OS standard generic folder icon as straight-alpha RGBA sized for UI chrome.
+RgbaBitmap extractGenericFolderIconRgba(int maxDim);
 RgbaBitmap renderPdfFirstPageRgba(
         const std::filesystem::path& pdfPath,
         int maxDim,

@@ -1133,6 +1133,9 @@ void ExplorerApp::run(ExplorerStartupTarget target) {
                 if (w.needsRender || w.metadataWindow.needsFrequentTick()) {
                     waitSeconds = std::min(waitSeconds, 0.008);
                 }
+                if (w.metadataWindow.needsCaretBlinkTick()) {
+                    waitSeconds = std::min(waitSeconds, 0.08);
+                }
                 if (w.tearOffDragActive) {
                     waitSeconds = std::min(waitSeconds, 0.004);
                 }

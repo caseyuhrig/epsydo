@@ -39,6 +39,7 @@ Theme Theme::fromSystem() {
         // Calibrated directly to Windows 11 File Explorer dark surfaces (with subtle accent tint).
         t.titleBarBg = blendColor({16, 16, 18, 255}, sysAccent, 0.06f);
         t.activeTabBg = blendColor({32, 32, 34, 255}, sysAccent, 0.06f);
+        t.titleBarInactiveBg = blendColor(t.titleBarBg, t.activeTabBg, 0.5f);
         t.tabHoverBg = blendColor({42, 42, 46, 255}, sysAccent, 0.06f);
         t.addressPillBg = blendColor({44, 44, 48, 255}, sysAccent, 0.05f);
         t.addressPillBorder = {64, 66, 70, 255};
@@ -67,6 +68,7 @@ Theme Theme::fromSystem() {
     } else {
         t.titleBarBg = blendColor({232, 234, 238, 255}, sysAccent, 0.05f);
         t.activeTabBg = {249, 249, 249, 255};
+        t.titleBarInactiveBg = blendColor(t.titleBarBg, t.activeTabBg, 0.5f);
         t.tabHoverBg = {240, 242, 246, 255};
         t.addressPillBg = {255, 255, 255, 255};
         t.addressPillBorder = {218, 220, 224, 255};

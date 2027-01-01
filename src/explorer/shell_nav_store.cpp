@@ -23,6 +23,12 @@ int ShellNavStore::getOrLoadNavIconLayer(FilamentRuntime& gfx, const platform::N
 }
 
 int ShellNavStore::getOrLoadFolderIconLayer(FilamentRuntime& gfx, const std::filesystem::path& dir) {
+    if (defaultFolderIconLayer < 0) {
+        const platform::RgbaBitmap genericFolder = platform::extractGenericFolderIconRgba(UI_ICON_TEX_DIM);
+        if (!genericFolder.rgba.empty()) {
+            defaultFolderIconLayer = gfx.uploadIconRgba("__default_folder__", genericFolder);
+        }
+    }
     if (dir.empty()) return defaultFolderIconLayer;
     const std::string key = "tabdir:" + utf8FromPath(dir);
     if (const int existing = gfx.findIconLayer(key); existing >= 0) {
@@ -33,14 +39,52 @@ int ShellNavStore::getOrLoadFolderIconLayer(FilamentRuntime& gfx, const std::fil
         const int layer = gfx.uploadIconRgba(key, res.bitmap);
         if (layer >= 0) return layer;
     }
-    gfx.aliasIconKey(key, defaultFolderIconLayer);
+    if (defaultFolderIconLayer < 0 && !res.bitmap.rgba.empty()) {
+        defaultFolderIconLayer = gfx.uploadIconRgba("__default_folder__", res.bitmap);
+    }
+    if (defaultFolderIconLayer >= 0) {
+        gfx.aliasIconKey(key, defaultFolderIconLayer);
+    }
     return defaultFolderIconLayer;
+}
+
+int ShellNavStore::getOrLoadPathIconLayer(
+        FilamentRuntime& gfx, const std::filesystem::path& path, const bool isDirectory) {
+    if (path.empty()) return -1;
+    if (isDirectory) {
+        if (defaultFolderIconLayer < 0) {
+            ensureLoaded(gfx);
+        }
+        return getOrLoadFolderIconLayer(gfx, path);
+    }
+
+    const std::string ext = file_utils::lowerExtensionUtf8(path);
+    const bool perFileIcon = (ext == ".exe" || ext == ".ico" || ext == ".lnk" ||
+            ext == ".cur" || ext == ".scr" || ext == ".cpl" || ext.empty());
+    const std::string key = perFileIcon
+            ? ("file:" + utf8FromPath(path))
+            : ("ext:" + ext);
+    if (const int existing = gfx.findIconLayer(key); existing >= 0) {
+        return existing;
+    }
+    const platform::PathIconResult res = platform::extractPathIconRgba(path, /*isDirectory=*/false, UI_ICON_TEX_DIM);
+    if (!res.bitmap.rgba.empty()) {
+        return gfx.uploadIconRgba(key, res.bitmap);
+    }
+    return -1;
 }
 
 void ShellNavStore::ensureLoaded(FilamentRuntime& gfx) {
     if (initialized) return;
     initialized = true;
     templateRoots.clear();
+
+    if (defaultFolderIconLayer < 0) {
+        const platform::RgbaBitmap genericFolder = platform::extractGenericFolderIconRgba(UI_ICON_TEX_DIM);
+        if (!genericFolder.rgba.empty()) {
+            defaultFolderIconLayer = gfx.uploadIconRgba("__default_folder__", genericFolder);
+        }
+    }
 
     std::vector<platform::NavNode> roots = platform::loadRootNavNodes();
     templateRoots.reserve(roots.size());
@@ -49,9 +93,6 @@ void ShellNavStore::ensureLoaded(FilamentRuntime& gfx) {
         item.node = std::move(r);
         item.depth = 0;
         getOrLoadNavIconLayer(gfx, item.node);
-        if (defaultFolderIconLayer < 0 && !item.node.fsPath.empty()) {
-            defaultFolderIconLayer = getOrLoadNavIconLayer(gfx, item.node);
-        }
         const bool autoExpand = item.node.isHomeRoot ||
                 item.node.label == "This PC" ||
                 item.node.label == "Computer";

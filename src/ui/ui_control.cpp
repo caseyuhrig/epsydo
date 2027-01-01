@@ -7,12 +7,66 @@
 void UiControl::setVisible(const bool v) {
     if (visible_ == v) return;
     visible_ = v;
+    if (!visible_ && inputRouter_ != nullptr) {
+        inputRouter_->detachSubtree(this);
+    }
     invalidateLayout();
+}
+
+void UiControl::setEnabled(const bool e) {
+    if (enabled_ == e) return;
+    enabled_ = e;
+    if (!enabled_ && inputRouter_ != nullptr) {
+        inputRouter_->detachSubtree(this);
+    }
+    markDirty();
+}
+
+bool UiControl::isEffectivelyVisible() const {
+    for (const UiControl* c = this; c != nullptr; c = c->parent_) {
+        if (!c->visible_) return false;
+    }
+    return true;
+}
+
+bool UiControl::isEffectivelyEnabled() const {
+    for (const UiControl* c = this; c != nullptr; c = c->parent_) {
+        if (!c->enabled_) return false;
+    }
+    return true;
+}
+
+bool UiControl::canReceiveFocus() const {
+    return focusable_ && isEffectivelyVisible() && isEffectivelyEnabled();
 }
 
 void UiControl::setSizeHint(const UiSizeHint& hint) {
     sizeHint_ = hint;
     invalidateLayout();
+}
+
+void UiControl::setFocused(const bool f) {
+    if (focused_ == f) return;
+    focused_ = f;
+    markDirty();
+}
+
+void UiControl::setSelected(const bool s) {
+    if (selected_ == s) return;
+    selected_ = s;
+    markDirty();
+}
+
+void UiControl::setHovered(const bool h) {
+    if (hovered_ == h) return;
+    hovered_ = h;
+    markDirty();
+}
+
+void UiControl::setPressed(const bool p) {
+    if (pressed_ == p) return;
+    pressed_ = p;
+    markDirty();
 }
 
 UiControl* UiControl::addChild(std::unique_ptr<UiControl> child) {
@@ -33,7 +87,7 @@ std::unique_ptr<UiControl> UiControl::removeChild(UiControl* child) {
             std::unique_ptr<UiControl> owned = std::move(*it);
             children_.erase(it);
             if (inputRouter_ != nullptr) {
-                inputRouter_->detachControl(owned.get());
+                inputRouter_->detachSubtree(owned.get());
             }
             owned->bindEventContext(nullptr, nullptr);
             owned->parent_ = nullptr;
@@ -48,7 +102,7 @@ void UiControl::clearChildren() {
     if (children_.empty()) return;
     for (auto& c : children_) {
         if (c != nullptr) {
-            if (inputRouter_ != nullptr) inputRouter_->detachControl(c.get());
+            if (inputRouter_ != nullptr) inputRouter_->detachSubtree(c.get());
             c->bindEventContext(nullptr, nullptr);
             c->parent_ = nullptr;
         }

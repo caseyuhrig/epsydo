@@ -1479,14 +1479,21 @@ void uiControlAndContainerLayoutTests() {
         root.handleScroll = true;
         auto* btn = root.emplaceChild<TestControl>();
         btn->shape = platform::CursorShape::Hand;
+        btn->setFocusable(true);
+        btn->setTooltip("Click me");
+        btn->setAccessibleName("Action Button");
+        CHECK(btn->tooltip() == "Click me");
+        CHECK(btn->accessibleName() == "Action Button");
         root.setBounds({0.0f, 0.0f, 200.0f, 100.0f});
         btn->setBounds({10.0f, 10.0f, 60.0f, 40.0f});
 
         UiInputRouter router;
         router.setRoot(&root);
+        root.bindEventContext(&router, nullptr);
 
         router.dispatchMouseMove(nullptr, 25.0f, 25.0f);
         CHECK(router.hovered() == btn);
+        CHECK(btn->hovered() && !root.hovered());
         CHECK(router.desiredCursor() == platform::CursorShape::Hand);
         CHECK(btn->moves == 1);
 
@@ -1496,18 +1503,73 @@ void uiControlAndContainerLayoutTests() {
 
         // Pointer capture keeps events going to btn even outside btn's bounds.
         router.dispatchMouseDown(nullptr, 25.0f, 25.0f, 0, 0);
+        CHECK(btn->pressed());
         router.capturePointer(btn);
         router.dispatchMouseMove(nullptr, 150.0f, 80.0f);
         CHECK(btn->moves == 2 && btn->leaves == 0);
         router.releasePointer(btn);
         router.dispatchMouseUp(nullptr, 150.0f, 80.0f, 0, 0);
+        CHECK(!btn->pressed());
         CHECK(btn->ups == 1 && btn->leaves == 1 && router.hovered() == &root);
+        CHECK(!btn->hovered() && root.hovered());
         CHECK(router.desiredCursor() == platform::CursorShape::Arrow);
 
-        // Focus routes keyboard events directly to focused control.
+        // Focus routes keyboard events directly to focused control and syncs focused() flag.
         router.setFocus(btn);
+        CHECK(btn->focused());
         CHECK(router.dispatchKey(nullptr, 65, 0, 1, 0));
         CHECK(btn->keys == 1);
+        btn->setSelected(true);
+        CHECK(btn->selected());
+
+        // Disabling a focused control automatically clears focus and blocks hover/click/focus.
+        btn->setEnabled(false);
+        CHECK(!btn->focused() && router.focused() == nullptr);
+        router.setFocus(btn);
+        CHECK(router.focused() == nullptr);
+        router.dispatchMouseMove(nullptr, 25.0f, 25.0f);
+        CHECK(router.hovered() == nullptr && !btn->hovered());
+        CHECK(!router.dispatchMouseDown(nullptr, 25.0f, 25.0f, 0, 0));
+        btn->setEnabled(true);
+
+        // Focus traversal (focusNext / focusPrev) skips disabled, hidden, non-focusable, and disabled-parent controls,
+        // and respects tabIndex ordering.
+        auto* disabledBtn = root.emplaceChild<TestControl>();
+        disabledBtn->setFocusable(true);
+        disabledBtn->setEnabled(false);
+
+        auto* hiddenBtn = root.emplaceChild<TestControl>();
+        hiddenBtn->setFocusable(true);
+        hiddenBtn->setVisible(false);
+
+        auto* nonFocusable = root.emplaceChild<TestControl>();
+        nonFocusable->setFocusable(false);
+
+        auto* disabledGroup = root.emplaceChild<UiPanel>();
+        auto* childInDisabledGroup = disabledGroup->emplaceChild<TestControl>();
+        childInDisabledGroup->setFocusable(true);
+        disabledGroup->setEnabled(false);
+        CHECK(!childInDisabledGroup->isEffectivelyEnabled());
+        CHECK(!childInDisabledGroup->canReceiveFocus());
+
+        auto* secondBtn = root.emplaceChild<TestControl>();
+        secondBtn->setFocusable(true);
+        secondBtn->setTabIndex(1);
+
+        auto* firstByTabIndex = root.emplaceChild<TestControl>();
+        firstByTabIndex->setFocusable(true);
+        firstByTabIndex->setTabIndex(-1);
+
+        router.clearFocus();
+        CHECK(router.focusNext() == firstByTabIndex);
+        CHECK(router.focusNext() == btn);
+        CHECK(router.focusNext() == secondBtn);
+        CHECK(router.focusNext() == firstByTabIndex);  // wraps around
+        CHECK(router.focusPrev() == secondBtn);
+        CHECK(router.focusPrev() == btn);
+        CHECK(router.focusPrev() == firstByTabIndex);
+        router.clearFocus();
+        CHECK(!firstByTabIndex->focused());
     }
 }
 

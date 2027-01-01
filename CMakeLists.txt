@@ -227,6 +227,7 @@ add_executable(epsydo
     src/ui/toast_overlay.cpp
     src/ui/ui_address_bar.cpp
     src/ui/ui_breadcrumb_bar.cpp
+    src/ui/ui_button.cpp
     src/ui/ui_control.cpp
     src/ui/ui_dropdown_menu.cpp
     src/ui/ui_font.cpp
@@ -239,6 +240,7 @@ add_executable(epsydo
     src/ui/ui_split_pane.cpp
     src/ui/ui_status_bar.cpp
     src/ui/ui_tab_bar.cpp
+    src/ui/ui_text_area.cpp
     src/ui/ui_text_input.cpp
     src/ui/ui_toolbar.cpp
     src/ui/ui_tree_view.cpp

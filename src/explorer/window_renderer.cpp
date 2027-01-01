@@ -215,6 +215,12 @@ bool WindowRenderer::renderSlot(WindowSlot& slot, const bool waitForPresent, con
     if (revealIfFirst && !win_.shown) {
         win_.windowHost.revealFirstWindow(slot.index);
         win_.shown = true;
+        // Present once more directly into the now-visible HWND so Windows DWM unconditionally
+        // latches the Vulkan swapchain surface on Frame 1.
+        if (win_.surface.presentSlot(slot, /*mustPresent=*/true)) {
+            win_.surface.flushAndWait();
+            flushed = true;
+        }
     }
     return flushed;
 }

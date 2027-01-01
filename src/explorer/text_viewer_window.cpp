@@ -1,24 +1,92 @@
 #include "explorer/text_viewer_window.hpp"
 
 #include "core/logging.hpp"
+#include "ui/container_layouts.hpp"
 #include "ui/ui_icons.hpp"
+#include "ui/ui_menu.hpp"
 
 #include <GLFW/glfw3.h>
 
 #include <algorithm>
 #include <cmath>
-#include <cstddef>
 #include <cstdint>
-#include <sstream>
-#include <stdexcept>
+#include <memory>
 #include <utility>
+#include <vector>
+
+TextViewerWindow::TextViewerWindow() {
+    setupUiTree();
+}
 
 TextViewerWindow::~TextViewerWindow() {
     close(/*invokeOnClosed=*/false);
 }
 
+void TextViewerWindow::setupUiTree() {
+    auto dock = std::make_unique<DockLayout>(rootControl);
+    DockLayout* dockPtr = dock.get();
+    setLayoutManager(std::move(dock));
+
+    headerControl_ = rootControl.emplaceChild<UiInteractiveControl>();
+    headerControl_->setSizeHint({0.0f, 38.0f});
+    dockPtr->setDock(headerControl_, UiDock::Top);
+
+    textArea_ = rootControl.emplaceChild<UiTextArea>();
+    textArea_->highlightMetadataSyntax = true;
+    textArea_->readOnly = true;
+    textArea_->onCopied = [this](const std::string&) {
+        overlays.toast.show("Copied", "Copied to clipboard.", ModalTone::Positive, 1500, /*playChime=*/false);
+        markUiDirty();
+    };
+    dockPtr->setDock(textArea_, UiDock::Fill);
+
+    headerControl_->onCursorShape = [this]() {
+        return (hoveredHeader_ != HeaderPart::None && hoveredHeader_ != HeaderPart::DragArea)
+                ? platform::CursorShape::Hand
+                : platform::CursorShape::Arrow;
+    };
+    headerControl_->onMouseMoveCb = [this](const float x, const float y) -> bool {
+        const HeaderPart hp = hitTestHeader(x, y);
+        if (hp != hoveredHeader_) {
+            hoveredHeader_ = hp;
+            markUiDirty();
+        }
+        return hp != HeaderPart::None;
+    };
+    headerControl_->onMouseLeaveCb = [this]() {
+        if (hoveredHeader_ != HeaderPart::None || pressedHeader_ != HeaderPart::None) {
+            hoveredHeader_ = HeaderPart::None;
+            pressedHeader_ = HeaderPart::None;
+            markUiDirty();
+        }
+    };
+    headerControl_->onMouseDownCb = [this](const float x, const float y, const int button, const int) -> bool {
+        if (button != GLFW_MOUSE_BUTTON_LEFT) return false;
+        const HeaderPart hp = hitTestHeader(x, y);
+        if (hp == HeaderPart::None || hp == HeaderPart::DragArea) return false;
+        pressedHeader_ = hp;
+        markUiDirty();
+        return true;
+    };
+    headerControl_->onMouseUpCb = [this](const float x, const float y, const int button, const int) -> bool {
+        if (button != GLFW_MOUSE_BUTTON_LEFT || pressedHeader_ == HeaderPart::None) return false;
+        const HeaderPart armed = std::exchange(pressedHeader_, HeaderPart::None);
+        markUiDirty();
+        if (hitTestHeader(x, y) == armed) {
+            if (armed == HeaderPart::Close) closeRequested_ = true;
+            else if (armed == HeaderPart::Maximize) toggleMaximize();
+            else if (armed == HeaderPart::Minimize) windowHost_.minimizeWindow();
+        }
+        return true;
+    };
+}
+
 bool TextViewerWindow::needsFrequentTick() const {
     return open_ && (needsRender_ || uiDirty || overlays.toast.isActive());
+}
+
+bool TextViewerWindow::needsCaretBlinkTick() const {
+    return open_ && focused_ && textArea_ != nullptr && textArea_->focused() && !textArea_->readOnly;
 }
 
 float TextViewerWindow::uiDpiScale() const {
@@ -29,17 +97,97 @@ UiFontAtlas& TextViewerWindow::uiFontAtlas() {
     return gfx_->getOrCreateFont(uiDpiScale()).atlas;
 }
 
+void TextViewerWindow::contextMenuUiBounds(int& outOffX, int& outOffY, int& outW, int& outH) const {
+    outOffX = 0;
+    outOffY = 0;
+    outW = 0;
+    outH = 0;
+    if (open_) {
+        windowHost_.getClientSize(0, outW, outH);
+    }
+}
+
+void TextViewerWindow::closeContextMenu() {
+    if (overlays.contextMenu.close()) {
+        markUiDirty();
+    }
+}
+
+void TextViewerWindow::invokeContextMenuAction(const int actionId) {
+    if (textArea_ == nullptr) return;
+    switch (static_cast<ContextAction>(actionId)) {
+        case ContextAction::Undo: textArea_->undo(); break;
+        case ContextAction::Redo: textArea_->redo(); break;
+        case ContextAction::Cut: textArea_->cutSelection(); break;
+        case ContextAction::Copy: textArea_->copySelection(/*fallbackAll=*/false); break;
+        case ContextAction::Paste: textArea_->pasteClipboard(); break;
+        case ContextAction::SelectAll:
+            inputRouter.setFocus(textArea_);
+            textArea_->selectAll();
+            break;
+        default:
+            break;
+    }
+}
+
+void TextViewerWindow::showContextMenu(const int screenX, const int screenY) {
+    if (!open_ || textArea_ == nullptr) return;
+    int cx = 0, cy = 0;
+    if (!windowHost_.screenToClient(0, screenX, screenY, cx, cy)) return;
+    if (!textArea_->bounds().contains(static_cast<float>(cx), static_cast<float>(cy))) return;
+
+    inputRouter.setFocus(textArea_);
+
+    const char* clip = (surface_.activeWindow() != nullptr) ? glfwGetClipboardString(surface_.activeWindow()) : nullptr;
+    const bool hasClip = (clip != nullptr && *clip != '\0');
+    const bool hasSel = textArea_->hasSelection();
+    const bool hasText = !textArea_->text().empty();
+    const bool editable = !textArea_->readOnly;
+
+    UiMenuModel model;
+    auto push = [&](const ContextAction act, const std::string& label, const std::string& shortcut, const bool enabled) {
+        UiMenuItem item;
+        item.actionId = static_cast<int>(act);
+        item.label = label;
+        item.shortcut = shortcut;
+        item.enabled = enabled;
+        model.items.push_back(std::move(item));
+    };
+    auto pushSep = [&]() {
+        UiMenuItem sep;
+        sep.isSeparator = true;
+        model.items.push_back(sep);
+    };
+
+    push(ContextAction::Undo, "Undo", "Ctrl+Z", editable && textArea_->canUndo());
+    push(ContextAction::Redo, "Redo", "Ctrl+Y", editable && textArea_->canRedo());
+    pushSep();
+    push(ContextAction::Cut, "Cut", "Ctrl+X", editable && hasSel);
+    push(ContextAction::Copy, "Copy", "Ctrl+C", hasSel);
+    push(ContextAction::Paste, "Paste", "Ctrl+V", editable && hasClip);
+    pushSep();
+    push(ContextAction::SelectAll, "Select All", "Ctrl+A", hasText);
+
+    overlays.contextMenu.open(std::move(model), static_cast<float>(cx), static_cast<float>(cy),
+            {}, {}, false, false);
+    int fbW = 0, fbH = 0;
+    windowHost_.getClientSize(0, fbW, fbH);
+    overlays.contextMenu.layout(fbW, fbH, uiDpiScale(), uiFontAtlas());
+    markUiDirty();
+}
+
 void TextViewerWindow::open(
         FilamentRuntime& gfx,
         const MonitorBounds& monitor,
         const std::string& title,
         const std::string& text,
-        std::function<void()> onClosed) {
+        std::function<void()> onClosed,
+        const int titleIconLayer) {
     gfx_ = &gfx;
     onClosed_ = std::move(onClosed);
 
     if (open_) {
-        update(title, text);
+        update(title, text, titleIconLayer);
         windowHost_.focusSlot(0);
         return;
     }
@@ -67,12 +215,14 @@ void TextViewerWindow::open(
     uiDirty = true;
     hoveredHeader_ = HeaderPart::None;
     pressedHeader_ = HeaderPart::None;
-    scrollbarDragging_ = false;
-    scrollY_ = 0.0;
     title_ = title;
-    rawText_ = text;
-    linesDirty_ = true;
+    titleIconLayer_ = titleIconLayer;
     overlays.toast.dismiss();
+    overlays.contextMenu.close();
+    inputRouter.clearAll();
+    if (textArea_ != nullptr) {
+        textArea_->setText(text, /*resetUndo=*/true);
+    }
 
     platform::WindowHostCallbacks cb;
     cb.hasCustomChrome = []() { return true; };
@@ -81,6 +231,15 @@ void TextViewerWindow::open(
     };
     cb.hitTestCustomChrome = [this](const int x, const int y) {
         return hitTestChrome(static_cast<float>(x), static_cast<float>(y));
+    };
+    cb.onNonClientMouseDown = [this]() {
+        if (overlays.contextMenu.isOpen()) {
+            closeContextMenu();
+            render(/*waitForPresent=*/false, /*revealIfFirst=*/false);
+        }
+    };
+    cb.onContextMenuRequested = [this](const int sx, const int sy) {
+        showContextMenu(sx, sy);
     };
     cb.onCloseRequested = [this]() { closeRequested_ = true; };
     cb.onNeedRender = [this]() { needsRender_ = true; };
@@ -92,6 +251,9 @@ void TextViewerWindow::open(
     };
     cb.onFocusChanged = [this](const bool f) {
         focused_ = f;
+        if (!f) {
+            closeContextMenu();
+        }
         uiDirty = true;
         needsRender_ = true;
     };
@@ -144,15 +306,20 @@ void TextViewerWindow::open(
     surface_.ensureUiMaterialInitialized(*gfx_, dpi);
 
     open_ = true;
+    inputRouter.setFocus(textArea_);
+    // Populate swapchain while hidden, reveal + focus, then present once more directly into
+    // the visible HWND so Windows DWM unconditionally latches the live Vulkan surface.
     render(/*waitForPresent=*/true, /*revealIfFirst=*/true);
+    windowHost_.focusSlot(0);
 }
 
-void TextViewerWindow::update(const std::string& title, const std::string& text) {
+void TextViewerWindow::update(const std::string& title, const std::string& text, const int titleIconLayer) {
     if (!open_) return;
     title_ = title;
-    rawText_ = text;
-    scrollY_ = 0.0;
-    linesDirty_ = true;
+    titleIconLayer_ = titleIconLayer;
+    if (textArea_ != nullptr) {
+        textArea_->setText(text, /*resetUndo=*/true);
+    }
     windowHost_.setTitle(title_);
     uiDirty = true;
     needsRender_ = true;
@@ -172,6 +339,9 @@ void TextViewerWindow::close(const bool invokeOnClosed) {
     open_ = false;
     shown_ = false;
     closeRequested_ = false;
+    overlays.contextMenu.close();
+    overlays.toast.dismiss();
+    inputRouter.clearAll();
     windowHost_.hideAllSlots();
     if (surface_.engine != nullptr) {
         surface_.flushAndWait();
@@ -196,17 +366,16 @@ void TextViewerWindow::tick() {
         uiDirty = true;
         needsRender_ = true;
     }
+    if (textArea_ != nullptr && textArea_->focused()) {
+        const bool vis = textArea_->isCaretVisibleNow();
+        if (vis != lastCaretVisible_) {
+            lastCaretVisible_ = vis;
+            uiDirty = true;
+            needsRender_ = true;
+        }
+    }
     if (needsRender_ || uiDirty) {
         render(/*waitForPresent=*/false, /*revealIfFirst=*/false);
-    }
-}
-
-void TextViewerWindow::copyAllToClipboard() {
-    if (rawText_.empty()) return;
-    if (platform::copyTextToClipboard(surface_.activeWindow(), rawText_)) {
-        overlays.toast.show("Copied", "Metadata report copied to clipboard.", ModalTone::Positive, 1800, /*playChime=*/false);
-        uiDirty = true;
-        needsRender_ = true;
     }
 }
 
@@ -233,140 +402,23 @@ void TextViewerWindow::toggleMaximize() {
     render(/*waitForPresent=*/true, /*revealIfFirst=*/false);
 }
 
-void TextViewerWindow::rebuildLines() {
-    lines_.clear();
-    if (rawText_.empty() || !textRect_.valid()) {
-        linesDirty_ = false;
-        return;
-    }
-    UiFontAtlas& font = uiFontAtlas();
-    const float maxW = std::max(80.0f, textRect_.width());
-
-    auto wrapSegment = [&](const std::string& src, const bool isHeading) {
-        if (src.empty()) {
-            lines_.push_back({"", false, std::string::npos});
-            return;
-        }
-        const UiFontSize fsz = isHeading ? UiFontSize::RegularBold : UiFontSize::Regular;
-        if (font.measureText(src, fsz).width <= maxW) {
-            const size_t colon = isHeading ? std::string::npos : src.find(": ");
-            lines_.push_back({src, isHeading, colon});
-            return;
-        }
-        // Word-wrap long lines cleanly (with character fallback for unbroken tokens/URLs).
-        size_t start = 0;
-        bool firstSub = true;
-        while (start < src.size()) {
-            std::string rest = src.substr(start);
-            if (font.measureText(rest, fsz).width <= maxW) {
-                const size_t colon = (firstSub && !isHeading) ? rest.find(": ") : std::string::npos;
-                lines_.push_back({std::move(rest), isHeading && firstSub, colon});
-                break;
-            }
-            // Binary search longest UTF-8 prefix that fits maxW.
-            size_t lo = 1;
-            size_t hi = rest.size();
-            size_t fit = 1;
-            while (lo <= hi) {
-                size_t mid = lo + (hi - lo) / 2;
-                while (mid < rest.size() && (static_cast<unsigned char>(rest[mid]) & 0xC0u) == 0x80u) mid++;
-                if (mid > hi) mid = hi;
-                if (font.measureText(rest.substr(0, mid), fsz).width <= maxW) {
-                    fit = mid;
-                    if (mid == hi) break;
-                    lo = mid + 1;
-                } else {
-                    if (mid <= 1) break;
-                    hi = mid - 1;
-                    while (hi > 0 && (static_cast<unsigned char>(rest[hi]) & 0xC0u) == 0x80u) hi--;
-                }
-            }
-            // Prefer breaking at the last space within the fitting prefix.
-            size_t cut = fit;
-            if (cut < rest.size()) {
-                const size_t sp = rest.rfind(' ', cut);
-                if (sp != std::string::npos && sp > 0) {
-                    cut = sp;
-                }
-            }
-            std::string piece = rest.substr(0, cut);
-            const size_t colon = (firstSub && !isHeading) ? piece.find(": ") : std::string::npos;
-            lines_.push_back({std::move(piece), isHeading && firstSub, colon});
-            start += cut;
-            while (start < src.size() && src[start] == ' ') start++;
-            firstSub = false;
-        }
-    };
-
-    std::istringstream in(rawText_);
-    std::string line;
-    while (std::getline(in, line)) {
-        while (!line.empty() && line.back() == '\r') line.pop_back();
-        const bool isHeading =
-                (line.starts_with("===") || line.starts_with("---") ||
-                 (!line.empty() && line.front() == '[' && line.back() == ']'));
-        wrapSegment(line, isHeading);
-    }
-
-    cachedWrapWidth_ = maxW;
-    cachedWrapDpi_ = uiDpiScale();
-    linesDirty_ = false;
-}
-
-void TextViewerWindow::computeLayout(const int fbW, const int fbH) {
-    const float dpi = std::clamp(uiDpiScale(), 1.0f, 3.0f);
-    const float b = static_cast<float>(computeBorderPx(dpi, maximized_));
-    const float x0 = b;
-    const float y0 = b;
-    const float x1 = std::max(x0, static_cast<float>(fbW) - b);
-    const float y1 = std::max(y0, static_cast<float>(fbH) - b);
-
-    const float headerH = dip(38.0f, dpi);
-    headerRect_ = {x0, y0, x1, std::min(y1, y0 + headerH)};
-    bodyRect_ = {x0, headerRect_.y1, x1, y1};
+void TextViewerWindow::computeHeaderRects(const UiRect& headerRect, const float dpi) {
+    minBtnRect_ = {};
+    maxBtnRect_ = {};
+    closeBtnRect_ = {};
+    if (!headerRect.valid()) return;
 
     const float capBtnW = dip(44.0f, dpi);
-    closeBtnRect_ = {x1 - capBtnW, y0, x1, headerRect_.y1};
-    maxBtnRect_ = {closeBtnRect_.x0 - capBtnW, y0, closeBtnRect_.x0, headerRect_.y1};
-    minBtnRect_ = {maxBtnRect_.x0 - capBtnW, y0, maxBtnRect_.x0, headerRect_.y1};
-
-    const float copyW = dip(72.0f, dpi);
-    const float copyH = dip(26.0f, dpi);
-    const float copyY = std::round((headerRect_.y0 + headerRect_.y1 - copyH) * 0.5f);
-    const float copyX1 = minBtnRect_.x0 - dip(8.0f, dpi);
-    copyBtnRect_ = {std::max(x0 + dip(8.0f, dpi), copyX1 - copyW), copyY, copyX1, copyY + copyH};
-
-    const float padX = dip(16.0f, dpi);
-    const float padY = dip(12.0f, dpi);
-    const float sbReserve = dip(18.0f, dpi);
-    textRect_ = {
-        bodyRect_.x0 + padX,
-        bodyRect_.y0 + padY,
-        std::max(bodyRect_.x0 + padX + 40.0f, bodyRect_.x1 - sbReserve - dip(6.0f, dpi)),
-        std::max(bodyRect_.y0 + padY + 20.0f, bodyRect_.y1 - padY),
-    };
-
-    UiFontAtlas& font = uiFontAtlas();
-    lineStepPx_ = std::max(dip(18.0f, dpi), std::ceil(font.lineHeight(UiFontSize::Regular) + dip(3.0f, dpi)));
-
-    if (linesDirty_ || std::abs(cachedWrapWidth_ - textRect_.width()) > 2.0f ||
-        std::abs(cachedWrapDpi_ - dpi) > 0.01f) {
-        rebuildLines();
-    }
-
-    const double totalH = static_cast<double>(lines_.size()) * static_cast<double>(lineStepPx_);
-    const double viewH = static_cast<double>(std::max(1.0f, textRect_.height()));
-    maxScrollY_ = std::max(0.0, totalH - viewH);
-    scrollY_ = std::clamp(scrollY_, 0.0, maxScrollY_);
-    scrollbar_.compute(bodyRect_, dpi, scrollY_, maxScrollY_, viewH);
+    closeBtnRect_ = {headerRect.x1 - capBtnW, headerRect.y0, headerRect.x1, headerRect.y1};
+    maxBtnRect_ = {closeBtnRect_.x0 - capBtnW, headerRect.y0, closeBtnRect_.x0, headerRect.y1};
+    minBtnRect_ = {maxBtnRect_.x0 - capBtnW, headerRect.y0, maxBtnRect_.x0, headerRect.y1};
 }
 
 TextViewerWindow::HeaderPart TextViewerWindow::hitTestHeader(const float px, const float py) const {
-    if (!headerRect_.contains(px, py)) return HeaderPart::None;
+    if (headerControl_ == nullptr || !headerControl_->bounds().contains(px, py)) return HeaderPart::None;
     if (closeBtnRect_.contains(px, py)) return HeaderPart::Close;
     if (maxBtnRect_.contains(px, py)) return HeaderPart::Maximize;
     if (minBtnRect_.contains(px, py)) return HeaderPart::Minimize;
-    if (copyBtnRect_.contains(px, py)) return HeaderPart::Copy;
     return HeaderPart::DragArea;
 }
 
@@ -400,7 +452,10 @@ void TextViewerWindow::render(const bool waitForPresent, const bool revealIfFirs
         slot.viewportWidth = fbW;
         slot.viewportHeight = fbH;
         surface_.setSlotViewport(slot, 0, 0, fbW, fbH);
-        computeLayout(fbW, fbH);
+
+        performLayout(fbW, fbH, maximized_);
+        const UiRect headerRect = (headerControl_ != nullptr) ? headerControl_->bounds() : UiRect{};
+        computeHeaderRects(headerRect, dpi);
 
         UiFontAtlas& font = uiFontAtlas();
         std::vector<UiVertex> vertices;
@@ -412,97 +467,54 @@ void TextViewerWindow::render(const bool waitForPresent, const bool revealIfFirs
             indices.clear();
 
             UiMeshBuilder mb(fbW, fbH, vertices, indices);
+            const UiRenderContext rctx{font, theme, dpi};
 
-            // Titlebar surface + bottom divider
-            mb.rect(headerRect_, theme.titleBarBg);
-            mb.rect(headerRect_.x0, headerRect_.y1 - 1.0f, headerRect_.x1, headerRect_.y1, theme.separator);
+            // Render rootControl (including UiTextArea + its child UiScrollbar).
+            rootControl.render(mb, rctx);
 
-            // Body background
-            mb.rect(bodyRect_, theme.contentBg);
+            // Paint custom titlebar chrome on top of headerControl_'s bounds.
+            if (headerRect.valid()) {
+                const ThemeColor barBg = focused_ ? theme.titleBarBg : theme.titleBarInactiveBg;
+                mb.rect(headerRect, barBg);
+                mb.rect(headerRect.x0, headerRect.y1 - 1.0f, headerRect.x1, headerRect.y1, theme.separator);
 
-            // Window title
-            const float titleX = headerRect_.x0 + dip(14.0f, dpi);
-            const float titleMaxW = std::max(40.0f, copyBtnRect_.x0 - titleX - dip(10.0f, dpi));
-            const std::string titleClip = font.truncateToWidth(title_, UiFontSize::RegularBold, titleMaxW);
-            mb.text(font, titleClip, UiFontSize::RegularBold,
-                    titleX, headerRect_.y0, headerRect_.height(), /*vCenter=*/true,
-                    focused_ ? theme.textPrimary : theme.textSecondary, &headerRect_);
-
-            // Copy button
-            const bool copyHov = (hoveredHeader_ == HeaderPart::Copy);
-            const bool copyPre = (pressedHeader_ == HeaderPart::Copy);
-            const ThemeColor copyBg = copyPre ? theme.itemPressed : (copyHov ? theme.itemHover : theme.addressPillBg);
-            const float btnRad = dip(4.0f, dpi);
-            mb.rect(copyBtnRect_, copyBg, btnRad);
-            mb.rect(copyBtnRect_, theme.addressPillBorder, btnRad, 1.0f);
-            const std::string copyLbl = "Copy";
-            const float copyTw = font.measureText(copyLbl, UiFontSize::Small).width;
-            mb.text(font, copyLbl, UiFontSize::Small,
-                    std::round((copyBtnRect_.x0 + copyBtnRect_.x1 - copyTw) * 0.5f),
-                    copyBtnRect_.y0, copyBtnRect_.height(), /*vCenter=*/true,
-                    theme.textPrimary, &copyBtnRect_);
-
-            // Caption buttons (Minimize, Maximize/Restore, Close)
-            auto drawCapBtn = [&](const UiRect& r, const UiIcon icon, const bool hov, const bool pre, const bool isClose) {
-                if (pre || hov) {
-                    const ThemeColor bg = isClose
-                            ? (pre ? theme.closePressedBg : theme.closeHoverBg)
-                            : (pre ? theme.itemPressed : theme.itemHover);
-                    mb.rect(r, bg);
+                float titleX = headerRect.x0 + dip(10.0f, dpi);
+                const float iconSz = dip(16.0f, dpi);
+                const float cy = (headerRect.y0 + headerRect.y1) * 0.5f;
+                if (titleIconLayer_ >= 0 && titleX + iconSz <= minBtnRect_.x0 - dip(8.0f, dpi)) {
+                    mb.iconQuad(titleX, cy - iconSz * 0.5f, titleX + iconSz, cy + iconSz * 0.5f, titleIconLayer_);
+                    titleX += iconSz + dip(7.0f, dpi);
                 }
-                const ThemeColor fg = (isClose && (hov || pre)) ? ThemeColor{255, 255, 255, 255} : theme.textPrimary;
-                drawUiIcon(mb, font, icon, dip(11.0f, dpi),
-                        (r.x0 + r.x1) * 0.5f, (r.y0 + r.y1) * 0.5f, fg, dpi);
-            };
-            drawCapBtn(minBtnRect_, UiIcon::Minimize,
-                    hoveredHeader_ == HeaderPart::Minimize, pressedHeader_ == HeaderPart::Minimize, false);
-            drawCapBtn(maxBtnRect_, maximized_ ? UiIcon::Restore : UiIcon::Maximize,
-                    hoveredHeader_ == HeaderPart::Maximize, pressedHeader_ == HeaderPart::Maximize, false);
-            drawCapBtn(closeBtnRect_, UiIcon::Close,
-                    hoveredHeader_ == HeaderPart::Close, pressedHeader_ == HeaderPart::Close, true);
+                const float titleMaxW = std::max(40.0f, minBtnRect_.x0 - titleX - dip(10.0f, dpi));
+                const std::string titleClip = font.truncateToWidth(title_, UiFontSize::Regular, titleMaxW);
+                mb.text(font, titleClip, UiFontSize::Regular,
+                        titleX, headerRect.y0, headerRect.height(), /*vCenter=*/true,
+                        focused_ ? theme.textPrimary : theme.textSecondary, &headerRect);
 
-            // Scrollable text lines
-            if (!lines_.empty() && textRect_.valid()) {
-                const size_t firstLine = static_cast<size_t>(std::max(0.0, std::floor(scrollY_ / lineStepPx_)));
-                const size_t visibleCount = static_cast<size_t>(std::ceil(textRect_.height() / lineStepPx_)) + 2u;
-                const size_t endLine = std::min(lines_.size(), firstLine + visibleCount);
-
-                for (size_t i = firstLine; i < endLine; i++) {
-                    const VisualLine& vl = lines_[i];
-                    if (vl.text.empty()) continue;
-                    const float y = std::round(textRect_.y0 + static_cast<float>(i) * lineStepPx_ - static_cast<float>(scrollY_));
-                    if (y + lineStepPx_ < textRect_.y0 || y > textRect_.y1) continue;
-
-                    if (vl.isHeading) {
-                        mb.text(font, vl.text, UiFontSize::RegularBold,
-                                textRect_.x0, y, lineStepPx_, /*vCenter=*/true,
-                                theme.accent, &textRect_);
-                    } else if (vl.colonPos != std::string::npos && vl.colonPos > 0 && vl.colonPos + 2 <= vl.text.size()) {
-                        const std::string keyPart = vl.text.substr(0, vl.colonPos + 2);
-                        const std::string valPart = vl.text.substr(vl.colonPos + 2);
-                        const float keyW = font.measureWidth(keyPart, UiFontSize::Regular);
-                        mb.text(font, keyPart, UiFontSize::Regular,
-                                textRect_.x0, y, lineStepPx_, /*vCenter=*/true,
-                                theme.textSecondary, &textRect_);
-                        mb.text(font, valPart, UiFontSize::Regular,
-                                textRect_.x0 + keyW, y, lineStepPx_, /*vCenter=*/true,
-                                theme.textPrimary, &textRect_);
-                    } else {
-                        mb.text(font, vl.text, UiFontSize::Regular,
-                                textRect_.x0, y, lineStepPx_, /*vCenter=*/true,
-                                theme.textPrimary, &textRect_);
+                auto drawCapBtn = [&](const UiRect& r, const UiIcon icon, const bool hov, const bool pre, const bool isClose) {
+                    if (pre || hov) {
+                        const ThemeColor bg = isClose
+                                ? (pre ? theme.closePressedBg : theme.closeHoverBg)
+                                : (pre ? theme.itemPressed : theme.itemHover);
+                        mb.rect(r, bg);
                     }
-                }
+                    const ThemeColor fg = (isClose && (hov || pre)) ? ThemeColor{255, 255, 255, 255} : theme.textPrimary;
+                    drawUiIcon(mb, font, icon, dip(11.0f, dpi),
+                            (r.x0 + r.x1) * 0.5f, (r.y0 + r.y1) * 0.5f, fg, dpi, nullptr, barBg);
+                };
+                drawCapBtn(minBtnRect_, UiIcon::Minimize,
+                        hoveredHeader_ == HeaderPart::Minimize, pressedHeader_ == HeaderPart::Minimize, false);
+                drawCapBtn(maxBtnRect_, maximized_ ? UiIcon::Restore : UiIcon::Maximize,
+                        hoveredHeader_ == HeaderPart::Maximize, pressedHeader_ == HeaderPart::Maximize, false);
+                drawCapBtn(closeBtnRect_, UiIcon::Close,
+                        hoveredHeader_ == HeaderPart::Close, pressedHeader_ == HeaderPart::Close, true);
             }
-
-            // Scrollbar
-            scrollbar_.draw(mb, font, theme, dpi, scrollbarDragging_, scrollbar_.hoveredPart);
 
             // Outer window border
             const int borderPx = computeBorderPx(dpi, maximized_);
             drawUiWindowBorder(mb, theme, fbW, fbH, dpi, borderPx, focused_);
 
-            // Toast overlay (for Copy feedback)
+            // Overlays (Toast + ContextMenu)
             overlays.appendMeshes(*this, 0, 0, fbW, fbH, dpi, font, vertices, indices);
 
             if (font.atlasGeneration() == genBefore) break;
@@ -528,147 +540,62 @@ void TextViewerWindow::render(const bool waitForPresent, const bool revealIfFirs
     if (revealIfFirst && !shown_) {
         windowHost_.revealFirstWindow(0);
         shown_ = true;
+        // Present once more directly into the now-visible HWND so Windows DWM unconditionally
+        // latches the Vulkan swapchain surface (presents while WS_VISIBLE==0 can be ignored by DWM).
+        if (surface_.presentSlot(slot, /*mustPresent=*/true)) {
+            surface_.flushAndWait();
+        }
     }
 }
 
 void TextViewerWindow::attachGlfwCallbacks(GLFWwindow* window) {
-    glfwSetKeyCallback(window, [](GLFWwindow* w, const int key, const int, const int action, const int mods) {
+    glfwSetKeyCallback(window, [](GLFWwindow* w, const int key, const int scancode, const int action, const int mods) {
         auto* self = static_cast<TextViewerWindow*>(glfwGetWindowUserPointer(w));
-        if (self == nullptr || (action != GLFW_PRESS && action != GLFW_REPEAT)) return;
-        const bool ctrl = (mods & GLFW_MOD_CONTROL) != 0;
-        if (key == GLFW_KEY_ESCAPE || key == GLFW_KEY_Q || (key == GLFW_KEY_I && !ctrl)) {
+        if (self == nullptr) return;
+        if (self->overlays.dispatchKey(*self, key, scancode, action, mods)) return;
+        if (action == GLFW_PRESS && key == GLFW_KEY_ESCAPE) {
             self->closeRequested_ = true;
             return;
         }
-        if (ctrl && key == GLFW_KEY_C) {
-            self->copyAllToClipboard();
-            return;
-        }
-        const double pageStep = std::max(60.0, static_cast<double>(self->textRect_.height()) * 0.85);
-        if (key == GLFW_KEY_DOWN || key == GLFW_KEY_J) {
-            self->scrollY_ = std::clamp(self->scrollY_ + self->lineStepPx_ * 3.0, 0.0, self->maxScrollY_);
-        } else if (key == GLFW_KEY_UP || key == GLFW_KEY_K) {
-            self->scrollY_ = std::clamp(self->scrollY_ - self->lineStepPx_ * 3.0, 0.0, self->maxScrollY_);
-        } else if (key == GLFW_KEY_PAGE_DOWN || key == GLFW_KEY_SPACE) {
-            self->scrollY_ = std::clamp(self->scrollY_ + pageStep, 0.0, self->maxScrollY_);
-        } else if (key == GLFW_KEY_PAGE_UP) {
-            self->scrollY_ = std::clamp(self->scrollY_ - pageStep, 0.0, self->maxScrollY_);
-        } else if (key == GLFW_KEY_HOME) {
-            self->scrollY_ = 0.0;
-        } else if (key == GLFW_KEY_END) {
-            self->scrollY_ = self->maxScrollY_;
-        } else {
-            return;
-        }
-        self->uiDirty = true;
-        self->needsRender_ = true;
+        self->inputRouter.dispatchKey(self, key, scancode, action, mods);
     });
 
-    glfwSetScrollCallback(window, [](GLFWwindow* w, const double, const double yoffset) {
+    glfwSetCharCallback(window, [](GLFWwindow* w, const unsigned int codepoint) {
+        auto* self = static_cast<TextViewerWindow*>(glfwGetWindowUserPointer(w));
+        if (self == nullptr) return;
+        self->inputRouter.dispatchChar(self, codepoint);
+    });
+
+    glfwSetScrollCallback(window, [](GLFWwindow* w, const double xoffset, const double yoffset) {
         auto* self = static_cast<TextViewerWindow*>(glfwGetWindowUserPointer(w));
         if (self == nullptr || yoffset == 0.0) return;
-        const double next = std::clamp(
-                self->scrollY_ - yoffset * static_cast<double>(self->lineStepPx_) * 3.0,
-                0.0, self->maxScrollY_);
-        if (next != self->scrollY_) {
-            self->scrollY_ = next;
-            self->uiDirty = true;
-            self->needsRender_ = true;
-        }
+        self->inputRouter.dispatchScroll(self, static_cast<float>(xoffset), static_cast<float>(yoffset));
     });
 
     glfwSetMouseButtonCallback(window, [](GLFWwindow* w, const int button, const int action, const int mods) {
         auto* self = static_cast<TextViewerWindow*>(glfwGetWindowUserPointer(w));
-        if (self == nullptr || button != GLFW_MOUSE_BUTTON_LEFT) return;
+        if (self == nullptr) return;
         double cx = 0.0, cy = 0.0;
         glfwGetCursorPos(w, &cx, &cy);
-        if (self->overlays.dispatchMouseButton(*self, button, action, mods, cx, cy)) return;
-
-        const float px = static_cast<float>(cx);
-        const float py = static_cast<float>(cy);
-        if (action == GLFW_RELEASE) {
-            if (self->scrollbarDragging_) {
-                self->scrollbarDragging_ = false;
-                self->uiDirty = true;
-                self->needsRender_ = true;
-                return;
-            }
-            const HeaderPart pressed = std::exchange(self->pressedHeader_, HeaderPart::None);
-            if (pressed != HeaderPart::None) {
-                self->uiDirty = true;
-                self->needsRender_ = true;
-                if (self->hitTestHeader(px, py) == pressed) {
-                    if (pressed == HeaderPart::Close) self->closeRequested_ = true;
-                    else if (pressed == HeaderPart::Maximize) self->toggleMaximize();
-                    else if (pressed == HeaderPart::Minimize) self->windowHost_.minimizeWindow();
-                    else if (pressed == HeaderPart::Copy) self->copyAllToClipboard();
-                }
-            }
-            return;
-        }
-
-        if (action != GLFW_PRESS) return;
-        const UiScrollbarPart sbPart = self->scrollbar_.hitTestPart(px, py);
-        if (sbPart != UiScrollbarPart::None) {
-            if (sbPart == UiScrollbarPart::Up || sbPart == UiScrollbarPart::Down) {
-                const double step = static_cast<double>(self->lineStepPx_) * 3.0;
-                self->scrollY_ = std::clamp(
-                        self->scrollY_ + (sbPart == UiScrollbarPart::Up ? -step : step),
-                        0.0, self->maxScrollY_);
-            } else {
-                self->scrollbarDragging_ = true;
-                double jumpY = 0.0;
-                if (self->scrollbar_.beginDrag(py, self->maxScrollY_, self->scrollbarDragOffsetY_, jumpY)) {
-                    self->scrollY_ = jumpY;
-                }
-            }
-            self->uiDirty = true;
-            self->needsRender_ = true;
-            return;
-        }
-
-        const HeaderPart hp = self->hitTestHeader(px, py);
-        if (hp != HeaderPart::None && hp != HeaderPart::DragArea) {
-            self->pressedHeader_ = hp;
-            self->uiDirty = true;
-            self->needsRender_ = true;
+        if (action == GLFW_PRESS) {
+            self->inputRouter.dispatchMouseDown(self, static_cast<float>(cx), static_cast<float>(cy), button, mods);
+        } else if (action == GLFW_RELEASE) {
+            self->inputRouter.dispatchMouseUp(self, static_cast<float>(cx), static_cast<float>(cy), button, mods);
         }
     });
 
     glfwSetCursorPosCallback(window, [](GLFWwindow* w, const double xpos, const double ypos) {
         auto* self = static_cast<TextViewerWindow*>(glfwGetWindowUserPointer(w));
         if (self == nullptr) return;
-        if (self->overlays.dispatchCursorPos(*self, xpos, ypos)) return;
-        const float px = static_cast<float>(xpos);
-        const float py = static_cast<float>(ypos);
+        self->inputRouter.dispatchMouseMove(self, static_cast<float>(xpos), static_cast<float>(ypos));
+    });
 
-        if (self->scrollbarDragging_) {
-            if (glfwGetMouseButton(w, GLFW_MOUSE_BUTTON_LEFT) != GLFW_PRESS) {
-                self->scrollbarDragging_ = false;
-                self->uiDirty = true;
-                self->needsRender_ = true;
-                return;
+    glfwSetCursorEnterCallback(window, [](GLFWwindow* w, const int entered) {
+        if (entered == GLFW_FALSE) {
+            if (auto* self = static_cast<TextViewerWindow*>(glfwGetWindowUserPointer(w)); self != nullptr) {
+                self->inputRouter.dispatchMouseLeave(self);
             }
-            const double next = self->scrollbar_.scrollForThumbTop(py - self->scrollbarDragOffsetY_, self->maxScrollY_);
-            if (next != self->scrollY_) {
-                self->scrollY_ = next;
-                self->uiDirty = true;
-                self->needsRender_ = true;
-            }
-            self->windowHost_.setCursorShape(0, platform::CursorShape::Arrow);
-            return;
         }
-
-        const UiScrollbarPart sbHov = self->scrollbar_.hitTestPart(px, py);
-        const HeaderPart hp = self->hitTestHeader(px, py);
-        if (sbHov != self->scrollbar_.hoveredPart || hp != self->hoveredHeader_) {
-            self->scrollbar_.hoveredPart = sbHov;
-            self->hoveredHeader_ = hp;
-            self->uiDirty = true;
-            self->needsRender_ = true;
-        }
-        const bool hand = (hp != HeaderPart::None && hp != HeaderPart::DragArea);
-        self->windowHost_.setCursorShape(0, hand ? platform::CursorShape::Hand : platform::CursorShape::Arrow);
     });
 
     glfwSetFramebufferSizeCallback(window, [](GLFWwindow* w, const int width, const int height) {

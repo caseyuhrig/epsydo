@@ -76,6 +76,8 @@ struct WindowHost::Impl {
                 return LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_HAND));
             case CursorShape::ResizeEW:
                 return LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_SIZEWE));
+            case CursorShape::IBeam:
+                return LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_IBEAM));
             case CursorShape::Arrow:
             default:
                 return LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_ARROW));
@@ -643,7 +645,7 @@ void WindowHost::setWindowIconForPath(const std::filesystem::path& path, const b
     impl_->lastIconIsDir = isDirectory;
     impl_->hasAppliedWindowIcon = true;
 
-    win32_internal::AppIcons nextCustom = path.empty()
+    win32_internal::AppIcons nextCustom = (!isDirectory && path.empty())
             ? win32_internal::AppIcons{}
             : win32_internal::loadCustomPathIcons(path, isDirectory);
 
@@ -752,6 +754,7 @@ void WindowHost::revealFirstWindow(const int slotIndex) {
     if (slotIndex < 0 || slotIndex >= 2) return;
     impl_->currentActiveSlot = slotIndex;
     auto& slot = impl_->slots[slotIndex];
+    impl_->shown = true;
     if (slot.hwnd != nullptr && IsWindow(slot.hwnd)) {
         impl_->syncOwnerPositionToHwnd(slot.hwnd, /*onlyIfMonitorChanged=*/false);
     }
@@ -767,10 +770,18 @@ void WindowHost::revealFirstWindow(const int slotIndex) {
         SetWindowPos(slot.hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
         BringWindowToTop(slot.hwnd);
         SetForegroundWindow(slot.hwnd);
+        // When launched from Windows Explorer (e.g. double-clicking an image), Explorer can
+        // reclaim foreground lock while we decode & initialize Vulkan. Nudge Z-order above
+        // non-topmost windows via HWND_TOPMOST -> HWND_NOTOPMOST so the new window never opens behind.
+        if (GetForegroundWindow() != slot.hwnd) {
+            SetWindowPos(slot.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+            SetWindowPos(slot.hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+            BringWindowToTop(slot.hwnd);
+            SetForegroundWindow(slot.hwnd);
+        }
         SetFocus(slot.hwnd);
         UpdateWindow(slot.hwnd);
     }
-    impl_->shown = true;
 }
 
 void WindowHost::swapVisibleSlots(const int frontSlot, const int backSlot) {

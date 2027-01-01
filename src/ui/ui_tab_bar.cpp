@@ -240,7 +240,8 @@ UiTabBarHit UiTabBar::hitTestPart(const float px, const float py) const {
 
 void UiTabBar::renderSelf(UiMeshBuilder& mb, const UiRenderContext& ctx) {
     if (!bounds().valid()) return;
-    mb.rect(bounds(), ctx.theme.titleBarBg);
+    const ThemeColor barBg = visual.windowFocused ? ctx.theme.titleBarBg : ctx.theme.titleBarInactiveBg;
+    mb.rect(bounds(), barBg);
     const float s = ctx.dpiScale;
     const float tabRad = dip(6.0f, s);
     const float iconSz = dip(16.0f, s);
@@ -337,7 +338,7 @@ void UiTabBar::renderSelf(UiMeshBuilder& mb, const UiRenderContext& ctx) {
             ctx.theme.iconDefault, s);
     drawUiIcon(mb, ctx.font, visual.maximized ? UiIcon::Restore : UiIcon::Maximize, dip(10.5f, s),
             (btnMaximize.x0 + btnMaximize.x1) * 0.5f, (btnMaximize.y0 + btnMaximize.y1) * 0.5f,
-            ctx.theme.iconDefault, s, nullptr, ctx.theme.titleBarBg);
+            ctx.theme.iconDefault, s, nullptr, barBg);
     const ThemeColor closeCol = visual.closeHovered ? ThemeColor{255, 255, 255, 255} : ctx.theme.iconDefault;
     drawUiIcon(mb, ctx.font, UiIcon::Close, dip(10.5f, s),
             (btnClose.x0 + btnClose.x1) * 0.5f, (btnClose.y0 + btnClose.y1) * 0.5f,

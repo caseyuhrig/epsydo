@@ -28,7 +28,8 @@ struct Theme {
     ThemeColor accent{96, 205, 255, 255};
 
     // Layered Win11 Explorer surfaces (measured from Windows 11 File Explorer).
-    ThemeColor titleBarBg{12, 18, 24, 255};        // Mica-Alt-style darkest top strip
+    ThemeColor titleBarBg{12, 18, 24, 255};        // Mica-Alt-style darkest top strip (focused)
+    ThemeColor titleBarInactiveBg{19, 26, 31, 255}; // Halfway between titleBarBg and activeTabBg (unfocused)
     ThemeColor activeTabBg{26, 33, 38, 255};       // Active tab + address bar band
     ThemeColor tabHoverBg{36, 44, 50, 255};        // Hovered inactive tab
     ThemeColor addressPillBg{39, 46, 50, 255};     // Address bar & search pill fill

@@ -39,6 +39,7 @@ public:
 };
 
 struct UiTabBarVisualState {
+    bool windowFocused = true;
     bool maximized = false;
     int hoveredTabIndex = -1;
     int hoveredCloseTabIndex = -1;

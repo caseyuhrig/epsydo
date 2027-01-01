@@ -439,6 +439,7 @@ void ExplorerWindow::renderExplorerUi(
 
     if (explorerChromeVisible) {
         auto& tv = controls.tabBar->visual;
+        tv.windowFocused = explorerFocused;
         tv.maximized = explorerMaximized;
         tv.draggingTabIndex = tabDragging ? static_cast<int>(tabDragIndex) : -1;
         tv.draggingTabOffsetX = tabDragging ? tabDragOffsetX : 0.0f;
@@ -592,19 +593,37 @@ void ExplorerWindow::refreshMetadataWindow() {
     if (!metadataWindow.isOpen()) return;
     std::string title, text;
     buildMetadataTitleAndText(title, text);
-    metadataWindow.update(title, text);
+    int iconLayer = -1;
+    if (runtime != nullptr) {
+        const std::filesystem::path targetPath = activeContextFilePath();
+        if (!targetPath.empty()) {
+            runtime->gfx.ensureUiInitialized(currentDpiScale());
+            std::error_code ec;
+            const bool isDir = std::filesystem::is_directory(targetPath, ec) && !ec;
+            iconLayer = runtime->navStore.getOrLoadPathIconLayer(runtime->gfx, targetPath, isDir);
+        }
+    }
+    metadataWindow.update(title, text, iconLayer);
 }
 
 void ExplorerWindow::openMetadataWindow() {
     if (runtime == nullptr) return;
     std::string title, text;
     buildMetadataTitleAndText(title, text);
+    int iconLayer = -1;
+    const std::filesystem::path targetPath = activeContextFilePath();
+    if (!targetPath.empty()) {
+        runtime->gfx.ensureUiInitialized(currentDpiScale());
+        std::error_code ec;
+        const bool isDir = std::filesystem::is_directory(targetPath, ec) && !ec;
+        iconLayer = runtime->navStore.getOrLoadPathIconLayer(runtime->gfx, targetPath, isDir);
+    }
     const MonitorBounds mon = monitorForWindow(activeWindow());
     metadataWindow.open(runtime->gfx, mon, title, text, [this]() {
         if (!destroyed && shown) {
             windowHost.focusSlot(surface.activeSlot);
         }
-    });
+    }, iconLayer);
     resetCursorIdle(true);
 }
 

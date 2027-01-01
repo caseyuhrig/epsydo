@@ -586,7 +586,10 @@ static RgbaBitmap extractFileTypeIconRgba(
         }
 
         win32_internal::UniqueIcon hIcon;
-        const int listOrder[2] = {SHIL_JUMBO, SHIL_EXTRALARGE};
+        const int listOrder[2] = {
+            (maxDim >= 64) ? SHIL_JUMBO : ((maxDim <= 32) ? SHIL_LARGE : SHIL_EXTRALARGE),
+            (maxDim >= 64) ? SHIL_EXTRALARGE : SHIL_EXTRALARGE,
+        };
         for (const int listId : listOrder) {
             Microsoft::WRL::ComPtr<IImageList> iml;
             if (SUCCEEDED(SHGetImageList(listId, IID_PPV_ARGS(&iml))) && iml) {
@@ -726,23 +729,39 @@ PathIconResult extractPathIconRgba(
     }
 }
 
+RgbaBitmap extractGenericFolderIconRgba(const int maxDim) {
+    return extractFileTypeIconRgba(std::filesystem::path("folder"), /*isDirectory=*/true, maxDim);
+}
+
 namespace win32_internal {
 
 AppIcons loadCustomPathIcons(const std::filesystem::path& path, const bool isDirectory) {
     AppIcons icons;
     try {
-        if (path.empty()) return icons;
+        if (!isDirectory && path.empty()) return icons;
         ScopedComSta com;
 
         std::filesystem::path full;
         int realIconIdx = -1;
         bool isCustom = false;
-        if (!queryRealAndCustomSysIconIndex(path, isDirectory, full, realIconIdx, isCustom) || !isCustom) {
-            return icons;
+        const bool hasReal = !path.empty() &&
+                queryRealAndCustomSysIconIndex(path, isDirectory, full, realIconIdx, isCustom);
+
+        if (!isDirectory) {
+            // For non-directory windows (e.g. image viewer), keep the app icon unless the file has a custom icon.
+            if (!hasReal || !isCustom) return icons;
+        } else if (!hasReal) {
+            // For directory windows (Explorer), always resolve at least the standard OS folder icon.
+            SHFILEINFOW genericInfo{};
+            if (SHGetFileInfoW(L"folder", FILE_ATTRIBUTE_DIRECTORY, &genericInfo, sizeof(genericInfo),
+                    SHGFI_USEFILEATTRIBUTES | SHGFI_SYSICONINDEX) == 0) {
+                return icons;
+            }
+            realIconIdx = genericInfo.iIcon;
         }
 
         // Load a crisp HiDPI big icon (48x48 SHIL_EXTRALARGE -> 32x32 SHIL_LARGE -> SHGFI_LARGEICON)
-        // and a matching small icon (SHGFI_SMALLICON).
+        // and a matching small icon (16x16 SHIL_SMALL -> SHGFI_SMALLICON).
         const int bigOrder[2] = {SHIL_EXTRALARGE, SHIL_LARGE};
         for (const int listId : bigOrder) {
             Microsoft::WRL::ComPtr<IImageList> iml;
@@ -754,14 +773,28 @@ AppIcons loadCustomPathIcons(const std::filesystem::path& path, const bool isDir
         }
         if (!icons.big) {
             SHFILEINFOW sfi{};
-            if (SHGetFileInfoW(full.c_str(), 0, &sfi, sizeof(sfi), SHGFI_ICON | SHGFI_LARGEICON) != 0) {
+            const wchar_t* qPath = hasReal ? full.c_str() : L"folder";
+            const DWORD attrs = hasReal ? 0u : FILE_ATTRIBUTE_DIRECTORY;
+            const UINT flags = (hasReal ? 0u : SHGFI_USEFILEATTRIBUTES) | SHGFI_ICON | SHGFI_LARGEICON;
+            if (SHGetFileInfoW(qPath, attrs, &sfi, sizeof(sfi), flags) != 0) {
                 icons.big.reset(sfi.hIcon);
             }
         }
 
-        SHFILEINFOW smallInfo{};
-        if (SHGetFileInfoW(full.c_str(), 0, &smallInfo, sizeof(smallInfo), SHGFI_ICON | SHGFI_SMALLICON) != 0) {
-            icons.smallIcon.reset(smallInfo.hIcon);
+        {
+            Microsoft::WRL::ComPtr<IImageList> imlSmall;
+            if (SUCCEEDED(SHGetImageList(SHIL_SMALL, IID_PPV_ARGS(&imlSmall))) && imlSmall) {
+                (void)imlSmall->GetIcon(realIconIdx, ILD_TRANSPARENT, icons.smallIcon.put());
+            }
+        }
+        if (!icons.smallIcon) {
+            SHFILEINFOW smallInfo{};
+            const wchar_t* qPath = hasReal ? full.c_str() : L"folder";
+            const DWORD attrs = hasReal ? 0u : FILE_ATTRIBUTE_DIRECTORY;
+            const UINT flags = (hasReal ? 0u : SHGFI_USEFILEATTRIBUTES) | SHGFI_ICON | SHGFI_SMALLICON;
+            if (SHGetFileInfoW(qPath, attrs, &smallInfo, sizeof(smallInfo), flags) != 0) {
+                icons.smallIcon.reset(smallInfo.hIcon);
+            }
         }
         if (!icons.smallIcon && icons.big) {
             icons.smallIcon.reset(CopyIcon(icons.big.get()));

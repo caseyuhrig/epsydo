@@ -43,6 +43,7 @@ void FileOpsController::confirmAndDelete(
     const DeletePrompt prompt = describeDelete(*plan);
     ModalDialogConfig cfg;
     cfg.tone = ModalTone::Danger;
+    cfg.defaultButton = ModalDefaultButton::Cancel;
     cfg.confirmStyle = ModalConfirmStyle::Tone;
     cfg.title = prompt.title;
     cfg.message = prompt.message;
@@ -254,7 +255,7 @@ void FileOpsController::deletePaths(
                                 finishAll();
                             }
                         },
-                        ModalDefaultButton::Confirm,
+                        ModalDefaultButton::Cancel,
                         ModalConfirmStyle::Tone);
             });
 }

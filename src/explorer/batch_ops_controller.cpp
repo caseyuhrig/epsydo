@@ -489,7 +489,7 @@ void BatchOpsController::checkForDuplicates() {
                                                     win_.fileOps.showDeleteResult(result, "Duplicates Removed", "", "duplicate", "duplicates");
                                                 });
                                     },
-                                    ModalDefaultButton::Confirm,
+                                    ModalDefaultButton::Cancel,
                                     ModalConfirmStyle::Tone);
                         });
             });

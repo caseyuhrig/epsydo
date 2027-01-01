@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -51,7 +52,39 @@ public:
     void setVisible(bool v);
 
     bool enabled() const { return enabled_; }
-    void setEnabled(const bool e) { enabled_ = e; }
+    void setEnabled(bool e);
+
+    bool focusable() const { return focusable_; }
+    void setFocusable(const bool f) { focusable_ = f; }
+
+    int tabIndex() const { return tabIndex_; }
+    void setTabIndex(const int idx) { tabIndex_ = idx; }
+
+    const std::string& tooltip() const { return tooltip_; }
+    void setTooltip(std::string text) { tooltip_ = std::move(text); }
+
+    const std::string& accessibleName() const { return accessibleName_; }
+    void setAccessibleName(std::string name) { accessibleName_ = std::move(name); }
+
+    // Effective hierarchy checks (walking ancestors so hidden/disabled containers propagate).
+    bool isEffectivelyVisible() const;
+    bool isEffectivelyEnabled() const;
+    bool canReceiveFocus() const;
+
+    // Common interactive state flags available to every control.
+    // hovered / pressed / focused are synced automatically by UiInputRouter;
+    // selected is controlled by the widget or its model.
+    bool focused() const { return focused_; }
+    void setFocused(bool f);
+
+    bool selected() const { return selected_; }
+    void setSelected(bool s);
+
+    bool hovered() const { return hovered_; }
+    void setHovered(bool h);
+
+    bool pressed() const { return pressed_; }
+    void setPressed(bool p);
 
     const UiSizeHint& sizeHint() const { return sizeHint_; }
     void setSizeHint(const UiSizeHint& hint);
@@ -87,6 +120,7 @@ public:
     virtual bool onMouseMove(float /*x*/, float /*y*/) { return false; }
     virtual bool onMouseUp(float /*x*/, float /*y*/, int /*button*/, int /*mods*/) { return false; }
     virtual void onMouseLeave() {}
+    virtual void onFocusGained() {}
     virtual void onFocusLost() {}
     virtual bool onScroll(float /*dx*/, float /*dy*/) { return false; }
     virtual bool onKey(int /*key*/, int /*scancode*/, int /*action*/, int /*mods*/) { return false; }
@@ -111,6 +145,14 @@ private:
     UiSizeHint sizeHint_{};
     bool visible_ = true;
     bool enabled_ = true;
+    bool focusable_ = false;
+    int tabIndex_ = 0;
+    bool focused_ = false;
+    bool selected_ = false;
+    bool hovered_ = false;
+    bool pressed_ = false;
+    std::string tooltip_;
+    std::string accessibleName_;
     UiControl* parent_ = nullptr;
     UiInputRouter* inputRouter_ = nullptr;
     IUiWindowHost* windowHost_ = nullptr;

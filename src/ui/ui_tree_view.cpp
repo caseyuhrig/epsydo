@@ -20,6 +20,7 @@ void TreeViewLayout::computeExplicit(const LayoutContext& ctx) {
 }
 
 UiTreeView::UiTreeView() {
+    setFocusable(true);
     scrollbar = emplaceChild<UiScrollbar>();
     setLayoutManager(std::make_unique<TreeViewLayout>(*this));
 }

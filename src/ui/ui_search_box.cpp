@@ -20,6 +20,7 @@ void SearchBoxLayout::computeExplicit(const LayoutContext& ctx) {
 }
 
 UiSearchBox::UiSearchBox() {
+    setFocusable(true);
     setLayoutManager(std::make_unique<SearchBoxLayout>(*this));
 }
 

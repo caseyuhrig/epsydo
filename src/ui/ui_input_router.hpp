@@ -25,8 +25,12 @@ public:
     void releasePointer(UiControl* control = nullptr);
     void setFocus(UiControl* control);
     void clearFocus();
+    // Moves keyboard focus to the next/previous focusable, visible, enabled control in tree/tabIndex order.
+    UiControl* focusNext(bool wrap = true);
+    UiControl* focusPrev(bool wrap = true);
     void clearAll();
     void detachControl(const UiControl* control);
+    void detachSubtree(const UiControl* subtreeRoot);
 
     bool dispatchMouseMove(IUiWindowHost* host, float x, float y);
     bool dispatchMouseDown(IUiWindowHost* host, float x, float y, int button, int mods);

@@ -21,6 +21,7 @@ public:
     int findNavIconLayer(const FilamentRuntime& gfx, const platform::NavNode& node) const;
     int getOrLoadNavIconLayer(FilamentRuntime& gfx, const platform::NavNode& node);
     int getOrLoadFolderIconLayer(FilamentRuntime& gfx, const std::filesystem::path& dir);
+    int getOrLoadPathIconLayer(FilamentRuntime& gfx, const std::filesystem::path& path, bool isDirectory);
 
     void ensureLoaded(FilamentRuntime& gfx);
 
