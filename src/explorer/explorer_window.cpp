@@ -368,7 +368,7 @@ void ExplorerWindow::renderExplorerUi(
     rootControl.render(mb, rctx);
 
     drawExplorerTileOverlays(
-            mb, font, theme, dpi, gridRect(), thumbLayout.cellSize,
+            mb, font, theme, dpi, gridRect(),
             thumbCaptionsVisible, thumbSelection.size(),
             currentVisibleCaptions, currentVisibleTvOverlays, currentSelectedTiles);
 
@@ -378,8 +378,8 @@ void ExplorerWindow::renderExplorerUi(
         const int pad = explorerChromeVisible ? 8 : thumbLayout.pageMargin;
         int firstRow = 0, lastRow = -1;
         m.visibleRowRange(thumbScrollY, pad, firstRow, lastRow);
-        const float starSize = std::clamp(static_cast<float>(thumbLayout.cellSize) * 0.14f, 18.0f, 30.0f);
-        const float margin = 6.0f;
+        const float starSize = favoriteStarSizePx(dpi);
+        const float margin = favoriteStarMarginPx(dpi);
         const float gridTop = static_cast<float>(m.gridY);
         const float gridBot = static_cast<float>(m.gridY + m.gridH);
         for (int row = firstRow; row <= lastRow; row++) {
@@ -390,12 +390,8 @@ void ExplorerWindow::renderExplorerUi(
                 if (!favorites.contains(thumbFiles[idx])) continue;
                 const ThumbTileBox box = m.tileAt(idx, thumbLayout.cellSize, pad);
                 const float cellY = static_cast<float>(m.gridY) + box.y - static_cast<float>(thumbScrollY);
-                const float x1 = box.x + box.w - margin;
-                const float x0 = x1 - starSize;
-                const float y0 = cellY + margin;
-                const float y1 = y0 + starSize;
-                if (y0 < gridTop || y1 > gridBot) continue;
-                mb.star(x0, y0, x1, y1);
+                if (cellY + margin < gridTop || cellY + margin + starSize > gridBot) continue;
+                drawFavoriteStarBadge(mb, box.x + box.w, cellY, dpi, std::min(box.w, box.h));
             }
         }
     }

@@ -48,15 +48,9 @@ void WindowRenderer::appendImageFavoriteStar(
         imgTop = (vpH - imgH) * 0.5f;
     }
 
-    const float starSize = std::clamp(std::min(imgW, imgH) * 0.07f, 20.0f, 40.0f);
-    const float margin = std::clamp(starSize * 0.30f, 6.0f, 14.0f);
-    const float x1 = imgRight - margin;
-    const float x0 = x1 - starSize;
-    const float y0 = imgTop + margin;
-    const float y1 = y0 + starSize;
-
+    const float dpi = std::clamp(win_.currentDpiScale(), 1.0f, 3.0f);
     UiMeshBuilder mb(uiW, uiH, vertices, indices);
-    mb.star(x0, y0, x1, y1);
+    drawFavoriteStarBadge(mb, imgRight, imgTop, dpi, std::min(imgW, imgH));
 }
 
 void WindowRenderer::applyExplorerRoundedCorners() {

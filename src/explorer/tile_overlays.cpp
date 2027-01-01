@@ -41,7 +41,6 @@ void drawTileTvOverlays(
         UiFontAtlas& font,
         const float s,
         const UiRect& gridRect,
-        const int thumbCellSize,
         const bool captionsVisible,
         const std::vector<ExplorerTileTvOverlay>& visibleTvOverlays) {
     const float padRight = dip(8.0f, s);
@@ -50,7 +49,8 @@ void drawTileTvOverlays(
     const float subGap = dip(4.0f, s);
     const float capHSmall = font.textHeight(UiFontSize::Small);
     const float bottomReserve = captionsVisible ? (capHSmall + dip(10.0f, s)) : dip(8.0f, s);
-    const float starSize = std::clamp(static_cast<float>(thumbCellSize) * 0.14f, 18.0f, 30.0f);
+    const float starSize = favoriteStarSizePx(s);
+    const float starMargin = favoriteStarMarginPx(s);
 
     auto wrapTitleTwoLines = [&](const std::string& title, const UiFontSize sz,
                                  const float maxW, const bool allowTwoLines) -> std::vector<std::string> {
@@ -92,7 +92,7 @@ void drawTileTvOverlays(
             rightInset = std::max(rightInset, dip(7.0f, s) + dip(20.0f, s) + dip(6.0f, s));
         }
         if (ov.isStarred) {
-            rightInset = std::max(rightInset, 6.0f + starSize + dip(5.0f, s));
+            rightInset = std::max(rightInset, starMargin + starSize + dip(5.0f, s));
         }
 
         // Avoid colliding with the top-left 2/3-height mini-poster on widescreen scene cards.
@@ -216,7 +216,6 @@ void drawExplorerTileOverlays(
         const Theme& theme,
         const float dpiScale,
         const UiRect& gridRect,
-        const int thumbCellSize,
         const bool captionsVisible,
         const size_t selectedCount,
         const std::vector<ExplorerTileCaption>& visibleCaptions,
@@ -227,7 +226,7 @@ void drawExplorerTileOverlays(
         drawTileFilenameCaptions(mb, font, dpiScale, gridRect, visibleCaptions);
     }
     if (!visibleTvOverlays.empty()) {
-        drawTileTvOverlays(mb, font, dpiScale, gridRect, thumbCellSize, captionsVisible, visibleTvOverlays);
+        drawTileTvOverlays(mb, font, dpiScale, gridRect, captionsVisible, visibleTvOverlays);
     }
     if (selectedCount > 1 && !visibleSelectedTiles.empty()) {
         drawTileSelectionBadges(mb, font, theme, dpiScale, gridRect, visibleSelectedTiles);
