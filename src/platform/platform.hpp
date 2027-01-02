@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+struct GLFWmonitor;
 struct GLFWwindow;
 
 namespace platform {
@@ -19,6 +20,13 @@ struct Rect {
     int y = 0;
     int width = 0;
     int height = 0;
+};
+
+struct MonitorBounds {
+    int x = 0;
+    int y = 0;
+    int width = 1920;
+    int height = 1080;
 };
 
 struct PixelRect {
@@ -164,6 +172,8 @@ SystemThemeInfo querySystemThemeInfo();
 Rect monitorBoundsAtCursor();
 Rect monitorWorkAreaAtCursor();
 Rect monitorWorkAreaAtPoint(int screenX, int screenY);
+MonitorBounds boundsOfMonitor(GLFWmonitor* monitor);
+MonitorBounds monitorForWindow(GLFWwindow* window);
 bool cursorScreenPos(int& outX, int& outY);
 bool isPrimaryMouseButtonDown();
 bool isControlKeyDown();
@@ -210,6 +220,7 @@ private:
 
 // --- Clipboard, Shell, & File Operations ---
 bool copyTextToClipboard(GLFWwindow* window, const std::string& utf8Text);
+std::string readTextFromClipboard(GLFWwindow* window);
 bool copyRgbaImageToClipboard(GLFWwindow* window, const uint8_t* rgba, int width, int height);
 void revealInFileManager(const std::filesystem::path& filePath);
 bool openFileWithDefaultApp(const std::filesystem::path& filePath);

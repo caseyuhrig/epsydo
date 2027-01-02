@@ -1,4 +1,5 @@
 #include "ui/ui_font.hpp"
+#include "ui/ui_text_input.hpp"
 
 #include <cobbletext/cobbletext.hpp>
 #include <ft2build.h>
@@ -193,26 +194,6 @@ struct UiFontAtlas::Impl {
     std::unordered_map<std::string, ShapedRun> lineCache[static_cast<int>(UiFontSize::Count)];
     std::unordered_map<ParagraphCacheKey, ShapedRun, ParagraphCacheKeyHash> paragraphCache;
     std::unordered_map<uint64_t, ShapedRun> iconCache;
-
-    static std::string encodeUtf8Codepoint(const uint32_t cp) {
-        std::string out;
-        if (cp < 0x80u) {
-            out.push_back(static_cast<char>(cp));
-        } else if (cp < 0x800u) {
-            out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
-            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
-        } else if (cp < 0x10000u) {
-            out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
-            out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
-            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
-        } else {
-            out.push_back(static_cast<char>(0xF0u | (cp >> 18)));
-            out.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
-            out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
-            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
-        }
-        return out;
-    }
 
     bool readFontFileBytes(const std::filesystem::path& fontPath, std::vector<uint8_t>& outBytes) const {
         outBytes.clear();

@@ -402,6 +402,19 @@ bool copyTextToClipboard(GLFWwindow* window, const std::string& utf8Text) {
     return true;
 }
 
+std::string readTextFromClipboard(GLFWwindow* window) {
+    if (!IsClipboardFormatAvailable(CF_UNICODETEXT)) return {};
+    ScopedClipboard clip(win32_internal::hwndOf(window));
+    if (!clip) return {};
+    HANDLE hData = GetClipboardData(CF_UNICODETEXT);
+    if (hData == nullptr) return {};
+    const auto* wide = static_cast<const wchar_t*>(GlobalLock(hData));
+    if (wide == nullptr) return {};
+    std::wstring copy(wide);
+    GlobalUnlock(hData);
+    return win32_internal::wideToUtf8(copy);
+}
+
 bool copyRgbaImageToClipboard(GLFWwindow* window, const uint8_t* rgba, const int width, const int height) {
     if (rgba == nullptr || width <= 0 || height <= 0) return false;
     const size_t pixelBytes = static_cast<size_t>(width) * static_cast<size_t>(height) * 4u;

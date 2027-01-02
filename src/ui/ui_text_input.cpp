@@ -2,8 +2,6 @@
 #include "platform/platform.hpp"
 #include "ui/ui_input_types.hpp"
 
-#include <GLFW/glfw3.h>
-
 #include <algorithm>
 #include <cmath>
 
@@ -163,15 +161,14 @@ bool UiTextInput::handleStandardKey(
         return true;
     }
     if (ctrlOnly && key == ui_input::kKeyV) {
-        if (clipboardWindow != nullptr) {
-            if (const char* clip = glfwGetClipboardString(clipboardWindow); clip != nullptr && *clip != '\0') {
-                std::string clean;
-                for (const char* p = clip; *p != '\0'; ++p) {
-                    if (*p == '\r' || *p == '\n') break;
-                    clean.push_back(*p);
-                }
-                outTextChanged = insertUtf8(clean);
+        const std::string clip = platform::readTextFromClipboard(clipboardWindow);
+        if (!clip.empty()) {
+            std::string clean;
+            for (const char ch : clip) {
+                if (ch == '\r' || ch == '\n') break;
+                clean.push_back(ch);
             }
+            outTextChanged = insertUtf8(clean);
         }
         return true;
     }

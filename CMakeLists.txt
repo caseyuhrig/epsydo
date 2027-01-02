@@ -245,7 +245,6 @@ add_executable(epsydo
     src/ui/ui_toolbar.cpp
     src/ui/ui_tree_view.cpp
     src/ui/ui_window.cpp
-    src/ui/ui_window_frame.cpp
     src/explorer/view_mode/empty_folder_view_mode.cpp
     src/explorer/view_mode/explorer_view_mode.cpp
     src/explorer/view_mode/image_view_mode.cpp

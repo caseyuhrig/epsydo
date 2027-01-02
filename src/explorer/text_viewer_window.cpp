@@ -99,8 +99,7 @@ void TextViewerWindow::showContextMenu(const int screenX, const int screenY) {
 
     inputRouter.setFocus(textArea_);
 
-    const char* clip = (surface_.activeWindow() != nullptr) ? glfwGetClipboardString(surface_.activeWindow()) : nullptr;
-    const bool hasClip = (clip != nullptr && *clip != '\0');
+    const bool hasClip = !platform::readTextFromClipboard(surface_.activeWindow()).empty();
     const bool hasSel = textArea_->hasSelection();
     const bool hasText = !textArea_->text().empty();
     const bool editable = !textArea_->readOnly;
@@ -421,7 +420,7 @@ void TextViewerWindow::render(const bool waitForPresent, const bool revealIfFirs
 
             // Outer window border
             const int borderPx = computeBorderPx(dpi, maximized_);
-            drawUiWindowBorder(mb, theme, fbW, fbH, dpi, borderPx, focused_);
+            drawWindowBorder(mb, fbW, fbH, dpi, borderPx, focused_);
 
             // Overlays (Toast + ContextMenu)
             overlays.appendMeshes(*this, 0, 0, fbW, fbH, dpi, font, vertices, indices);

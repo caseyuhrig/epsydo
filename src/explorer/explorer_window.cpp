@@ -396,7 +396,7 @@ void ExplorerWindow::renderExplorerUi(
         }
     }
 
-    drawUiWindowBorder(mb, theme, fbWidth, fbHeight, dpi, borderPx, explorerFocused);
+    drawWindowBorder(mb, fbWidth, fbHeight, dpi, borderPx, explorerFocused);
 }
 
 // =============================================================================

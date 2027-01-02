@@ -1,7 +1,6 @@
 #include "ui/toast_overlay.hpp"
 #include "platform/platform.hpp"
-
-#include <GLFW/glfw3.h>
+#include "ui/ui_input_types.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -330,7 +329,7 @@ bool ToastOverlay::isVisible(const IUiWindowHost& host) const {
 bool ToastOverlay::onMouseButton(
         IUiWindowHost& host, const int button, const int action, const int, const double cx, const double cy) {
     if (!isVisible(host) || !layout_.card.valid()) return false;
-    if (button == GLFW_MOUSE_BUTTON_LEFT && action == GLFW_PRESS &&
+    if (button == ui_input::kMouseLeft && action == ui_input::kPress &&
         layout_.card.contains(static_cast<float>(cx), static_cast<float>(cy))) {
         host.dismissToast();
         return true;

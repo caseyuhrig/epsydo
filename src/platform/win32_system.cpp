@@ -486,6 +486,38 @@ Rect monitorWorkAreaAtCursor() {
     return monitorWorkAreaAtPoint(pt.x, pt.y);
 }
 
+MonitorBounds boundsOfMonitor(GLFWmonitor* monitor) {
+    MonitorBounds bounds;
+    if (monitor == nullptr) return bounds;
+    glfwGetMonitorPos(monitor, &bounds.x, &bounds.y);
+    if (const GLFWvidmode* mode = glfwGetVideoMode(monitor)) {
+        bounds.width = mode->width;
+        bounds.height = mode->height;
+    }
+    return bounds;
+}
+
+MonitorBounds monitorForWindow(GLFWwindow* window) {
+    if (window != nullptr) {
+        int wx = 0, wy = 0, ww = 0, wh = 0;
+        glfwGetWindowPos(window, &wx, &wy);
+        glfwGetWindowSize(window, &ww, &wh);
+        const int cx = wx + ww / 2;
+        const int cy = wy + wh / 2;
+
+        int count = 0;
+        GLFWmonitor** monitors = glfwGetMonitors(&count);
+        for (int i = 0; i < count; i++) {
+            const MonitorBounds bounds = boundsOfMonitor(monitors[i]);
+            if (cx >= bounds.x && cx < bounds.x + bounds.width &&
+                cy >= bounds.y && cy < bounds.y + bounds.height) {
+                return bounds;
+            }
+        }
+    }
+    return boundsOfMonitor(glfwGetPrimaryMonitor());
+}
+
 bool cursorScreenPos(int& outX, int& outY) {
     POINT pt{};
     if (!GetCursorPos(&pt)) return false;

@@ -3,8 +3,6 @@
 #include "ui/modal_dialog.hpp"
 #include "ui/ui_input_types.hpp"
 
-#include <GLFW/glfw3.h>
-
 #include <string>
 #include <utility>
 
@@ -15,10 +13,10 @@ bool ModalOverlay::isVisible(const IUiWindowHost& host) const {
 bool ModalOverlay::onKey(
         IUiWindowHost& host, const int key, const int, const int action, const int mods) {
     if (!host.isModalActive()) return false;
-    if (action != GLFW_PRESS && action != GLFW_REPEAT) return true;
+    if (action != ui_input::kPress && action != ui_input::kRepeat) return true;
     ModalDialogState& st = host.modalState();
-    if (action == GLFW_PRESS) {
-        if (key == GLFW_KEY_ESCAPE) {
+    if (action == ui_input::kPress) {
+        if (key == ui_input::kKeyEscape) {
             if (st.config.isProgress) {
                 if (!st.progressCanceling) {
                     st.progressCanceling = true;
@@ -30,7 +28,7 @@ bool ModalOverlay::onKey(
             }
             return true;
         }
-        if (key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER) {
+        if (key == ui_input::kKeyEnter || key == ui_input::kKeyKpEnter) {
             if (!st.config.isProgress && !st.config.hasInput &&
                 st.focusedButton == ModalHitId::CancelButton) {
                 st.accepted = false;
@@ -41,25 +39,25 @@ bool ModalOverlay::onKey(
             return true;
         }
         if (st.hasBothButtons() && !st.config.hasInput) {
-            if (key == GLFW_KEY_TAB) {
+            if (key == ui_input::kKeyTab) {
                 st.focusedButton = (st.focusedButton == ModalHitId::CancelButton)
                         ? ModalHitId::ConfirmButton
                         : ModalHitId::CancelButton;
                 host.markUiDirty();
                 return true;
             }
-            if (key == GLFW_KEY_LEFT && st.focusedButton != ModalHitId::CancelButton) {
+            if (key == ui_input::kKeyLeft && st.focusedButton != ModalHitId::CancelButton) {
                 st.focusedButton = ModalHitId::CancelButton;
                 host.markUiDirty();
                 return true;
             }
-            if (key == GLFW_KEY_RIGHT && st.focusedButton != ModalHitId::ConfirmButton) {
+            if (key == ui_input::kKeyRight && st.focusedButton != ModalHitId::ConfirmButton) {
                 st.focusedButton = ModalHitId::ConfirmButton;
                 host.markUiDirty();
                 return true;
             }
         }
-        if (key == GLFW_KEY_SPACE && !st.config.hasInput) {
+        if (key == ui_input::kKeySpace && !st.config.hasInput) {
             if (st.hasCheckbox()) {
                 st.toggleCheckbox();
                 host.markUiDirty();
@@ -101,12 +99,12 @@ bool ModalOverlay::onChar(IUiWindowHost& host, const unsigned int codepoint) {
 bool ModalOverlay::onMouseButton(
         IUiWindowHost& host, const int button, const int action, const int, const double cx, const double cy) {
     if (!host.isModalActive()) return false;
-    if (button != GLFW_MOUSE_BUTTON_LEFT) return true;
+    if (button != ui_input::kMouseLeft) return true;
     ModalDialogState& st = host.modalState();
     const ModalDialogLayout& layout = host.modalLayout();
     const ModalHitId hit = hitTestModalDialog(
             layout, st, static_cast<float>(cx), static_cast<float>(cy));
-    if (action == GLFW_PRESS) {
+    if (action == ui_input::kPress) {
         if (hit == ModalHitId::InputBox && st.config.hasInput) {
             const size_t pos = st.byteIndexForInputX(
                     layout, host.uiFontAtlas(), static_cast<float>(cx));
@@ -116,7 +114,7 @@ bool ModalOverlay::onMouseButton(
             st.pressed = hit;
         }
         host.markUiDirty();
-    } else if (action == GLFW_RELEASE) {
+    } else if (action == ui_input::kRelease) {
         st.draggingSelection = false;
         const ModalHitId pressed = std::exchange(st.pressed, ModalHitId::None);
         host.markUiDirty();
@@ -143,8 +141,7 @@ bool ModalOverlay::onCursorPos(IUiWindowHost& host, const double cx, const doubl
     ModalDialogState& st = host.modalState();
     const ModalDialogLayout& layout = host.modalLayout();
     if (st.draggingSelection && st.config.hasInput) {
-        GLFWwindow* window = host.uiNativeWindow();
-        if (window == nullptr || glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) != GLFW_PRESS) {
+        if (!platform::isPrimaryMouseButtonDown()) {
             st.draggingSelection = false;
         } else {
             st.caretPos = st.byteIndexForInputX(

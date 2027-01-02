@@ -1,6 +1,5 @@
 #include "ui/dropdown_overlay.hpp"
-
-#include <GLFW/glfw3.h>
+#include "ui/ui_input_types.hpp"
 
 #include <cmath>
 #include <utility>
@@ -53,17 +52,17 @@ bool DropdownOverlay::wantsClientHitTest(const IUiWindowHost&, const int cx, con
 bool DropdownOverlay::onKey(
         IUiWindowHost& host, const int key, const int, const int action, const int) {
     if (!open_) return false;
-    if (action != GLFW_PRESS && action != GLFW_REPEAT) return true;
+    if (action != ui_input::kPress && action != ui_input::kRepeat) return true;
 
     UiMenuKey mk = UiMenuKey::None;
     switch (key) {
-        case GLFW_KEY_ESCAPE: mk = UiMenuKey::Escape; break;
-        case GLFW_KEY_UP:     mk = UiMenuKey::Up; break;
-        case GLFW_KEY_DOWN:   mk = UiMenuKey::Down; break;
-        case GLFW_KEY_LEFT:   mk = UiMenuKey::Left; break;
-        case GLFW_KEY_RIGHT:  mk = UiMenuKey::Right; break;
-        case GLFW_KEY_ENTER:
-        case GLFW_KEY_KP_ENTER: mk = UiMenuKey::Enter; break;
+        case ui_input::kKeyEscape: mk = UiMenuKey::Escape; break;
+        case ui_input::kKeyUp:     mk = UiMenuKey::Up; break;
+        case ui_input::kKeyDown:   mk = UiMenuKey::Down; break;
+        case ui_input::kKeyLeft:   mk = UiMenuKey::Left; break;
+        case ui_input::kKeyRight:  mk = UiMenuKey::Right; break;
+        case ui_input::kKeyEnter:
+        case ui_input::kKeyKpEnter: mk = UiMenuKey::Enter; break;
         default: break;
     }
     if (mk == UiMenuKey::None) return false;
@@ -102,8 +101,8 @@ bool DropdownOverlay::onMouseButton(
     const float px = static_cast<float>(cx - uiOffX);
     const float py = static_cast<float>(cy - uiOffY);
 
-    if (button == GLFW_MOUSE_BUTTON_RIGHT) {
-        if (action == GLFW_PRESS) {
+    if (button == ui_input::kMouseRight) {
+        if (action == ui_input::kPress) {
             if (callbacks_.onDismiss) callbacks_.onDismiss();
             else close();
             host.markUiDirty();
@@ -111,8 +110,8 @@ bool DropdownOverlay::onMouseButton(
         return false;
     }
 
-    if (button != GLFW_MOUSE_BUTTON_LEFT) {
-        if (action == GLFW_PRESS) {
+    if (button != ui_input::kMouseLeft) {
+        if (action == ui_input::kPress) {
             if (callbacks_.onDismiss) callbacks_.onDismiss();
             else close();
             host.markUiDirty();
@@ -122,7 +121,7 @@ bool DropdownOverlay::onMouseButton(
 
     const bool inside = menu_.hitTestAnyPanel(px, py);
     if (!inside) {
-        if (action == GLFW_PRESS) {
+        if (action == ui_input::kPress) {
             if (callbacks_.onPressOutside && callbacks_.onPressOutside(px, py)) {
                 host.markUiDirty();
                 return true;
@@ -134,7 +133,7 @@ bool DropdownOverlay::onMouseButton(
         return true;
     }
 
-    const bool isPress = (action == GLFW_PRESS);
+    const bool isPress = (action == ui_input::kPress);
     const UiMenu::ClickResult res = menu_.onMouseButton(px, py, true, isPress, uiW, uiH, dpi, font);
     if (res.closed) {
         if (callbacks_.onDismiss) callbacks_.onDismiss();

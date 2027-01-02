@@ -1,6 +1,5 @@
 #include "ui/context_menu_overlay.hpp"
-
-#include <GLFW/glfw3.h>
+#include "ui/ui_input_types.hpp"
 
 #include <utility>
 
@@ -42,16 +41,16 @@ bool ContextMenuOverlay::wantsClientHitTest(const IUiWindowHost& host, const int
 bool ContextMenuOverlay::onKey(
         IUiWindowHost& host, const int key, const int, const int action, const int) {
     if (!menu_.isOpen()) return false;
-    if (action == GLFW_PRESS || action == GLFW_REPEAT) {
+    if (action == ui_input::kPress || action == ui_input::kRepeat) {
         UiMenuKey mk = UiMenuKey::None;
         switch (key) {
-            case GLFW_KEY_UP: mk = UiMenuKey::Up; break;
-            case GLFW_KEY_DOWN: mk = UiMenuKey::Down; break;
-            case GLFW_KEY_LEFT: mk = UiMenuKey::Left; break;
-            case GLFW_KEY_RIGHT: mk = UiMenuKey::Right; break;
-            case GLFW_KEY_ENTER:
-            case GLFW_KEY_KP_ENTER: mk = UiMenuKey::Enter; break;
-            case GLFW_KEY_ESCAPE: mk = UiMenuKey::Escape; break;
+            case ui_input::kKeyUp: mk = UiMenuKey::Up; break;
+            case ui_input::kKeyDown: mk = UiMenuKey::Down; break;
+            case ui_input::kKeyLeft: mk = UiMenuKey::Left; break;
+            case ui_input::kKeyRight: mk = UiMenuKey::Right; break;
+            case ui_input::kKeyEnter:
+            case ui_input::kKeyKpEnter: mk = UiMenuKey::Enter; break;
+            case ui_input::kKeyEscape: mk = UiMenuKey::Escape; break;
             default: break;
         }
         if (mk != UiMenuKey::None) {
@@ -74,7 +73,7 @@ bool ContextMenuOverlay::onKey(
 bool ContextMenuOverlay::onMouseButton(
         IUiWindowHost& host, const int button, const int action, const int, const double cx, const double cy) {
     if (!menu_.isOpen()) return false;
-    if (button == GLFW_MOUSE_BUTTON_RIGHT) {
+    if (button == ui_input::kMouseRight) {
         // Let WM_CONTEXTMENU open a fresh menu at the new click location.
         return true;
     }
@@ -83,8 +82,8 @@ bool ContextMenuOverlay::onMouseButton(
     const UiMenu::ClickResult res = menu_.onMouseButton(
             static_cast<float>(cx - uiOffX),
             static_cast<float>(cy - uiOffY),
-            button == GLFW_MOUSE_BUTTON_LEFT,
-            action == GLFW_PRESS,
+            button == ui_input::kMouseLeft,
+            action == ui_input::kPress,
             uiW, uiH, host.uiDpiScale(), host.uiFontAtlas());
     if (res.invokedActionId != 0) {
         host.invokeContextMenuAction(res.invokedActionId);

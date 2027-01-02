@@ -6,7 +6,7 @@
 #include "ui/ui_control.hpp"
 #include "ui/ui_input_router.hpp"
 #include "ui/ui_overlay_stack.hpp"
-#include "ui/ui_window_frame.hpp"
+#include "ui/ui_primitives.hpp"
 #include "ui/ui_window_host.hpp"
 
 #include <memory>
@@ -41,6 +41,10 @@ public:
     platform::ChromeHit hitTestWindowChrome(
             int fbWidth, int fbHeight, float dpiScale, bool maximized,
             float px, float py, bool isCaptionDrag) const;
+    void drawWindowBorder(
+            UiMeshBuilder& mb,
+            int fbWidth, int fbHeight, float dpiScale,
+            int borderPx, bool focused) const;
 
     // Default IUiWindowHost implementations (subclasses override only what they need)
     const Theme& uiTheme() const override { return theme; }

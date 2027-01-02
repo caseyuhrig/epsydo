@@ -224,7 +224,11 @@ void attachViewerGlfwCallbacks(GLFWwindow* window) {
                     a->thumbGrid.stopVideoPreview();
                 }
             }
-        } catch (...) {}
+        } catch (const std::exception& e) {
+            logError(std::string("onCursorEnter exception: ") + e.what());
+        } catch (...) {
+            logError("onCursorEnter unknown exception");
+        }
     });
     glfwSetScrollCallback(window, [](GLFWwindow* w, double x, double y) {
         try { onScroll(w, x, y); }

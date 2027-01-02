@@ -6,9 +6,6 @@
 #include <cmath>
 #include <cstdint>
 
-struct GLFWmonitor;
-struct GLFWwindow;
-
 // Window sizing & backdrop constants shared across borderless application windows.
 constexpr int DEFAULT_WINDOW_WIDTH = 800;
 constexpr int DEFAULT_WINDOW_HEIGHT = 600;
@@ -27,20 +24,13 @@ constexpr WindowId INVALID_WINDOW_ID = 0;
 
 using WindowRect = platform::Rect;
 using PixelRect = platform::PixelRect;
-
-struct MonitorBounds {
-    int x = 0;
-    int y = 0;
-    int width = 1920;
-    int height = 1080;
-};
+using MonitorBounds = platform::MonitorBounds;
+using platform::boundsOfMonitor;
+using platform::monitorForWindow;
 
 inline platform::Rect toPlatformRect(const MonitorBounds& m) {
     return {m.x, m.y, m.width, m.height};
 }
-
-MonitorBounds boundsOfMonitor(GLFWmonitor* monitor);
-MonitorBounds monitorForWindow(GLFWwindow* window);
 
 // Sizes a window to contentWidth x contentHeight (clamped to 80% if larger), centered on monitor.
 inline WindowRect centeredWindowRect(const int contentWidth, const int contentHeight, const MonitorBounds& monitor) {

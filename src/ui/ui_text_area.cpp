@@ -2,8 +2,6 @@
 #include "ui/ui_text_input.hpp"
 #include "ui/ui_window_host.hpp"
 
-#include <GLFW/glfw3.h>
-
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -140,9 +138,8 @@ bool UiTextArea::cutSelection() {
 bool UiTextArea::pasteClipboard() {
     if (readOnly) return false;
     GLFWwindow* nativeWin = (windowHost() != nullptr) ? windowHost()->uiNativeWindow() : nullptr;
-    if (nativeWin == nullptr) return false;
-    const char* clip = glfwGetClipboardString(nativeWin);
-    if (clip == nullptr || *clip == '\0') return false;
+    const std::string clip = platform::readTextFromClipboard(nativeWin);
+    if (clip.empty()) return false;
     return insertUtf8Internal(normalizeNewlines(clip), /*recordUndo=*/true);
 }
 
@@ -470,7 +467,7 @@ void UiTextArea::selectLineAt(const size_t bytePos) {
 }
 
 bool UiTextArea::onMouseDown(const float x, const float y, const int button, const int mods) {
-    if (button != GLFW_MOUSE_BUTTON_LEFT || windowHost() == nullptr) return false;
+    if (button != ui_input::kMouseLeft || windowHost() == nullptr) return false;
     requestFocus();
     UiFontAtlas& font = windowHost()->uiFontAtlas();
     ensureWrapUpToDate(font, windowHost()->uiDpiScale());
@@ -495,7 +492,7 @@ bool UiTextArea::onMouseDown(const float x, const float y, const int button, con
         return true;
     }
 
-    const bool shift = (mods & GLFW_MOD_SHIFT) != 0;
+    const bool shift = (mods & ui_input::kModShift) != 0;
     caretByte_ = pos;
     if (!shift) selAnchorByte_ = pos;
     preferredCaretX_ = -1.0f;
@@ -535,7 +532,7 @@ bool UiTextArea::onMouseMove(const float x, const float y) {
 }
 
 bool UiTextArea::onMouseUp(const float, const float, const int button, const int) {
-    if (button == GLFW_MOUSE_BUTTON_LEFT && dragSelecting_) {
+    if (button == ui_input::kMouseLeft && dragSelecting_) {
         dragSelecting_ = false;
         releasePointer();
         markDirty();
@@ -560,62 +557,63 @@ bool UiTextArea::onScroll(const float, const float dy) {
 }
 
 bool UiTextArea::onKey(const int key, const int, const int action, const int mods) {
-    if (action != GLFW_PRESS && action != GLFW_REPEAT) return false;
-    const bool shift = (mods & GLFW_MOD_SHIFT) != 0;
-    const bool ctrl = (mods & GLFW_MOD_CONTROL) != 0 && (mods & (GLFW_MOD_ALT | GLFW_MOD_SUPER)) == 0;
+    if (action != ui_input::kPress && action != ui_input::kRepeat) return false;
+    const bool shift = (mods & ui_input::kModShift) != 0;
+    const bool ctrl = (mods & ui_input::kModControl) != 0 &&
+            (mods & (ui_input::kModAlt | ui_input::kModSuper)) == 0;
 
-    if (ctrl && key == GLFW_KEY_A) {
+    if (ctrl && key == ui_input::kKeyA) {
         selectAll();
         return true;
     }
-    if (ctrl && key == GLFW_KEY_C) {
+    if (ctrl && key == ui_input::kKeyC) {
         copySelection(/*fallbackAll=*/true);
         return true;
     }
-    if (ctrl && key == GLFW_KEY_X) {
+    if (ctrl && key == ui_input::kKeyX) {
         cutSelection();
         return true;
     }
-    if (ctrl && key == GLFW_KEY_V) {
+    if (ctrl && key == ui_input::kKeyV) {
         pasteClipboard();
         return true;
     }
-    if (ctrl && key == GLFW_KEY_Z) {
+    if (ctrl && key == ui_input::kKeyZ) {
         if (shift) redo();
         else undo();
         return true;
     }
-    if (ctrl && key == GLFW_KEY_Y) {
+    if (ctrl && key == ui_input::kKeyY) {
         redo();
         return true;
     }
-    if (key == GLFW_KEY_LEFT) {
+    if (key == ui_input::kKeyLeft) {
         moveCaretHorizontal(-1, shift);
         return true;
     }
-    if (key == GLFW_KEY_RIGHT) {
+    if (key == ui_input::kKeyRight) {
         moveCaretHorizontal(1, shift);
         return true;
     }
-    if (key == GLFW_KEY_UP) {
+    if (key == ui_input::kKeyUp) {
         moveCaretVertical(-1, shift);
         return true;
     }
-    if (key == GLFW_KEY_DOWN) {
+    if (key == ui_input::kKeyDown) {
         moveCaretVertical(1, shift);
         return true;
     }
-    if (key == GLFW_KEY_PAGE_UP) {
+    if (key == ui_input::kKeyPageUp) {
         const int pageLines = std::max(1, static_cast<int>(textRect.height() / std::max(1.0f, lineStepPx_)) - 1);
         moveCaretVertical(-pageLines, shift);
         return true;
     }
-    if (key == GLFW_KEY_PAGE_DOWN) {
+    if (key == ui_input::kKeyPageDown) {
         const int pageLines = std::max(1, static_cast<int>(textRect.height() / std::max(1.0f, lineStepPx_)) - 1);
         moveCaretVertical(pageLines, shift);
         return true;
     }
-    if (key == GLFW_KEY_HOME) {
+    if (key == ui_input::kKeyHome) {
         if (ctrl) {
             caretByte_ = 0;
         } else if (!lines_.empty()) {
@@ -628,7 +626,7 @@ bool UiTextArea::onKey(const int key, const int, const int action, const int mod
         markDirty();
         return true;
     }
-    if (key == GLFW_KEY_END) {
+    if (key == ui_input::kKeyEnd) {
         if (ctrl) {
             caretByte_ = text_.size();
         } else if (!lines_.empty()) {
@@ -641,7 +639,7 @@ bool UiTextArea::onKey(const int key, const int, const int action, const int mod
         markDirty();
         return true;
     }
-    if (!readOnly && key == GLFW_KEY_BACKSPACE) {
+    if (!readOnly && key == ui_input::kKeyBackspace) {
         if (hasSelection()) {
             pushUndoSnapshot();
             deleteSelectionInternal();
@@ -665,7 +663,7 @@ bool UiTextArea::onKey(const int key, const int, const int action, const int mod
         markDirty();
         return true;
     }
-    if (!readOnly && key == GLFW_KEY_DELETE) {
+    if (!readOnly && key == ui_input::kKeyDelete) {
         if (hasSelection()) {
             pushUndoSnapshot();
             deleteSelectionInternal();
@@ -687,7 +685,7 @@ bool UiTextArea::onKey(const int key, const int, const int action, const int mod
         markDirty();
         return true;
     }
-    if (!readOnly && (key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER)) {
+    if (!readOnly && (key == ui_input::kKeyEnter || key == ui_input::kKeyKpEnter)) {
         insertUtf8Internal("\n", /*recordUndo=*/true);
         return true;
     }
